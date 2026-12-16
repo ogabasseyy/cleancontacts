@@ -53,11 +53,16 @@ enum class ContactsTab {
  * ViewModel for WhatsApp contacts screen.
  * Fetches contacts from the linked WhatsApp session and enables export.
  */
-class WhatsAppContactsViewModel(
-    private val whatsAppRepository: WhatsAppDetectorRepository,
-    private val settings: Settings,
-    private val contactDao: ContactDao
+class WhatsAppContactsViewModel private constructor(
+    private val live: Live?,
+    private val samples: (suspend () -> WhatsAppContactsState.Loaded)?
 ) : ViewModel() {
+    private class Live(val api: WhatsAppDetectorRepository, val settings: Settings, val dao: ContactDao)
+
+    constructor(whatsAppRepository: WhatsAppDetectorRepository, settings: Settings, contactDao: ContactDao) :
+        this(Live(whatsAppRepository, settings, contactDao), null)
+
+    internal constructor(samples: suspend () -> WhatsAppContactsState.Loaded) : this(null, samples)
 
     private val _state = MutableStateFlow<WhatsAppContactsState>(WhatsAppContactsState.Loading)
     val state: StateFlow<WhatsAppContactsState> = _state.asStateFlow()
@@ -91,13 +96,18 @@ class WhatsAppContactsViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val deviceId: String
-        get() = settings.getStringOrNull(KEY_DEVICE_ID) ?: ""
+        get() = live?.settings?.getStringOrNull(KEY_DEVICE_ID) ?: ""
 
     init {
         loadContacts()
     }
 
     fun loadContacts() {
+        if (samples != null) {
+            viewModelScope.launch { _state.value = samples.invoke() }
+            return
+        }
+        val source = checkNotNull(live)
         if (deviceId.isEmpty()) {
             _state.update { WhatsAppContactsState.NotConnected }
             return
@@ -106,18 +116,18 @@ class WhatsAppContactsViewModel(
         viewModelScope.launch {
             _state.update { WhatsAppContactsState.Loading }
             try {
-                val status = whatsAppRepository.getSessionStatus(deviceId)
+                val status = source.api.getSessionStatus(deviceId)
                 if (!status.connected) {
                     _state.update { WhatsAppContactsState.NotConnected }
                     return@launch
                 }
 
-                val response = whatsAppRepository.getContacts(deviceId)
+                val response = source.api.getContacts(deviceId)
                 if (response.success) {
                     // 2026 Best Practice: Calculate non-WhatsApp count from phone contacts
                     // This shows phone contacts that don't have WhatsApp accounts
-                    val totalPhoneContacts = contactDao.countTotal()
-                    val phoneWhatsAppCount = contactDao.countWhatsApp()
+                    val totalPhoneContacts = source.dao.countTotal()
+                    val phoneWhatsAppCount = source.dao.countWhatsApp()
                     val nonWhatsAppCount = totalPhoneContacts - phoneWhatsAppCount
 
                     _state.update {
@@ -151,6 +161,7 @@ class WhatsAppContactsViewModel(
      * Uses isActive for cooperative cancellation.
      */
     private fun startBusinessDetectionPolling() {
+        val source = live ?: return
         // 2026 Best Practice: Cancel any existing polling job to prevent multiple concurrent pollers
         businessDetectionJob?.cancel()
         businessDetectionJob = viewModelScope.launch {
@@ -159,7 +170,7 @@ class WhatsAppContactsViewModel(
                 delay(5000) // Poll every 5 seconds
 
                 try {
-                    val status = whatsAppRepository.getSessionStatus(deviceId)
+                    val status = source.api.getSessionStatus(deviceId)
                     val progress = status.businessDetectionProgress
 
                     // Update progress in current state

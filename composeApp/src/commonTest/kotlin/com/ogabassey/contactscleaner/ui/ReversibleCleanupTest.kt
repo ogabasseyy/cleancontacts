@@ -1,7 +1,7 @@
 package com.ogabassey.contactscleaner.ui
 
 import com.ogabassey.contactscleaner.domain.model.*
-import com.ogabassey.contactscleaner.ui.dashboard.*
+import kotlinx.coroutines.flow.last
 import com.ogabassey.contactscleaner.data.repository.*
 import com.ogabassey.contactscleaner.domain.repository.*
 import com.ogabassey.contactscleaner.domain.usecase.UndoUseCase
@@ -21,7 +21,7 @@ class ReversibleCleanupTest {
             }
         }
         val undo = UndoUseCase(history, repo)
-        history.performBackup(GuestBook().cards, "LINK", "Linked")
+        history.performBackup(guestCards(), "LINK", "Linked")
         val snapshot = assertNotNull(history.getLastSnapshot())
         assertTrue(undo.undo(snapshot).isFailure)
         assertEquals(snapshot, history.getLastSnapshot())
@@ -56,7 +56,7 @@ class ReversibleCleanupTest {
             }
         }
         val undo = UndoUseCase(history, repo)
-        history.performBackup(GuestBook().cards, "TRASH", "Moved")
+        history.performBackup(guestCards(), "TRASH", "Moved")
         val snapshot = assertNotNull(history.getLastSnapshot())
         assertTrue(undo.undo(snapshot, permanent = true).isFailure)
         assertEquals(snapshot, history.getLastSnapshot())
@@ -83,13 +83,46 @@ class ReversibleCleanupTest {
         assertTrue(groupedIds(saved, listOf(listOf("a",null))).isEmpty())
     }
 
-    @Test fun guestCanRepeatAndReverseEveryOperation() {
-        val initial = GuestBook()
-        repeat(8) {
-            val cleaned = initial.link().format().remove()
-            assertEquals(2, cleaned.cards.size)
-            assertEquals(listOf("ada@example.com"), cleaned.cards.first().emails)
-            assertEquals(initial, cleaned.undo().undo().undo())
+    @Test fun guestUsesRealScanAndUndoWithoutSharingHistory() = runTest {
+        val guest = GuestRepository(groupOnly = true)
+        val other = GuestRepository(groupOnly = true)
+        val undo = UndoUseCase(guest, guest)
+        val originals = guest.getContactsAllSnapshot()
+        assertNull(guest.results.scanResult)
+        guest.scanContacts().last()
+        assertEquals(1, guest.results.scanResult?.numberDuplicateCount)
+        repeat(5) {
+            assertIs<CleanupStatus.Success>(guest.mergeDuplicateGroups(ContactType.DUP_NUMBER).last())
+            assertEquals(0, guest.results.scanResult?.duplicateCount)
+            assertEquals(originals.size, guest.getContactsAllSnapshot().size)
+            assertTrue(undo.undoLastAction().isSuccess)
+            assertEquals(originals, guest.getContactsAllSnapshot())
         }
+        assertTrue(guest.deleteContactsByIds(listOf(1)))
+        assertEquals(originals.size - 1, guest.results.scanResult?.total)
+        assertTrue(undo.undoLastAction().isSuccess)
+        assertEquals(originals, guest.getContactsAllSnapshot())
+        assertTrue(guest.standardizeFormat(listOf(3)))
+        assertEquals(0, guest.results.scanResult?.formatIssueCount)
+        assertEquals(originals, other.getContactsAllSnapshot())
+        assertNull(other.getLastSnapshot())
+        assertNull(other.results.scanResult)
+    }
+
+    @Test fun guestLinkPreservesFieldsAndPurgingOnlyAffectsThatSession() = runTest {
+        val guest = GuestRepository(groupOnly = false)
+        val undo = UndoUseCase(guest, guest)
+        val before = guest.getContactsAllSnapshot()
+        assertTrue(guest.mergeContacts(listOf(1, 2)))
+        assertEquals(listOf("ada@example.com"), guest.getContactsSnapshotByIds(listOf(1)).single().emails)
+        assertEquals(before.size - 1, guest.getContactsAllSnapshot().size)
+        assertTrue(undo.undoLastAction().isSuccess)
+        assertEquals(before, guest.getContactsAllSnapshot())
+        assertTrue(guest.deleteContactsByIds(listOf(4)))
+        val trash = assertNotNull(guest.getLastSnapshot())
+        assertTrue(undo.undo(trash, permanent = true).isSuccess)
+        assertFalse(undo.undo(trash).isSuccess)
+        assertTrue(guest.getContactsSnapshotByIds(listOf(4)).isEmpty())
+        assertEquals(before, GuestRepository(false).getContactsAllSnapshot())
     }
 }

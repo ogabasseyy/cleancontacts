@@ -88,7 +88,8 @@ fun CategoryDetailScreen(
 
     // 2026 Best Practice: Rescan and refresh contacts when returning from native Contacts app
     // This ensures edits made in the Contacts app are reflected in the list
-    val contactLauncher = rememberContactLauncher(
+    var sample by remember { mutableStateOf<Contact?>(null) }
+    val contactLauncher = if (com.ogabassey.contactscleaner.ui.navigation.LocalGuest.current != null) null else rememberContactLauncher(
         onReturn = { 
             val contacted = lastInteractedContact
             if (contacted != null) {
@@ -102,6 +103,18 @@ fun CategoryDetailScreen(
         }
     )
 
+    fun openCard(card: Contact) {
+        if (contactLauncher == null) sample = card else {
+            lastInteractedContact = card
+            contactLauncher.openContact(card.getTargetId())
+        }
+    }
+    sample?.let { card ->
+        AlertDialog(onDismissRequest = { sample = null },
+            title = { Text(card.name ?: "Unnamed contact") },
+            text = { Text((card.numbers + card.emails + "Fictional contact • Not saved to your phone").joinToString("\n")) },
+            confirmButton = { TextButton(onClick = { sample = null }) { Text("Close") } })
+    }
     // Bottom sheet state for group details
     var selectedGroupKey by remember { mutableStateOf<String?>(null) }
     var showConfirmationDialog by remember { mutableStateOf(false) }
@@ -328,13 +341,11 @@ fun CategoryDetailScreen(
                                             accentColor = accentColor,
                                             isFormatType = type == ContactType.FORMAT_ISSUE,
                                             onContactClick = { c -> 
-                                                lastInteractedContact = c
-                                                contactLauncher.openContact(c.getTargetId()) 
+                                                openCard(c)
                                             },
                                             onDeleteContact = { contactToDelete = it },
                                             onEditContact = { c -> 
-                                                lastInteractedContact = c
-                                                contactLauncher.openContact(c.getTargetId()) 
+                                                openCard(c)
                                             }
                                         )
                                     }
@@ -448,13 +459,11 @@ fun CategoryDetailScreen(
                                 accentColor = accentColor,
                                 isFormatType = false,
                                 onContactClick = { c -> 
-                                    lastInteractedContact = c
-                                    contactLauncher.openContact(c.getTargetId()) 
+                                    openCard(c)
                                 },
                                 onDeleteContact = { contactToDelete = it },
                                 onEditContact = { c -> 
-                                    lastInteractedContact = c
-                                    contactLauncher.openContact(c.getTargetId()) 
+                                    openCard(c)
                                 }
                             )
                         }
@@ -922,6 +931,7 @@ fun CategoryDetailScreen(
     // 2026 Best Practice: Background operation overlay with minimize-to-bubble support
     // Shows streaming progress for bulk operations (fix all, merge all, delete all)
     BackgroundOperationOverlay(
+        operations = viewModel.operations,
         onRescan = onNavigateToResultsWithRescan
     )
 }

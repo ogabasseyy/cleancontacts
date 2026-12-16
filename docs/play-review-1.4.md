@@ -6,9 +6,12 @@ Use only with a build containing the guest workspace. Build 1223 has the earlier
 
 No Contacts Cleaner login is needed. On a fresh install choose “Continue as guest”.
 On a returning installation open About (the info icon) → Guest workspace.
-Tap Link duplicates, Format Sam’s number and Remove empty record. Undo each step
-or Reset workspace to repeat without a quota. Open See sample results to explore
-simulated WhatsApp filters. All guest data is fictional and resets on exit.
+The “Demo • Fictional contacts” banner marks the isolated session. Tap the dashboard
+scan button, then Duplicates → Duplicate Numbers → Ada’s group. Choose LINK on
+Android or GROUP on iOS. Return to Scan Results → History and tap Undo.
+Try Missing Numbers to move a sample card to Trash and undo it from History.
+Social Connections shows simulated WhatsApp results. Exit demo and open it again
+to reset all sample data. No cleanup quota applies in demo mode.
 Guest mode requires no permission, purchase, pairing code or third-party account.
 It does not grant a paid entitlement or connect to a real WhatsApp account.
 

@@ -11,6 +11,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlin.time.Clock
 
+private fun sampleJunk(id: Long, name: String, number: String, type: JunkType) =
+    Contact(id, name, listOf(number), normalizedNumber = number.takeIf { it.startsWith("+") },
+        isJunk = true, junkType = type)
+
 internal fun guestCards() = listOf(
     Contact(1, "Ada Okafor", listOf("+1 202 555 0146"), normalizedNumber = "+12025550146", isWhatsApp = true),
     Contact(2, "Ada", listOf("+1 202 555 0146"), listOf("ada@example.com"), "+12025550146", isWhatsApp = true),
@@ -18,8 +22,29 @@ internal fun guestCards() = listOf(
         formatIssue = FormatIssue("+12025550118", 1, "US", "United States")),
     Contact(4, "Old listing", emptyList(), normalizedNumber = null, isJunk = true, junkType = JunkType.NO_NUMBER),
     Contact(5, "Lagos Bakery", listOf("+1 202 555 0147"), normalizedNumber = "+12025550147", isWhatsApp = true),
-    Contact(6, null, listOf("+1 202 555 0148"), normalizedNumber = "+12025550148", isJunk = true, junkType = JunkType.NO_NAME)
-).map { it.copy(accountType = "local", accountName = "Sample contacts", platform_uid = "sample-${it.id}") }
+    Contact(6, null, listOf("+1 202 555 0148"), normalizedNumber = "+12025550148", isJunk = true, junkType = JunkType.NO_NAME),
+    Contact(7, "Maya Chen", listOf("+1 202 555 0150"), listOf("maya@example.com"), "+12025550150", isTelegram = true),
+    Contact(8, "M. Chen", listOf("+1 202 555 0151"), listOf("maya@example.com"), "+12025550151"),
+    Contact(9, "Kai Ellis", listOf("+1 202 555 0152"), normalizedNumber = "+12025550152"),
+    Contact(10, "Kai Ellis", listOf("+1 202 555 0153"), normalizedNumber = "+12025550153"),
+    Contact(11, "Robin Parker", listOf("+1 202 555 0154"), normalizedNumber = "+12025550154"),
+    Contact(12, "Robyn Parker", listOf("+1 202 555 0155"), normalizedNumber = "+12025550155"),
+    Contact(13, "Sample PIN 0000", listOf("+1 202 555 0156"), normalizedNumber = "+12025550156",
+        isSensitive = true, sensitiveDescription = "Sample PIN in contact name"),
+    sampleJunk(14, "Test line", "000000", JunkType.SUSPICIOUS_NUMBER),
+    sampleJunk(15, "Directory", "555?0170", JunkType.INVALID_CHAR),
+    sampleJunk(16, "Extra digits", "12025550171123456789", JunkType.LONG_NUMBER),
+    sampleJunk(17, "Extension", "42", JunkType.SHORT_NUMBER),
+    sampleJunk(18, "Placeholder", "1111111111", JunkType.REPETITIVE_DIGITS),
+    sampleJunk(19, "***", "+12025550175", JunkType.SYMBOL_NAME),
+    sampleJunk(20, "12345", "+12025550176", JunkType.NUMERICAL_NAME),
+    sampleJunk(21, "🌻", "+12025550177", JunkType.EMOJI_NAME),
+    sampleJunk(22, "𝓛𝓾𝓷𝓪", "+12025550178", JunkType.FANCY_FONT_NAME),
+).map {
+    val work = it.id == 2L || it.id == 8L
+    it.copy(accountType = if (work) "com.google" else "local",
+        accountName = if (work) "work@example.com" else "Personal", platform_uid = "sample-${it.id}")
+}
 
 // No native provider, persistent storage, app account or network dependency.
 // Keep original cards intact and derive the visible address book from the journal.
@@ -56,11 +81,15 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
 
     private fun groups(type: ContactType): List<DuplicateGroup> {
         val grouped = history.value.filter { it.actionType == "GROUP" }.map { it.contacts.map(Contact::id).toSet() }
-        return detector.detectDuplicates(visible()).filter { group ->
+        val cards = visible()
+        val matches = detector.detectDuplicates(cards) + detector.detectSimilarNameDuplicates(cards)
+        return matches.filter { group ->
             group.contacts.map(Contact::id).toSet() !in grouped && when (type) {
                 ContactType.DUPLICATE -> true
                 ContactType.DUP_NUMBER -> group.duplicateType == DuplicateType.NUMBER_MATCH
                 ContactType.DUP_EMAIL -> group.duplicateType == DuplicateType.EMAIL_MATCH
+                ContactType.DUP_SIMILAR_NAME -> group.duplicateType == DuplicateType.SIMILAR_NAME_MATCH
+                ContactType.DUP_CROSS_ACCOUNT -> group.contacts.map { it.accountType to it.accountName }.distinct().size > 1
                 ContactType.DUP_NAME -> group.duplicateType == DuplicateType.NAME_MATCH
                 else -> false
             }
@@ -73,7 +102,21 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         val cards = visible()
         val duplicates = groups(ContactType.DUPLICATE)
         return ScanResult(
-            total = cards.size, rawCount = cards.size, accountCount = if (cards.isEmpty()) 0 else 1,
+            total = cards.size, rawCount = cards.size, accountCount = cards.map { it.accountType to it.accountName }.distinct().size,
+            crossAccountDuplicateCount = groups(ContactType.DUP_CROSS_ACCOUNT).size,
+            emailDuplicateCount = duplicates.count { it.duplicateType == DuplicateType.EMAIL_MATCH },
+            nameDuplicateCount = duplicates.count { it.duplicateType == DuplicateType.NAME_MATCH },
+            similarNameCount = duplicates.count { it.duplicateType == DuplicateType.SIMILAR_NAME_MATCH },
+            telegramCount = cards.count { it.isTelegram },
+            sensitiveCount = cards.count { it.isSensitive },
+            invalidCharCount = cards.count { it.junkType == JunkType.INVALID_CHAR },
+            longNumberCount = cards.count { it.junkType == JunkType.LONG_NUMBER },
+            shortNumberCount = cards.count { it.junkType == JunkType.SHORT_NUMBER },
+            repetitiveNumberCount = cards.count { it.junkType == JunkType.REPETITIVE_DIGITS },
+            symbolNameCount = cards.count { it.junkType == JunkType.SYMBOL_NAME },
+            numericalNameCount = cards.count { it.junkType == JunkType.NUMERICAL_NAME },
+            emojiNameCount = cards.count { it.junkType == JunkType.EMOJI_NAME },
+            fancyFontCount = cards.count { it.junkType == JunkType.FANCY_FONT_NAME },
             junkCount = cards.count { it.isJunk },
             noNameCount = cards.count { it.junkType == JunkType.NO_NAME },
             noNumberCount = cards.count { it.junkType == JunkType.NO_NUMBER },
@@ -101,7 +144,18 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         ContactType.JUNK -> visible().filter { it.isJunk }
         ContactType.JUNK_NO_NAME -> visible().filter { it.junkType == JunkType.NO_NAME }
         ContactType.JUNK_NO_NUMBER -> visible().filter { it.junkType == JunkType.NO_NUMBER }
+        ContactType.JUNK_SUSPICIOUS -> visible().filter { it.junkType == JunkType.SUSPICIOUS_NUMBER }
+        ContactType.JUNK_INVALID_CHAR -> visible().filter { it.junkType == JunkType.INVALID_CHAR }
+        ContactType.JUNK_LONG_NUMBER -> visible().filter { it.junkType == JunkType.LONG_NUMBER }
+        ContactType.JUNK_SHORT_NUMBER -> visible().filter { it.junkType == JunkType.SHORT_NUMBER }
+        ContactType.JUNK_REPETITIVE -> visible().filter { it.junkType == JunkType.REPETITIVE_DIGITS }
+        ContactType.JUNK_SYMBOL -> visible().filter { it.junkType == JunkType.SYMBOL_NAME }
+        ContactType.JUNK_NUMERICAL_NAME -> visible().filter { it.junkType == JunkType.NUMERICAL_NAME }
+        ContactType.JUNK_EMOJI_NAME -> visible().filter { it.junkType == JunkType.EMOJI_NAME }
+        ContactType.JUNK_FANCY_FONT -> visible().filter { it.junkType == JunkType.FANCY_FONT_NAME }
         ContactType.FORMAT_ISSUE -> visible().filter { it.formatIssue != null }
+        ContactType.TELEGRAM -> visible().filter { it.isTelegram }
+        ContactType.SENSITIVE -> visible().filter { it.isSensitive }
         ContactType.WHATSAPP -> visible().filter { it.isWhatsApp }
         ContactType.NON_WHATSAPP -> visible().filterNot { it.isWhatsApp }
         else -> groups(type).flatMap { it.contacts }.distinctBy { it.id }
@@ -109,7 +163,8 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
 
     override fun getContactsFlow(type: ContactType) = results.scanResultFlow.map { getContactsSnapshotByType(type) }
     override fun getAccountCount() = results.scanResultFlow.map { it?.accountCount ?: 0 }
-    override suspend fun getAccountGroups() = listOf(AccountGroupSummary("local", "Sample contacts", visible().size))
+    override suspend fun getAccountGroups() = visible().groupBy { it.accountType to it.accountName }
+        .map { (account, cards) -> AccountGroupSummary(account.first, account.second, cards.size) }
     override suspend fun getDuplicateGroups(type: ContactType) = groups(type).map {
         DuplicateGroupSummary(it.matchingKey, it.contacts.size, it.contacts.joinToString { c -> c.name.orEmpty() })
     }
@@ -199,7 +254,7 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         return true
     }
 
-    // No native writes, third-party sessions or second device account in this fixture.
+    // No native writes, third-party sessions in this fixture.
     override suspend fun refreshContacts(contacts: List<Contact>) = true
     override suspend fun restoreContacts(contacts: List<Contact>) = false
     override suspend fun saveContacts(contacts: List<Contact>) = false
@@ -207,9 +262,35 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     override suspend fun clearWhatsAppFlags() = Unit
     override suspend fun applyWhatsAppAccuracyResults(results: Map<String, Boolean>) = 0
     override suspend fun getUniquePhoneNumbersForWhatsAppAccuracy() = emptyList<String>()
-    override suspend fun getCrossAccountContacts() = emptyList<CrossAccountContact>()
-    override suspend fun getContactInstancesByMatchingKey(matchingKey: String) = emptyList<Contact>()
-    override suspend fun consolidateContactToAccount(matchingKey: String, keepAccountType: String?, keepAccountName: String?) = false
+    override suspend fun getCrossAccountContacts() = groups(ContactType.DUP_CROSS_ACCOUNT).map { group ->
+        val first = group.contacts.first()
+        CrossAccountContact(first.name, group.matchingKey, first.numbers.firstOrNull(),
+            first.emails.firstOrNull(), group.contacts.map {
+                AccountInstance(it.id, it.accountType, it.accountName,
+                    if (it.accountType == "local") "Device" else "Google")
+            })
+    }
+
+    override suspend fun getContactInstancesByMatchingKey(matchingKey: String) =
+        getContactsInGroup(matchingKey, ContactType.DUP_CROSS_ACCOUNT)
+
+    // Validate the whole selection before writing a single reversible Trash entry.
+    private suspend fun consolidate(keys: List<String>, type: String?, name: String?): Boolean {
+        if (keys.isEmpty() || keys.distinct().size != keys.size) return false
+        val matches = groups(ContactType.DUP_CROSS_ACCOUNT).associateBy { it.matchingKey }
+        val remove = mutableSetOf<Long>()
+        for (key in keys) {
+            val instances = matches[key]?.contacts ?: return false
+            val (keep, others) = instances.partition { it.accountType == type && it.accountName == name }
+            if (keep.isEmpty() || others.isEmpty()) return false
+            remove.addAll(others.map(Contact::id))
+        }
+        return deleteContactsByIds(remove.toList())
+    }
+
+    override suspend fun consolidateContactToAccount(matchingKey: String, keepAccountType: String?, keepAccountName: String?) =
+        consolidate(listOf(matchingKey), keepAccountType, keepAccountName)
+
     override suspend fun consolidateContactsToAccount(matchingKeys: List<String>, keepAccountType: String?, keepAccountName: String?) =
-        cleanup { false }
+        cleanup { consolidate(matchingKeys, keepAccountType, keepAccountName) }
 }

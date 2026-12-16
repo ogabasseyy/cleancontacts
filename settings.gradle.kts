@@ -1,15 +1,18 @@
 pluginManagement {
     repositories {
-        google()
-        // Xcode Cloud resets mirror downloads. Keep the mirror for shared local IPs.
-        if (providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull != "archive") {
+        // Avoid probing Google for Kotlin artifacts on Xcode Cloud (connection resets).
+        if (providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull == "archive") {
+            mavenCentral()
+            google()
+        } else {
+            google()
             maven {
                 name = "GoogleMavenCentralMirror"
                 url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
                 mavenContent { releasesOnly() }
             }
+            mavenCentral()
         }
-        mavenCentral()
         gradlePluginPortal()
     }
 }
@@ -17,16 +20,19 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
-        // Xcode Cloud resets mirror downloads. Keep the mirror for shared local IPs.
-        if (providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull != "archive") {
+        // Avoid probing Google for Kotlin artifacts on Xcode Cloud (connection resets).
+        if (providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull == "archive") {
+            mavenCentral()
+            google()
+        } else {
+            google()
             maven {
                 name = "GoogleMavenCentralMirror"
                 url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
                 mavenContent { releasesOnly() }
             }
+            mavenCentral()
         }
-        mavenCentral()
     }
 }
 

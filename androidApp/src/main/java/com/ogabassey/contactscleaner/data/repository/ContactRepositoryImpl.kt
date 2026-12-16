@@ -260,6 +260,7 @@ class ContactRepositoryImpl constructor(
         val cachedWhatsAppResults = getValidCachedWhatsAppResults()
         var processedCount = 0
 
+        val before = contactsProviderSource.trashTokens()
         contactsProviderSource.getContactsStreaming(batchSize = 2500)
             .collect { batchContacts ->
                 // ⚡ Bolt Optimization: Replace multiple passes (.map + .addAll + .filter)
@@ -293,7 +294,7 @@ class ContactRepositoryImpl constructor(
         // 4. In-Memory Duplicate Detection (⚡ Bolt Optimization: Combine with initial insert)
         emit(ScanStatus.Progress(0.76f, "Analyzing duplicates..."))
 
-        val versions = contactsProviderSource.trashTokens(allEntities.map { it.id })
+        val versions = ScanVersion(before, contactsProviderSource.trashTokens())
         val versioned = allEntities.map { it.copy(platformUid = versions[it.id]) }
         val finalEntities = ContactDuplicateMetadataResolver.apply(excludeTrash(versioned), duplicateDetector)
 
@@ -1016,8 +1017,9 @@ class ContactRepositoryImpl constructor(
             val telegramIds = contactsProviderSource.getTelegramContactIds()
 
             // 1. Fetch fresh data from provider
+            val before = contactsProviderSource.trashTokens(ids)
             val freshContacts = contactsProviderSource.getContactsSnapshot(ids, whatsAppIds, telegramIds)
-            val versions = contactsProviderSource.trashTokens(ids)
+            val versions = ScanVersion(before, contactsProviderSource.trashTokens(ids))
 
             // 2. Process contacts using extracted helper (2026 Best Practice: DRY)
             val ignoredIdsStrings = ignoredContactDao.getAllIds()

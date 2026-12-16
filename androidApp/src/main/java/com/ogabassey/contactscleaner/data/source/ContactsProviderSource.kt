@@ -640,11 +640,15 @@ class ContactsProviderSource(
 
     // Pin the exact source row and version. An edited, synced or newly linked card
     // must be reviewed again before permanent removal.
-    suspend fun trashTokens(ids: List<Long>): Map<Long, String> = withContext(Dispatchers.IO) {
+    /** Null selects all live rows for the start of a full scan. */
+    suspend fun trashTokens(ids: List<Long>? = null): Map<Long, String> = withContext(Dispatchers.IO) {
         val tokens = mutableMapOf<Long, String>()
-        ids.chunked(MAX_PROVIDER_BATCH).forEach { batch ->
+        val batches = ids?.distinct()?.chunked(MAX_PROVIDER_BATCH) ?: listOf(null)
+        batches.forEach { batch ->
+            val selection = if (batch == null) "${Raw.DELETED}=0"
+                else "${Raw.CONTACT_ID} IN (${batch.joinToString()}) AND ${Raw.DELETED}=0"
             contentResolver.query(Raw.CONTENT_URI, arrayOf(Raw.CONTACT_ID, Raw._ID, Raw.VERSION),
-                "${Raw.CONTACT_ID} IN (${batch.joinToString()}) AND ${Raw.DELETED}=0", null, null)
+                selection, null, null)
                 ?.use { cursor ->
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(0)

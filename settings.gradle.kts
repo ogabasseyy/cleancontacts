@@ -1,8 +1,11 @@
 pluginManagement {
     repositories {
-        google()
-        // Xcode Cloud resets mirror downloads. Keep the mirror for shared local IPs.
-        if (providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull != "archive") {
+        val archive = providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull == "archive"
+        google {
+            // Avoid Google probes for Kotlin while keeping Android tooling on Google.
+            if (archive) content { excludeGroupByRegex("org[.]jetbrains([.].*)?") }
+        }
+        if (!archive) {
             maven {
                 name = "GoogleMavenCentralMirror"
                 url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
@@ -17,9 +20,12 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
-        // Xcode Cloud resets mirror downloads. Keep the mirror for shared local IPs.
-        if (providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull != "archive") {
+        val archive = providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull == "archive"
+        google {
+            // Avoid Google probes for Kotlin while keeping Android tooling on Google.
+            if (archive) content { excludeGroupByRegex("org[.]jetbrains([.].*)?") }
+        }
+        if (!archive) {
             maven {
                 name = "GoogleMavenCentralMirror"
                 url = uri("https://maven-central.storage-download.googleapis.com/maven2/")

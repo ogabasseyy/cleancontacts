@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		DFCD057BC330E746D617A1AD /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B1A863187DC2511EDEAEF917 /* PrivacyInfo.xcprivacy */; };
 		035275BAAC3BBAB43558192F /* composeApp.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3A5183AF943A7EB6604F9CAC /* composeApp.framework */; };
 		2A49FA396CE7D76B42D876AD /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCCCDE2D1CF03D043C6D9581 /* ContentView.swift */; };
 		6E96D6BC3D819CBAC6082EEA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 86CBB941DD704C810ADB9D74 /* Assets.xcassets */; };
@@ -15,6 +16,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		B1A863187DC2511EDEAEF917 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		123C0CC7AD67A17D005AFBEC /* iOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSApp.swift; sourceTree = "<group>"; };
 		3A5183AF943A7EB6604F9CAC /* composeApp.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = composeApp.framework; path = "../composeApp/build/xcode-frameworks/composeApp.framework"; sourceTree = "<group>"; };
 		6882332BFCBBAE4C2726923D /* iosApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iosApp.entitlements; sourceTree = "<group>"; };
@@ -62,6 +64,7 @@
 				86CBB941DD704C810ADB9D74 /* Assets.xcassets */,
 				CCCCDE2D1CF03D043C6D9581 /* ContentView.swift */,
 				8DC0C39600DEA8E702E7814E /* Info.plist */,
+				B1A863187DC2511EDEAEF917 /* PrivacyInfo.xcprivacy */,
 				6882332BFCBBAE4C2726923D /* iosApp.entitlements */,
 				123C0CC7AD67A17D005AFBEC /* iOSApp.swift */,
 			);
@@ -139,6 +142,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				6E96D6BC3D819CBAC6082EEA /* Assets.xcassets in Resources */,
+				DFCD057BC330E746D617A1AD /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

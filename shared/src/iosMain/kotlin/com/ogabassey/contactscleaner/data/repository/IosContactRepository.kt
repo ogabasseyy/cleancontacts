@@ -304,9 +304,9 @@ class IosContactRepository(
         return try {
             Logger.d("Logger", "Deleting ${contacts.size} contacts")
 
-            // Separate contacts with and without platform_uid
-            val (withUid, withoutUid) = contacts.partition { it.platform_uid != null }
-            Logger.d("Logger", "With UID: ${withUid.size}, Without UID: ${withoutUid.size}")
+            val uids = contacts.mapNotNull { it.platform_uid }
+            val ids = contacts.map { it.id }
+            val withoutUidCount = ids.size - uids.size
 
             // Record for history/undo before deletion
             if (contacts.isNotEmpty()) {
@@ -318,7 +318,6 @@ class IosContactRepository(
             }
 
             // Delete from device (only contacts with platform_uid)
-            val uids = withUid.mapNotNull { it.platform_uid }
             Logger.d("IosContactRepository", "🗑️ [DELETE] Deleting ${uids.size} contacts from device")
             if (uids.isNotEmpty()) {
                 // 2026 Best Practice: Check device deletion result to ensure consistency
@@ -331,11 +330,11 @@ class IosContactRepository(
             }
 
             // Delete from DB - all contacts (those without uid are DB-only entries)
-            contactDao.deleteContacts(contacts.map { it.id })
+            contactDao.deleteContacts(ids)
 
             // Log warning if some contacts lacked platform_uid
-            if (withoutUid.isNotEmpty()) {
-                Logger.e("Logger", "Warning: ${withoutUid.size} contacts lacked platform_uid (DB-only deletion)")
+            if (withoutUidCount > 0) {
+                Logger.e("Logger", "Warning: $withoutUidCount contacts lacked platform_uid (DB-only deletion)")
             }
 
             // Update scan result summary to reflect changes
@@ -352,11 +351,10 @@ class IosContactRepository(
 
     override suspend fun deleteContactsByIds(contactIds: List<Long>): Boolean {
         // Fallback for Long-based deletions (Android style)
-        val contacts = contactDao.getContactsByIds(contactIds).map { it.toContact() }
+        val uids = contactDao.getPlatformUidsByIds(contactIds)
         var deviceDeleteSuccess = true
 
         try {
-            val uids = contacts.mapNotNull { it.platform_uid }
             if (uids.isNotEmpty()) {
                 // 2026 Best Practice: Check device deletion result
                 deviceDeleteSuccess = contactsSource.deleteContacts(uids)

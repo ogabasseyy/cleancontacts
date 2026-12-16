@@ -359,6 +359,9 @@ interface ContactDao {
     @Query("SELECT * FROM contacts WHERE id IN (:ids)")
     suspend fun getContactsByIds(ids: List<Long>): List<LocalContact>
 
+    @Query("SELECT platform_uid FROM contacts WHERE id IN (:ids) AND platform_uid IS NOT NULL")
+    suspend fun getPlatformUidsByIds(ids: List<Long>): List<String>
+
     @Query("SELECT * FROM contacts WHERE id IN (:ids) AND is_format_issue = 1")
     suspend fun getFormatIssueContactsByIds(ids: List<Long>): List<LocalContact>
 

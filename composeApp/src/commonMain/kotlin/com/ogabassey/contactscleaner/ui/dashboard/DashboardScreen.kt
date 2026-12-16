@@ -371,7 +371,7 @@ fun DashboardScreen(
             contentColor = Color.White
         ) {
             SettingsContent(
-                versionName = com.ogabassey.contactscleaner.platform.appVersion,
+                versionName = installedVersion(),
                 onBilling = {
                     showSettingsSheet = false
                     onBilling()

@@ -27,3 +27,17 @@ Open the dashboard info button and choose Purchases to find Restore Purchases.
 
 [Google Play app access guidance](https://support.google.com/googleplay/android-developer/answer/15748846)
 and [edits.commit](https://developers.google.com/android-publisher/api-ref/rest/v3/edits/commit).
+
+## Feedback API release verification
+
+The VPS workflow only copies static files. The app uses
+`https://contactscleaner.tech/api/feedback`, served by Vercel at the time
+of this review. Git builds are skipped in `landing-page/vercel.json`.
+Before considering the feedback fix live, have the deployment owner verify
+the production alias and deploy the reviewed revision to the existing
+`contacts_cleaner` project (root directory `landing-page`). This also
+updates the public website. Verify the deployment commit and confirm
+that an OPTIONS request with the website Origin returns that exact origin
+instead of a wildcard. Test the five-request limit on staging with mocked
+mail delivery. The in-memory limit is per instance. Use an edge rule for
+a cross-instance limit if required.

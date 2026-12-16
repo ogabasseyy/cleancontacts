@@ -355,82 +355,79 @@ private fun ContactsContent(
     onTabSelected: (ContactsTab) -> Unit,
     businessDetectionProgress: BusinessDetectionProgress? = null
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        // 2026 Best Practice: Animated category cards with populating effect
-        AnimatedCategoryCards(
-            totalCount = totalCount,
-            businessCount = businessCount,
-            personalCount = personalCount,
-            nonWhatsAppCount = nonWhatsAppCount,
-            selectedTab = selectedTab,
-            onTabSelected = onTabSelected,
-            businessDetectionProgress = businessDetectionProgress
-        )
+    LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            AnimatedCategoryCards(
+                totalCount = totalCount,
+                businessCount = businessCount,
+                personalCount = personalCount,
+                nonWhatsAppCount = nonWhatsAppCount,
+                selectedTab = selectedTab,
+                onTabSelected = onTabSelected,
+                businessDetectionProgress = businessDetectionProgress
+            )
 
-        // Tabs
-        PrimaryTabRow(
-            selectedTabIndex = selectedTab.ordinal,
-            containerColor = Color.Transparent,
-            contentColor = PrimaryNeon
-        ) {
-            Tab(
-                selected = selectedTab == ContactsTab.ALL,
-                onClick = { onTabSelected(ContactsTab.ALL) },
-                text = { Text("All ($totalCount)") },
-                selectedContentColor = PrimaryNeon,
-                unselectedContentColor = TextMedium
-            )
-            Tab(
-                selected = selectedTab == ContactsTab.BUSINESS,
-                onClick = { onTabSelected(ContactsTab.BUSINESS) },
-                text = { Text("Business ($businessCount)") },
-                selectedContentColor = SecondaryNeon,
-                unselectedContentColor = TextMedium
-            )
-            Tab(
-                selected = selectedTab == ContactsTab.PERSONAL,
-                onClick = { onTabSelected(ContactsTab.PERSONAL) },
-                text = { Text("Personal ($personalCount)") },
-                selectedContentColor = PrimaryNeon,
-                unselectedContentColor = TextMedium
-            )
-        }
-
-        // Contacts list
-        if (contacts.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp),
-                contentAlignment = Alignment.Center
+            // Tabs
+            PrimaryTabRow(
+                selectedTabIndex = selectedTab.ordinal,
+                containerColor = Color.Transparent,
+                contentColor = PrimaryNeon
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        Icons.Default.PersonSearch,
-                        contentDescription = null,
-                        tint = TextLow,
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        "No contacts in this category",
-                        color = TextMedium
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        "Contacts will appear after WhatsApp syncs",
-                        color = TextLow,
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                Tab(
+                    selected = selectedTab == ContactsTab.ALL,
+                    onClick = { onTabSelected(ContactsTab.ALL) },
+                    text = { Text("All ($totalCount)") },
+                    selectedContentColor = PrimaryNeon,
+                    unselectedContentColor = TextMedium
+                )
+                Tab(
+                    selected = selectedTab == ContactsTab.BUSINESS,
+                    onClick = { onTabSelected(ContactsTab.BUSINESS) },
+                    text = { Text("Business ($businessCount)") },
+                    selectedContentColor = SecondaryNeon,
+                    unselectedContentColor = TextMedium
+                )
+                Tab(
+                    selected = selectedTab == ContactsTab.PERSONAL,
+                    onClick = { onTabSelected(ContactsTab.PERSONAL) },
+                    text = { Text("Personal ($personalCount)") },
+                    selectedContentColor = PrimaryNeon,
+                    unselectedContentColor = TextMedium
+                )
+            }
+        }
+        if (contacts.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            Icons.Default.PersonSearch,
+                            contentDescription = null,
+                            tint = TextLow,
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            "No contacts in this category",
+                            color = TextMedium
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            "Contacts will appear after WhatsApp syncs",
+                            color = TextLow,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(contacts, key = { it.jid }) { contact ->
+            items(contacts, key = { it.jid }) { contact ->
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     ContactCard(contact = contact)
                 }
             }

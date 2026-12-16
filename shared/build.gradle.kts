@@ -26,7 +26,7 @@ plugins {
 
 val secretsDir = layout.buildDirectory.dir("generated/secrets/kotlin")
 
-val generateSecrets by tasks.registering {
+val generateSecrets = tasks.register("generateSecrets") {
     val apiKey = waApiKey
     val baseUrl = waBaseUrl
     val outputDir = secretsDir.get().asFile

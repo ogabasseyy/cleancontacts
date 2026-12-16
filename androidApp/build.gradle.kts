@@ -144,14 +144,9 @@ dependencies {
 
     // Coroutines
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.kotlinx.coroutines.play.services)
 
     // Accompanist Permissions
     implementation(libs.accompanist.permissions)
-
-    // RevenueCat owns the Google Play Billing dependency; keeping a separate
-    // direct Billing KTX version can force an SDK-incompatible Billing line.
-    implementation(libs.revenuecat.purchases)
 
     // 2026 AGP 9.0: Koin Dependency Injection (migrated from Hilt)
     implementation(libs.koin.android)

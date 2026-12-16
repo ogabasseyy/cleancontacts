@@ -57,7 +57,7 @@ jobs:
 
       - name: Upload SARIF file
         # Pin to full SHA for supply chain security
-        uses: github/codeql-action/upload-sarif@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         if: always() && steps.verify-sarif.outputs.sarif_exists == 'true'
         with:
           sarif_file: semgrep.sarif
@@ -79,11 +79,27 @@ jobs:
         # Pin to full SHA for supply chain security
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Read dependency changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/dependency-graph/compare/$BASE...$HEAD_SHA" > "$RUNNER_TEMP/dependencies.json"
+
+      - name: Identify reviewed Maven licenses
+        id: licenses
+        run: |
+          node --test .github/scripts/review-maven-licenses.test.mjs
+          node .github/scripts/review-maven-licenses.mjs < "$RUNNER_TEMP/dependencies.json" >> "$GITHUB_OUTPUT"
+
       - name: Dependency Review
         # Pin to full SHA for supply chain security
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
+          allow-dependencies-licenses: ${{ steps.licenses.outputs.packages }}
           # 2026 best practice: use allow-licenses (deny-licenses is deprecated)
           # Allow permissive licenses + AGPL for TruffleHog security tool
           allow-licenses: >-
@@ -110,7 +126,7 @@ jobs:
 
       - name: TruffleHog OSS
         # Pin the wrapper to a full SHA and the scanner below to avoid its mutable latest default
-        uses: trufflesecurity/trufflehog@e76dff8a7e57d6df0c60ad8cbf5d5cba505a8fc9 # v3.99.2
+        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
         with:
-          version: "3.99.2"
+          version: "3.100.1"
           extra_args: --only-verified

@@ -440,7 +440,7 @@ fun ResultsScreen(
                                     },
                                     enabled = !isCloudSyncing,
                                     idleMessage = when {
-                                        !cloudConnected -> "Link WhatsApp to cloud-check Android contacts"
+                                        !cloudConnected -> "Optional • Link WhatsApp for cloud checks"
                                         isCloudSyncing -> "Finishing WhatsApp cloud sync before accuracy check"
                                         else -> "Checks local phone numbers against WhatsApp"
                                     },

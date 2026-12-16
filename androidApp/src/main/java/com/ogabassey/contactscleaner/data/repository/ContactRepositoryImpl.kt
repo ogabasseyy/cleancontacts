@@ -24,8 +24,6 @@ import com.ogabassey.contactscleaner.util.splitAndFilterNotBlank
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
-import javax.inject.Inject
-import javax.inject.Singleton
 
 class ContactRepositoryImpl constructor(
     private val contactDao: ContactDao,

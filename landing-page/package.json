@@ -7,16 +7,17 @@
     "dev": "vite",
     "build": "node scripts/build-blog.js && vite build && node scripts/prerender.js",
     "preview": "vite preview",
+    "test": "node --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@babel/core": "7.29.6",
-    "dompurify": "^3.4.16",
+    "dompurify": "3.5.1",
     "picomatch": "^4.0.4",
     "postcss": "8.5.25",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
-    "react-router": "8.3.0"
+    "react-router": "8.5.4"
   },
   "devDependencies": {
     "@tailwindcss/typography": "^0.5.19",
@@ -38,7 +39,7 @@
     "tailwindcss": "^4.1.18",
     "typescript": "~5.8.2",
     "unified": "^11.0.5",
-    "vite": "^6.4.3"
+    "vite": "^6.4.6"
   },
   "overrides": {
     "@tailwindcss/typography": {

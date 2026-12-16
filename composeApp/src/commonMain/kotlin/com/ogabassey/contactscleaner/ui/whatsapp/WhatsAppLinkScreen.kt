@@ -112,6 +112,15 @@ fun WhatsAppLinkScreen(
                 .imePadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            if (state is WhatsAppLinkState.NotLinked || state is WhatsAppLinkState.Error) {
+                TextButton(onClick = {
+                    viewModel.cancelLinking()
+                    onNavigateBack()
+                }) { Text("Continue without WhatsApp", color = PrimaryNeon) }
+                Text("Linking is optional. You can clean contacts without it.",
+                    color = TextHigh, textAlign = TextAlign.Center)
+                WhatsAppSample()
+            }
             Spacer(modifier = Modifier.height(24.dp))
 
             // 2026 Best Practice: Simple fade transitions, no conflicting slides with navigation
@@ -740,9 +749,9 @@ private fun PrivacyInfoCard() {
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Your phone numbers are checked but never stored. " +
-                    "All data is processed in-memory and discarded immediately. " +
-                    "You can disconnect anytime.",
+                    "Linking sends your phone number to our pairing service. " +
+                    "Cloud checks send contact numbers to check WhatsApp availability. " +
+                    "You can disconnect at any time.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMedium
                 )

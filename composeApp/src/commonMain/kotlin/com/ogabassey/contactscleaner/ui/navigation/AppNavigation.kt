@@ -35,9 +35,7 @@ import com.ogabassey.contactscleaner.ui.duplicates.CrossAccountDetailScreen
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppLinkScreen
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsScreen
 import com.ogabassey.contactscleaner.ui.limitedaccess.LimitedAccessScreen
-import com.ogabassey.contactscleaner.data.DemoDataProvider
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
+import com.ogabassey.contactscleaner.ui.dashboard.SampleMerge
 import kotlinx.serialization.Serializable
 
 /**
@@ -73,6 +71,8 @@ fun AppNavigation(
         ) {
             composable<DashboardRoute> {
                 DashboardScreen(
+                    onPreview = { navController.navigate(DemoModeRoute) },
+                    onBilling = { navController.navigate(PaywallRoute) },
                     onNavigateToResults = { navController.navigate(ResultsRoute()) },
                     onNavigateToRecentActions = { navController.navigate(RecentActionsRoute) },
                     onNavigateToSafeList = { navController.navigate(SafeListRoute) },
@@ -203,22 +203,7 @@ fun AppNavigation(
             }
 
             composable<DemoModeRoute> {
-                // 2026 Fix: Enable/disable demo mode properly
-                LaunchedEffect(Unit) {
-                    DemoDataProvider.enableDemoMode()
-                }
-                DisposableEffect(Unit) {
-                    onDispose { DemoDataProvider.disableDemoMode() }
-                }
-
-                // Demo mode uses the same DashboardScreen but with demo data
-                DashboardScreen(
-                    onNavigateToResults = { navController.navigate(ResultsRoute()) },
-                    onNavigateToRecentActions = { navController.navigate(RecentActionsRoute) },
-                    onNavigateToSafeList = { navController.navigate(SafeListRoute) },
-                    onNavigateToReviewSensitive = { navController.navigate(ReviewSensitiveRoute) },
-                    onNavigateToLimitedAccess = { navController.navigate(LimitedAccessRoute) }
-                )
+                SampleMerge { navController.popBackStack() }
             }
         }
     }

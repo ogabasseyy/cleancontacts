@@ -12,6 +12,8 @@ import com.ogabassey.contactscleaner.data.db.dao.IgnoredContactDao
 import com.ogabassey.contactscleaner.data.db.dao.ScanStats
 import com.ogabassey.contactscleaner.data.db.entity.IgnoredContact
 import com.ogabassey.contactscleaner.data.db.entity.LocalContact
+import com.ogabassey.contactscleaner.domain.usecase.UndoUseCase
+import kotlinx.coroutines.sync.withLock
 import com.ogabassey.contactscleaner.data.detector.DuplicateDetector
 import com.ogabassey.contactscleaner.data.detector.FormatDetector
 import com.ogabassey.contactscleaner.data.detector.JunkDetector
@@ -177,10 +179,13 @@ class IosContactRepository(
         emit(ScanStatus.Progress(0.10f, "Initializing scan..."))
 
         // 2. Fetch all contacts from iOS
-        val contacts = contactsSource.getAllContacts()
+        val hidden = trash().mapNotNull { it.platform_uid }.toSet()
+        val contacts = contactsSource.getAllContacts().filterNot { it.platform_uid in hidden }
         val total = contacts.size
 
         if (total == 0) {
+            contactDao.replaceAllContacts(emptyList())
+            updateScanResultSummary()
             emit(ScanStatus.Success(ScanResult()))
             return@flow
         }
@@ -258,7 +263,7 @@ class IosContactRepository(
             ContactDuplicateMetadataResolver.apply(validatedContacts, duplicateDetector)
         }
 
-        contactDao.replaceAllContacts(finalContacts)
+        contactDao.replaceAllContacts(applyGroups(finalContacts))
         emit(ScanStatus.Progress(0.85f, "Contacts saved."))
 
         emit(ScanStatus.Progress(0.90f, "Calculating result statistics..."))
@@ -300,117 +305,42 @@ class IosContactRepository(
         emit(ScanStatus.Success(result))
     }
 
-    override suspend fun deleteContacts(contacts: List<Contact>): Result<Unit> {
-        return try {
-            Logger.d("Logger", "Deleting ${contacts.size} contacts")
+    override suspend fun deleteContacts(contacts: List<Contact>): Result<Unit> =
+        if (deleteContactsByIds(contacts.map { it.id })) Result.success(Unit)
+        else Result.failure(IllegalStateException("Could not move to Trash. Scan again."))
 
-            val uids = contacts.mapNotNull { it.platform_uid }
-            val ids = contacts.map { it.id }
-            val withoutUidCount = ids.size - uids.size
+    private suspend fun trash() = backupRepository.getAllSnapshots().first()
+        .filter { it.actionType == "TRASH" }.flatMap { it.contacts }
 
-            // Record for history/undo before deletion
-            if (contacts.isNotEmpty()) {
-                backupRepository.performBackup(
-                    contacts = contacts,
-                    actionType = "DELETE",
-                    description = "Deleted ${contacts.size} contact${if (contacts.size > 1) "s" else ""}"
-                )
-            }
+    override suspend fun refreshAfterTrash() = rebuildLocalCacheFromProvider()
 
-            // Delete from device (only contacts with platform_uid)
-            Logger.d("IosContactRepository", "🗑️ [DELETE] Deleting ${uids.size} contacts from device")
-            if (uids.isNotEmpty()) {
-                // 2026 Best Practice: Check device deletion result to ensure consistency
-                val deviceDeleted = contactsSource.deleteContacts(uids)
-                Logger.d("Logger", "🗑️ [DELETE] Device deletion result: $deviceDeleted")
-                if (!deviceDeleted) {
-                    Logger.d("Logger", "🗑️ [DELETE] Device deletion FAILED!")
-                    return Result.failure(IllegalStateException("Failed to delete contacts from device"))
-                }
-            }
-
-            // Delete from DB - all contacts (those without uid are DB-only entries)
-            contactDao.deleteContacts(ids)
-
-            // Log warning if some contacts lacked platform_uid
-            if (withoutUidCount > 0) {
-                Logger.e("Logger", "Warning: $withoutUidCount contacts lacked platform_uid (DB-only deletion)")
-            }
-
-            // Update scan result summary to reflect changes
-            updateScanResultSummary()
-
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            // 2026 Best Practice: Always rethrow CancellationException for cooperative cancellation
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    override suspend fun permanentlyDelete(snapshot: com.ogabassey.contactscleaner.domain.repository.Snapshot): Boolean {
+        if (snapshot.actionType != "TRASH" || snapshot.contacts.isEmpty()) return false
+        return contactsSource.deleteContacts(snapshot.contacts)
     }
 
-    override suspend fun deleteContactsByIds(contactIds: List<Long>): Boolean {
-        // Fallback for Long-based deletions (Android style)
-        val uids = contactDao.getPlatformUidsByIds(contactIds)
-        var deviceDeleteSuccess = true
-
-        try {
-            if (uids.isNotEmpty()) {
-                // 2026 Best Practice: Check device deletion result
-                deviceDeleteSuccess = contactsSource.deleteContacts(uids)
-                if (!deviceDeleteSuccess) {
-                    Logger.e("Logger", "Warning: Device delete returned false")
-                }
-            }
-        } catch (e: CancellationException) {
-            // 2026 Best Practice: Always rethrow CancellationException for cooperative cancellation
-            throw e
-        } catch (e: Exception) {
-            Logger.e("Logger", "Warning: Device delete failed: ${e.message}")
-            deviceDeleteSuccess = false
+    override suspend fun deleteContactsByIds(contactIds: List<Long>): Boolean = UndoUseCase.mutationLock.withLock {
+        if (contactIds.isEmpty() || contactIds.distinct().size != contactIds.size) return false
+        val cards = contactIds.chunked(200).flatMap { getContactsSnapshotByIds(it) }
+        if (cards.size != contactIds.size) return false
+        if (cards.mapNotNull { it.platform_uid }.distinct().size != cards.size) return false
+        val selected = cards
+        val existing = trash().map { it.platform_uid }.toSet()
+        if (selected.any { it.platform_uid in existing }) return false
+        selected.chunked(200).forEach { batch ->
+            backupRepository.performBackup(batch, "TRASH", "Trash • ${batch.size} cards still on device")
         }
-
-        // 2026 Best Practice: Always cascade delete to local cache
-        // Even if device delete fails, clean local cache to avoid stale data
-        try {
-            contactDao.deleteContacts(contactIds)
-        } catch (e: CancellationException) {
-            // 2026 Best Practice: Always rethrow CancellationException for cooperative cancellation
-            throw e
-        } catch (e: Exception) {
-            Logger.e("Logger", "Error: Failed to cascade delete to local cache: ${e.message}")
-            return false
-        }
-
-        return deviceDeleteSuccess
+        contactIds.chunked(200).forEach { contactDao.deleteContacts(it) }
+        updateScanResultSummary()
+        return true
     }
 
     override suspend fun deleteContactsByType(type: ContactType): Flow<CleanupStatus> = flow {
-        emit(CleanupStatus.Progress(0f, "Finding contacts to delete..."))
-
         val contacts = getContactsSnapshotByType(type)
-        if (contacts.isEmpty()) {
-            emit(CleanupStatus.Success("No contacts to delete"))
-            return@flow
-        }
-
-        emit(CleanupStatus.Progress(0.3f, "Deleting ${contacts.size} contacts..."))
-
-        val ids = contacts.map { it.id }
-        
-        backupRepository.performBackup(
-            contacts = contacts,
-            actionType = "DELETE",
-            description = "Deleted ${contacts.size} contacts from $type"
-        )
-        val success = deleteContactsByIds(ids)
-        updateScanResultSummary()
-
-        if (success) {
-            emit(CleanupStatus.Success("Deleted ${contacts.size} contacts"))
-        } else {
-            emit(CleanupStatus.Error("Failed to delete contacts"))
-        }
+        if (contacts.isEmpty()) emit(CleanupStatus.Error("No contacts to move"))
+        else if (deleteContactsByIds(contacts.map { it.id })) {
+            emit(CleanupStatus.Success("Moved ${contacts.size} to Trash. Review in History."))
+        } else emit(CleanupStatus.Error("Could not move these cards to Trash. Check for linked cards and scan again."))
     }
 
     override suspend fun mergeContacts(contactIds: List<Long>, customName: String?): Boolean {
@@ -469,13 +399,6 @@ class IosContactRepository(
 
             val contactsInGroup = getContactsInGroup(group.groupKey, type)
             if (contactsInGroup.size >= 2) {
-                // Record for history
-                backupRepository.performBackup(
-                    contacts = contactsInGroup,
-                    actionType = "MERGE",
-                    description = "Merged ${contactsInGroup.size} duplicates (${group.groupKey})"
-                )
-                
                 val success = performProviderMerge(contactsInGroup.map { it.id })
                 if (success) merged++
             }
@@ -487,7 +410,8 @@ class IosContactRepository(
             updateScanResultSummary()
         }
 
-        emit(CleanupStatus.Success("Merged $merged duplicate groups"))
+        if (merged == 0) emit(CleanupStatus.Error("No complete groups available. Scan again."))
+        else emit(CleanupStatus.Success("Grouped $merged matches in Cleaner"))
     }
 
     override suspend fun standardizeFormat(ids: List<Long>): Boolean {
@@ -732,7 +656,7 @@ class IosContactRepository(
             val rebuiltContacts = withContext(Dispatchers.Default) {
                 ContactDuplicateMetadataResolver.apply(retainedContacts + validatedContacts, duplicateDetector)
             }
-            contactDao.replaceAllContacts(rebuiltContacts)
+            contactDao.replaceAllContacts(applyGroups(rebuiltContacts))
 
             // 5. Update Summary
             updateScanResultSummary()
@@ -823,16 +747,43 @@ class IosContactRepository(
         )
     }
 
-    private suspend fun performProviderMerge(contactIds: List<Long>, customName: String? = null): Boolean {
+    private suspend fun performProviderMerge(contactIds: List<Long>, customName: String? = null): Boolean = UndoUseCase.mutationLock.withLock {
+        if (!customName.isNullOrBlank() || contactIds.size < 2) return false
         val contacts = contactDao.getContactsByIds(contactIds)
-        val platformUids = contacts.mapNotNull { it.platformUid }
+        val uids = contacts.mapNotNull { it.platformUid }.toSet()
+        if (uids.size != contactIds.size || uids.any { it.isBlank() }) return false
+        val live = contactsSource.getContactsByUids(uids.toList())
+        if (live.mapNotNull { it.platform_uid }.toSet() != uids) return false
+        val key = contacts.first().matchingKey ?: return false
+        val type = contacts.first().duplicateType ?: return false
+        if (contacts.any { it.matchingKey != key || it.duplicateType != type }) return false
+        if (savedGroups().contains(uids)) return false
+        backupRepository.performBackup(contacts.map {
+            Contact(it.id, it.displayName, emptyList(), normalizedNumber = null, platform_uid = it.platformUid)
+        }, "GROUP", "Grouped ${uids.size} cards in Cleaner")
+        return true
+    }
 
-        if (platformUids.size < 2) {
-            Logger.d("Logger", "Not enough contacts with platform_uid for merge: ${platformUids.size}")
-            return false
-        }
+    private suspend fun savedGroups(exclude: Int? = null) =
+        backupRepository.getAllSnapshots().first()
+            .filter { it.actionType == "GROUP" && it.id != exclude }
+            .map { group -> group.contacts.mapNotNull { it.platform_uid }.toSet() }
 
-        return contactsSource.mergeContacts(platformUids, customName)
+    private suspend fun applyGroups(rows: List<LocalContact>, exclude: Int? = null): List<LocalContact> {
+        val groups = rows.filter { it.duplicateType != null }
+            .groupBy { it.duplicateType to it.matchingKey }.values.map { group -> group.map { it.platformUid } }
+        val hidden = com.ogabassey.contactscleaner.domain.model.groupedIds(savedGroups(exclude), groups)
+        val trashed = trash().mapNotNull { it.platform_uid }.toSet()
+        return rows.filterNot { it.platformUid in trashed }.map { if (it.platformUid in hidden) it.copy(duplicateType = null) else it }
+    }
+
+    override suspend fun undoLink(snapshot: com.ogabassey.contactscleaner.domain.repository.Snapshot): Boolean {
+        if (snapshot.actionType != "GROUP") return false
+        val current = contactDao.getAllContacts()
+        val resolved = ContactDuplicateMetadataResolver.apply(current, duplicateDetector)
+        contactDao.replaceAllContacts(applyGroups(resolved, snapshot.id))
+        updateScanResultSummary()
+        return true
     }
 
     private suspend fun rebuildLocalCacheFromProvider(): Boolean {
@@ -1059,32 +1010,9 @@ class IosContactRepository(
         val instances = contactDao.getContactInstancesByMatchingKey(matchingKey)
         if (instances.size < 2) return false
 
-        val idsToDelete = ArrayList<Long>(instances.size)
-        val contactsToDelete = ArrayList<Contact>(instances.size)
-
-        for (i in instances.indices) {
-            val instance = instances[i]
-            if (instance.accountType != keepAccountType || instance.accountName != keepAccountName) {
-                idsToDelete.add(instance.id)
-                contactsToDelete.add(instance.toContact())
-            }
-        }
-
-        if (idsToDelete.isEmpty()) return false
-
-        backupRepository.performBackup(
-            contacts = contactsToDelete,
-            actionType = "CONSOLIDATE",
-            description = "Consolidated contact to ${getAccountDisplayLabel(keepAccountType)} ($keepAccountName)"
-        )
-
-        val success = deleteContactsByIds(idsToDelete)
-
-        // Only refresh summary if requested (skip in batch operations)
-        if (refreshSummary) {
-            updateScanResultSummary()
-        }
-        return success
+        val keep = instances.filter { it.accountType == keepAccountType && it.accountName == keepAccountName }
+        if (keep.isEmpty()) return false
+        return deleteContactsByIds(instances.filterNot { it in keep }.map { it.id })
     }
 
     override suspend fun consolidateContactsToAccount(
@@ -1110,7 +1038,8 @@ class IosContactRepository(
         // Single summary refresh after all consolidations
         updateScanResultSummary()
 
-        emit(CleanupStatus.Success("Consolidated $successCount contacts successfully"))
+        if (successCount == 0) emit(CleanupStatus.Error("No eligible copies to move"))
+        else emit(CleanupStatus.Success("Moved copies of $successCount contacts to Trash"))
     }
 
     private fun getAccountDisplayLabel(accountType: String?, accountName: String? = null): String {

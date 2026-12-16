@@ -44,6 +44,31 @@ fun RecentActionsScreen(
     val undoState by viewModel.undoState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var pending by remember { mutableStateOf<Snapshot?>(null) }
+    pending?.let { batch ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("Permanently delete ${batch.contacts.size} contacts?") },
+            text = {
+                Column {
+                    Text("This removes the original cards and all their fields from your device and may sync to other devices. Cleaner cannot undo this.")
+                    LazyColumn(Modifier.heightIn(max = 240.dp)) {
+                        items(batch.contacts) { card ->
+                            Text((listOfNotNull(card.name, card.accountName) + card.numbers + card.emails)
+                                .joinToString(" • ").ifBlank { "Unnamed card" }, Modifier.padding(vertical = 8.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pending = null; viewModel.undoAction(batch, permanent = true) }) {
+                    Text("Delete permanently", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancel") } }
+        )
+    }
+
     // Handle undo state changes
     LaunchedEffect(undoState) {
         when (val state = undoState) {
@@ -65,7 +90,7 @@ fun RecentActionsScreen(
             TopAppBar(
                 title = {
                     Text(
-                        "Recent Actions",
+                        "History & Trash",
                         color = Color.White,
                         fontWeight = FontWeight.Bold
                     )
@@ -141,9 +166,14 @@ fun RecentActionsScreen(
                             onUndo = { viewModel.undoAction(snapshot) },
                             isLoading = undoState is UndoState.Loading
                         )
+                        if (snapshot.actionType == "TRASH") {
+                            TextButton(onClick = { pending = snapshot }, enabled = undoState !is UndoState.Loading) {
+                                Text("Review permanent deletion", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
                     }
                 }
-                
+
                 VerticalScrollBar(
                     listState = listState,
                     modifier = Modifier
@@ -221,7 +251,9 @@ private fun ActionCard(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "${snapshot.contacts.size} contacts • ${formatRelativeTime(snapshot.timestamp)}",
+                    if (snapshot.actionType in setOf("LINK", "GROUP"))
+                        snapshot.contacts.mapNotNull { it.name }.joinToString(" • ").ifBlank { "Unnamed cards" }
+                    else "${snapshot.contacts.size} contacts • ${formatRelativeTime(snapshot.timestamp)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMedium
                 )
@@ -232,7 +264,7 @@ private fun ActionCard(
             // Undo Button
             Button(
                 onClick = onUndo,
-                enabled = !isLoading,
+                enabled = !isLoading && snapshot.actionType in setOf("LINK", "GROUP", "TRASH", "DELETE", "CONSOLIDATE"),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = PrimaryNeon,
                     disabledContainerColor = PrimaryNeon.copy(alpha = 0.3f)
@@ -251,7 +283,7 @@ private fun ActionCard(
                     )
                 } else {
                     Text(
-                        "UNDO",
+                        if (snapshot.actionType in setOf("DELETE", "CONSOLIDATE")) "RESTORE COPY" else "UNDO",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = SpaceBlack

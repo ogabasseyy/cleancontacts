@@ -296,7 +296,7 @@ fun CrossAccountDetailScreen(
             text = {
                 Column {
                     Text(
-                        "Select which account to keep these contacts in:",
+                        "Choose an account to keep. Other copies move to Cleaner Trash, not off your device.",
                         color = TextMedium,
                         modifier = Modifier.padding(bottom = 16.dp)
                     )
@@ -610,7 +610,7 @@ private fun SingleContactConsolidationSheet(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    "The contact will be removed from all other accounts and kept only in the selected account.",
+                    "Other copies move to Cleaner Trash. Device contacts stay unchanged until you confirm permanent deletion in History.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMedium
                 )

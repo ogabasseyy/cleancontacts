@@ -41,7 +41,7 @@ internal fun FirstScan(denied: Boolean, rationale: Boolean, onScan: () -> Unit, 
             color = TextHigh)
         ExampleCard(false)
         OutlinedButton(onClick = onPreview, modifier = Modifier.fillMaxWidth()) {
-            Text("Try a sample merge", color = PrimaryNeon)
+            Text("Continue as guest", color = PrimaryNeon)
         }
         Text(when {
             denied -> "Contact access is off. Choose a single contact or manage access in Settings."
@@ -57,25 +57,30 @@ internal fun FirstScan(denied: Boolean, rationale: Boolean, onScan: () -> Unit, 
 
 @Composable
 internal fun SampleMerge(onDone: () -> Unit) {
-    var merged by rememberSaveable { mutableStateOf(false) }
+    var book by remember { mutableStateOf(GuestBook()) }
     Column(
         Modifier.fillMaxSize().background(SpaceBlack).safeDrawingPadding()
             .verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("PRACTICE MODE", color = SecondaryNeon, style = MaterialTheme.typography.labelLarge)
-        Text(if (merged) "Both details kept" else "Same number, two entries",
-            Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite },
-            style = MaterialTheme.typography.headlineMedium, color = TextHigh)
-        AnimatedContent(merged, label = "Sample merge") { ExampleCard(it) }
-        Text(if (merged) "The sample now has one phone number and one email. Your contacts haven’t changed."
-            else "Keep Ada’s email and remove the repeated number. This example uses fictional data only.",
-            color = TextHigh)
-        Button(onClick = { merged = !merged }, modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = PrimaryNeon, contentColor = SpaceBlack)) {
-            Text(if (merged) "Undo sample merge" else "Merge sample contacts")
+        Text("Guest workspace", Modifier.semantics { heading() }, color = TextHigh,
+            style = MaterialTheme.typography.headlineMedium)
+        Text("Unlimited practice with fictional contacts. No device access, payment or sign-in. Leaving resets this workspace.", color = TextMedium)
+        Column(Modifier.fillMaxWidth().background(SurfaceSpace, RoundedCornerShape(20.dp)).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("${book.cards.size} sample contacts", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = SecondaryNeon)
+            book.cards.forEach { card ->
+                Text((listOf(card.name ?: "Empty record") + card.numbers + card.emails).joinToString("\n"), color = TextHigh)
+            }
         }
-        Text("Optional WhatsApp preview", color = TextHigh)
+        Button({ book = book.link() }, Modifier.fillMaxWidth(), enabled = book.link() != book) { Text("Link duplicates") }
+        Button({ book = book.format() }, Modifier.fillMaxWidth(), enabled = book.format() != book) { Text("Format Sam’s number") }
+        Button({ book = book.remove() }, Modifier.fillMaxWidth(), enabled = book.remove() != book) { Text("Remove empty record") }
+        Row {
+            TextButton({ book = book.undo() }, enabled = book.canUndo) { Text("Undo") }
+            TextButton({ book = GuestBook() }) { Text("Reset workspace") }
+        }
+        Text("Simulated WhatsApp results", color = TextHigh)
         WhatsAppSample()
         TextButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
             Text("Back to dashboard", color = PrimaryNeon)

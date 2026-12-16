@@ -372,6 +372,8 @@ fun DashboardScreen(
         ) {
             SettingsContent(
                 versionName = installedVersion(),
+                onGuest = { showSettingsSheet = false; onPreview() },
+                onTrash = { showSettingsSheet = false; onNavigateToRecentActions() },
                 onBilling = {
                     showSettingsSheet = false
                     onBilling()
@@ -516,6 +518,8 @@ private fun SensitiveSuggestionBanner(count: Int, onClick: () -> Unit) {
 
 @Composable
 fun SettingsContent(
+    onGuest: () -> Unit,
+    onTrash: () -> Unit,
     versionName: String,
     onBilling: () -> Unit,
     onDismiss: () -> Unit,
@@ -575,6 +579,9 @@ fun SettingsContent(
                 color = Color.White.copy(alpha = 0.05f),
                 modifier = Modifier.padding(vertical = 12.dp)
             )
+
+            SettingsItem(Icons.Default.Restore, "History & Trash", "Undo changes or review removal", onClick = onTrash)
+            SettingsItem(Icons.Default.Restore, "Guest workspace", "Practice with fictional contacts", onClick = onGuest)
 
             SettingsItem(
                 icon = Icons.Default.Restore,

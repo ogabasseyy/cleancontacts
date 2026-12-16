@@ -28,7 +28,6 @@ import com.ogabassey.contactscleaner.ui.theme.PrimaryNeon
 import com.ogabassey.contactscleaner.ui.theme.ContactsCleanerTheme
 import com.ogabassey.contactscleaner.ui.tools.SensitiveReviewScreen
 import com.ogabassey.contactscleaner.ui.settings.SafeListScreen
-import com.ogabassey.contactscleaner.ui.history.HistoryScreen
 import com.ogabassey.contactscleaner.ui.category.CategoryDetailScreen
 import com.ogabassey.contactscleaner.ui.duplicates.DuplicateSubGroupsScreen
 import com.ogabassey.contactscleaner.ui.duplicates.CrossAccountDetailScreen
@@ -115,7 +114,7 @@ fun AppNavigation(
             }
 
             composable<HistoryRoute> {
-                HistoryScreen(
+                RecentActionsScreen(
                     onNavigateBack = { navController.popBackStack() }
                 )
             }

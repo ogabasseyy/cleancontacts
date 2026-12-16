@@ -1,5 +1,8 @@
 package com.ogabassey.contactscleaner.domain.usecase
 
+import com.ogabassey.contactscleaner.domain.repository.Snapshot
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.ogabassey.contactscleaner.domain.repository.BackupRepository
 import com.ogabassey.contactscleaner.domain.repository.ContactRepository
 
@@ -10,25 +13,41 @@ class UndoUseCase(
     suspend fun undoLastAction(): Result<String> {
         val snapshot = backupRepository.getLastSnapshot() ?: return Result.failure(Exception("Nothing to undo"))
         
+        return undo(snapshot)
+    }
+
+    companion object { val mutationLock = Mutex() }
+
+    suspend fun hasPendingUndoFor(snapshot: Snapshot) =
+        snapshot.actionType in setOf("LINK", "GROUP", "TRASH", "DELETE", "CONSOLIDATE") &&
+            backupRepository.getSnapshotById(snapshot.id) == snapshot
+
+    suspend fun undo(snapshot: Snapshot, permanent: Boolean = false): Result<String> = mutationLock.withLock {
         return try {
-            // Restore contacts
-            // Note: This will create NEW contacts with NEW IDs, which is safer than trying to force-insert old IDs
-            // that might conflict or be handled strangely by the ContactsProvider.
-            // Ideally we'd map them back, but for "Undo Delete", re-insertion is the standard behavior.
-            val success = contactRepository.restoreContacts(snapshot.contacts)
-            
+            require(hasPendingUndoFor(snapshot)) { "History has changed" }
+            require(!permanent || snapshot.actionType == "TRASH")
+            val success = when (snapshot.actionType) {
+                "TRASH" -> !permanent || contactRepository.permanentlyDelete(snapshot)
+                "GROUP", "LINK" -> contactRepository.undoLink(snapshot)
+                "DELETE", "CONSOLIDATE" -> contactRepository.restoreContacts(snapshot.contacts)
+                else -> false
+            }
             if (success) {
                 backupRepository.clearLastSnapshot(snapshot.id)
-                Result.success(snapshot.description)
+                if (snapshot.actionType == "TRASH" && !contactRepository.refreshAfterTrash()) {
+                    Result.failure(Exception("Trash updated. Scan again to refresh results."))
+                } else Result.success(snapshot.description)
             } else {
                 Result.failure(Exception("Failed to restore contacts"))
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
     
     suspend fun hasPendingUndo(): Boolean {
-        return backupRepository.getLastSnapshot() != null
+        return backupRepository.getLastSnapshot()?.let { hasPendingUndoFor(it) } == true
     }
 }

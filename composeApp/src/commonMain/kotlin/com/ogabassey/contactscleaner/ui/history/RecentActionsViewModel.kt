@@ -35,20 +35,23 @@ class RecentActionsViewModel(
         }
     }
 
-    fun undoAction(snapshot: Snapshot) {
+    fun undoAction(snapshot: Snapshot, permanent: Boolean = false) {
         viewModelScope.launch {
             _undoState.value = UndoState.Loading
             try {
-                val success = contactRepository.restoreContacts(snapshot.contacts)
-                if (success) {
-                    backupRepository.clearLastSnapshot(snapshot.id)
+                val result = com.ogabassey.contactscleaner.domain.usecase.UndoUseCase(
+                    backupRepository, contactRepository
+                ).undo(snapshot, permanent)
+                if (result.isSuccess) {
                     // 2026 KMP Best Practice: Proactively refresh the scan summary so 
                     // the dashboard UI reflects the restored state immediately.
                     contactRepository.updateScanResultSummary()
-                    _undoState.value = UndoState.Success("Restored ${snapshot.contacts.size} contacts")
+                    _undoState.value = UndoState.Success(if (permanent) "Permanently deleted" else "Action undone")
                 } else {
-                    _undoState.value = UndoState.Error("Failed to restore contacts")
+                    _undoState.value = UndoState.Error(if (permanent) "Could not delete. Check permissions or changed cards." else "Could not undo. Scan again.")
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _undoState.value = UndoState.Error(e.message ?: "Unknown error")
             }

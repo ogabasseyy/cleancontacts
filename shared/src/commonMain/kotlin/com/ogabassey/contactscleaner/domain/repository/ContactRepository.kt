@@ -22,17 +22,17 @@ interface ContactRepository {
     suspend fun scanContacts(): Flow<ScanStatus>
 
     /**
-     * Delete contacts by their objects.
+     * Stage contacts in Trash by their objects.
      */
     suspend fun deleteContacts(contacts: List<Contact>): Result<Unit>
 
     /**
-     * Delete contacts by their IDs (Legacy/Android).
+     * Stage contacts in Trash by their IDs (Legacy/Android).
      */
     suspend fun deleteContactsByIds(contactIds: List<Long>): Boolean
 
     /**
-     * Delete all contacts of a specific type.
+     * Stage all contacts in Trash of a specific type.
      */
     suspend fun deleteContactsByType(type: ContactType): Flow<CleanupStatus>
 
@@ -42,8 +42,12 @@ interface ContactRepository {
     suspend fun mergeContacts(contactIds: List<Long>, customName: String? = null): Boolean
 
     /**
-     * Save contacts to the device.
+     * Only after explicit review of an existing Trash entry.
      */
+    suspend fun permanentlyDelete(snapshot: Snapshot): Boolean = false
+    suspend fun refreshAfterTrash(): Boolean = false
+    suspend fun undoLink(snapshot: Snapshot): Boolean = false
+
     suspend fun saveContacts(contacts: List<Contact>): Boolean
 
     /**

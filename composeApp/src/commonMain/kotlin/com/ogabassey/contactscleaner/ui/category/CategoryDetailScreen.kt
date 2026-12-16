@@ -104,7 +104,6 @@ fun CategoryDetailScreen(
 
     // Bottom sheet state for group details
     var selectedGroupKey by remember { mutableStateOf<String?>(null) }
-    var customMergeName by remember { mutableStateOf("") }
     var showConfirmationDialog by remember { mutableStateOf(false) }
     var contactToDelete by remember { mutableStateOf<Contact?>(null) }
     var showExportFormatDialog by remember { mutableStateOf(false) }
@@ -137,13 +136,6 @@ fun CategoryDetailScreen(
         selectedGroupKey?.let { key ->
             viewModel.loadGroupContacts(key, type)
             // Pre-fill custom name with first contact's name
-        }
-    }
-
-    // Pre-fill merge name when group contacts are loaded
-    LaunchedEffect(groupContacts) {
-        if (groupContacts.isNotEmpty() && selectedGroupKey != null) {
-            customMergeName = groupContacts.firstOrNull()?.name ?: ""
         }
     }
 
@@ -365,12 +357,11 @@ fun CategoryDetailScreen(
         }
     }
 
-    // Bottom Sheet for Group Details (with merge name selection)
+    // Bottom Sheet for Group Details (with link preview)
     if (selectedGroupKey != null) {
         ModalBottomSheet(
             onDismissRequest = {
                 selectedGroupKey = null
-                customMergeName = ""
                 viewModel.clearGroupContacts()
             },
             sheetState = sheetState,
@@ -419,34 +410,12 @@ fun CategoryDetailScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Custom Name TextField for Merged Contact
                 if (isDuplicateType) {
-                    OutlinedTextField(
-                        value = customMergeName,
-                        onValueChange = { customMergeName = it },
-                        label = { Text("Name for Merged Contact", color = TextMedium) },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = TextHigh,
-                            unfocusedTextColor = TextHigh,
-                            cursorColor = PrimaryNeon,
-                            focusedBorderColor = PrimaryNeon,
-                            unfocusedBorderColor = PrimaryNeon,
-                            focusedLabelColor = PrimaryNeon,
-                            unfocusedLabelColor = TextMedium
-                        ),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onDone = {
-                                keyboardController?.hide()
-                            }
-                        )
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(if (isIOS) "Group this match in Cleaner only. To link cards on iPhone, open Contacts → Edit → Link Contacts."
+                        else "Link cards in Android Contacts. Names, photos, labels and other fields stay on their original cards.",
+                        color = TextMedium)
+                    Text(groupContacts.flatMap { it.numbers + it.emails }.distinct().joinToString(" • "), color = TextHigh, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(16.dp))
                 }
 
                 // Contacts in Group
@@ -503,9 +472,8 @@ fun CategoryDetailScreen(
                         Button(
                             onClick = {
                                 val ids = groupContacts.map { it.id }
-                                viewModel.performSingleMerge(ids, customMergeName, type)
+                                viewModel.performSingleMerge(ids, "", type)
                                 selectedGroupKey = null
-                                customMergeName = ""
                                 viewModel.clearGroupContacts()
                             },
                             modifier = Modifier.weight(1f),
@@ -514,16 +482,15 @@ fun CategoryDetailScreen(
                                 contentColor = SpaceBlack
                             ),
                             shape = RoundedCornerShape(12.dp),
-                            enabled = groupContacts.isNotEmpty()
+                            enabled = groupContacts.size >= 2 && (isIOS || groupContacts.size <= 20)
                         ) {
-                            Text("MERGE", fontWeight = FontWeight.Bold)
+                            Text(if (isIOS) "GROUP" else "LINK", fontWeight = FontWeight.Bold)
                         }
                     }
 
                     Button(
                         onClick = {
                             selectedGroupKey = null
-                            customMergeName = ""
                             viewModel.clearGroupContacts()
                         },
                         modifier = if (isDuplicateType) Modifier.weight(1f) else Modifier.fillMaxWidth(),
@@ -545,9 +512,9 @@ fun CategoryDetailScreen(
     // Confirmation Dialog
     if (showConfirmationDialog) {
         val actionText = when {
-            type.name.startsWith("DUP") || type == ContactType.DUPLICATE -> "merge"
+            type.name.startsWith("DUP") || type == ContactType.DUPLICATE -> if (isIOS) "group in Cleaner" else "link"
             type == ContactType.FORMAT_ISSUE -> "fix"
-            else -> "delete"
+            else -> "move to Trash"
         }
         
         AlertDialog(
@@ -562,7 +529,11 @@ fun CategoryDetailScreen(
             },
             text = { 
                 Text(
-                    "Are you sure you want to $actionText all contacts in this category? \n\nYou can undo this action later from the History tab.",
+                    if (isDuplicateType) "Apply to every eligible group? " +
+                        (if (isIOS) "Groups appear in Cleaner only." else "Android will link the original cards.") +
+                        " No originals are deleted. Undo in History."
+                    else if (actionText == "fix") "Apply number formatting to every contact in this category? This cannot be undone."
+                    else "Move these contacts to Trash in Cleaner? Device contacts stay unchanged until permanent deletion in History.",
                     color = TextMedium
                 ) 
             },
@@ -621,7 +592,7 @@ fun CategoryDetailScreen(
             containerColor = SurfaceSpaceElevated,
             title = {
                 Text(
-                    if (hasError) "Delete Failed" else "Delete Contact?",
+                    if (hasError) "Delete Failed" else "Move to Trash?",
                     color = if (hasError) ErrorNeon else Color.White,
                     fontWeight = FontWeight.Bold
                 )
@@ -657,7 +628,7 @@ fun CategoryDetailScreen(
                     }
                     else -> {
                         Text(
-                            "Are you sure you want to delete ${contactToDelete?.name ?: "this contact"}?",
+                            "Move ${contactToDelete?.name ?: "this contact"} to Cleaner Trash? The original stays on your device until you confirm permanent deletion in History.",
                             color = TextMedium
                         )
                     }
@@ -682,7 +653,7 @@ fun CategoryDetailScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = ErrorNeon, contentColor = SpaceBlack),
                         enabled = !isDeleting
                     ) {
-                        Text(if (isDeleting) "DELETING..." else "DELETE", fontWeight = FontWeight.Bold)
+                        Text(if (isDeleting) "MOVING..." else "MOVE TO TRASH", fontWeight = FontWeight.Bold)
                     }
                 }
             },
@@ -1025,7 +996,7 @@ private fun ResultsUtilityBar(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                         shape = RoundedCornerShape(8.dp)
                     ) {
-                        Text("MERGE ALL", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(if (isIOS) "GROUP ALL" else "LINK ALL", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 canDelete -> {
@@ -1042,7 +1013,7 @@ private fun ResultsUtilityBar(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                         shape = RoundedCornerShape(8.dp)
                     ) {
-                        Text("DELETE ALL", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("TRASH ALL", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
                 isFormat -> {

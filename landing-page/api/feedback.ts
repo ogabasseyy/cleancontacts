@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
 const FEEDBACK_EMAIL = process.env.FEEDBACK_EMAIL;
 
@@ -14,7 +16,18 @@ type FeedbackRequest = {
   method?: string;
   body?: FeedbackRequestBody;
   headers?: Record<string, string | string[] | undefined>;
+  socket?: { remoteAddress?: string };
 };
+
+export function feedbackClientKey(req: FeedbackRequest, onVercel: boolean): string {
+  // Only Vercel's edge can vouch for its forwarding header. Elsewhere
+  // the immediate peer shares one bucket if it is a reverse proxy.
+  const forwarded = req.headers?.["x-vercel-forwarded-for"];
+  if (onVercel && typeof forwarded === "string" && isIP(forwarded.trim())) {
+    return forwarded.trim();
+  }
+  return req.socket?.remoteAddress || "unknown-ip";
+}
 
 type FeedbackResponse = {
   setHeader(name: string, value: string): void;
@@ -82,11 +95,7 @@ export default async function handler(req: FeedbackRequest, res: FeedbackRespons
     return res.status(405).json({ success: false, error: "Method not allowed" });
   }
 
-  // 2026 Security Fix: Apply rate limiting based on client IP
-  const forwardedFor = req.headers?.["x-forwarded-for"];
-  const clientIp = Array.isArray(forwardedFor)
-    ? forwardedFor[0]
-    : forwardedFor?.split(',')[0]?.trim() || "unknown-ip";
+  const clientIp = feedbackClientKey(req, process.env.VERCEL === "1" && process.env.VERCEL_ENV !== "development");
 
   cleanupRateLimitMap();
 
@@ -96,7 +105,7 @@ export default async function handler(req: FeedbackRequest, res: FeedbackRespons
   if (limitData) {
     if (now - limitData.timestamp < RATE_LIMIT_WINDOW_MS) {
       if (limitData.count >= MAX_REQUESTS_PER_WINDOW) {
-        console.warn(`Rate limit exceeded for IP: ${clientIp}`);
+        console.warn("Feedback rate limit exceeded");
         return res.status(429).json({ success: false, error: "Too many requests. Please try again later." });
       }
       limitData.count++;

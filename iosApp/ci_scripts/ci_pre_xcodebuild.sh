@@ -16,64 +16,30 @@ if [ "${CI_XCODEBUILD_ACTION:-}" != "archive" ]; then
     exit 0
 fi
 
-if [ -z "${WHATSAPP_DETECTOR_API_KEY:-}" ]; then
-    echo "error: WHATSAPP_DETECTOR_API_KEY is missing from Xcode Cloud environment variables." >&2
-    exit 1
-fi
+# An archive must be reproducible during a detector outage. Validate configuration
+# locally and let the app handle availability at the point of use.
+export WHATSAPP_DETECTOR_API_KEY="${WHATSAPP_DETECTOR_API_KEY:-}"
+export WHATSAPP_DETECTOR_BASE_URL="${WHATSAPP_DETECTOR_BASE_URL:-https://api.contactscleaner.tech}"
 
-WHATSAPP_DETECTOR_BASE_URL="${WHATSAPP_DETECTOR_BASE_URL:-https://api.contactscleaner.tech}"
-
-case "$WHATSAPP_DETECTOR_BASE_URL" in
-    https://*) ;;
-    *)
-        echo "error: WHATSAPP_DETECTOR_BASE_URL must start with https:// for iOS archives." >&2
-        exit 1
-        ;;
+case "$WHATSAPP_DETECTOR_API_KEY" in
+    '') echo "warning: No detector key configured. WhatsApp cloud linking is disabled." ;;
+    *[!A-Za-z0-9_.+/=-]*) echo "error: Invalid detector key format." >&2; exit 1 ;;
 esac
-
-upsert_local_property() {
-    key="$1"
-    value="$2"
-    tmp_file="$(mktemp)"
-
-    if [ -f "$LOCAL_PROPERTIES" ]; then
-        awk -v key="$key" -v value="$value" '
-            BEGIN { written = 0 }
-            $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
-                print key "=" value
-                written = 1
-                next
-            }
-            { print }
-            END {
-                if (!written) print key "=" value
-            }
-        ' "$LOCAL_PROPERTIES" > "$tmp_file"
-    else
-        printf '%s=%s\n' "$key" "$value" > "$tmp_file"
-    fi
-
-    mv "$tmp_file" "$LOCAL_PROPERTIES"
-    chmod 600 "$LOCAL_PROPERTIES" || true
-}
-
-upsert_local_property "WHATSAPP_DETECTOR_API_KEY" "$WHATSAPP_DETECTOR_API_KEY"
-upsert_local_property "WHATSAPP_DETECTOR_BASE_URL" "$WHATSAPP_DETECTOR_BASE_URL"
-
-stats_response="$(curl --fail --silent --show-error --max-time 20 \
-    --write-out '\n%{http_code}' \
-    -H "X-API-Key: $WHATSAPP_DETECTOR_API_KEY" \
-    "$WHATSAPP_DETECTOR_BASE_URL/stats")" || {
-    echo "error: WhatsApp detector rejected the Xcode Cloud API key or the service is unreachable." >&2
-    exit 1
-}
-
-stats_status="$(printf '%s\n' "$stats_response" | tail -n 1)"
-stats_body="$(printf '%s\n' "$stats_response" | sed '$d')"
-
-if [ "$stats_status" != "200" ] || [ -z "$stats_body" ]; then
-    echo "error: WhatsApp detector /stats did not return an authenticated 200 response." >&2
+case "$WHATSAPP_DETECTOR_BASE_URL" in
+    *[!A-Za-z0-9.:/_-]*) echo "error: Invalid detector URL." >&2; exit 1 ;;
+esac
+if ! printf '%s\n' "$WHATSAPP_DETECTOR_BASE_URL" | grep -Eq '^https://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?(/[A-Za-z0-9_./-]*)?$'; then
+    echo "error: Expected an HTTPS detector URL." >&2
     exit 1
 fi
 
-echo "WhatsApp detector config verified for iOS Gradle build."
+umask 077
+tmp="$(mktemp "$REPO_ROOT/.archive-properties.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+if [ -f "$LOCAL_PROPERTIES" ]; then
+    awk '!/^[[:space:]]*WHATSAPP_DETECTOR_(API_KEY|BASE_URL)([[:space:]]|:|=|$)/' "$LOCAL_PROPERTIES" > "$tmp"
+fi
+printf 'WHATSAPP_DETECTOR_API_KEY=%s\nWHATSAPP_DETECTOR_BASE_URL=%s\n' \
+    "$WHATSAPP_DETECTOR_API_KEY" "$WHATSAPP_DETECTOR_BASE_URL" >> "$tmp"
+mv "$tmp" "$LOCAL_PROPERTIES"
+echo "Archive configuration prepared."

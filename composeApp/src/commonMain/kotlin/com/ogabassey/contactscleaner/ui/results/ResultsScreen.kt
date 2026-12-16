@@ -56,6 +56,7 @@ import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppLinkViewModel
 import com.ogabassey.contactscleaner.ui.whatsapp.SyncState
 import com.ogabassey.contactscleaner.util.formatWithCommas
 import com.ogabassey.contactscleaner.util.isAndroid
+import com.ogabassey.contactscleaner.platform.WhatsAppDetectorConfig
 import com.ogabassey.contactscleaner.util.isIOS
 import org.koin.compose.viewmodel.koinViewModel
 
@@ -400,6 +401,12 @@ fun ResultsScreen(
                             )
                         }
 
+                        // No cloud account can be linked in an unconfigured iOS build.
+                        if (!isAndroid && !WhatsAppDetectorConfig.isConfigured) {
+                            item { Spacer(modifier = Modifier.height(32.dp)) }
+                            return@LazyColumn
+                        }
+
                         item {
                             Row(
                                 modifier = Modifier
@@ -426,7 +433,7 @@ fun ResultsScreen(
 
                         // Platform-specific WhatsApp display
                         if (isAndroid) {
-                            item {
+                            if (WhatsAppDetectorConfig.isConfigured) item {
                                 val cloudConnected = whatsAppState == WhatsAppLinkState.Connected
                                 val isCloudSyncing = cloudConnected && syncState is SyncState.Syncing
                                 WhatsAppAccuracyCard(

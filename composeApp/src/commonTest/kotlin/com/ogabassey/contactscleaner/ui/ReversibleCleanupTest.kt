@@ -33,6 +33,18 @@ class ReversibleCleanupTest {
         assertFalse(undo.hasPendingUndoFor(assertNotNull(history.getSnapshotById(2))))
     }
 
+    @Test fun allTrashVersionsAndOriginalDialPausesSurvive() {
+        val original = Contact(7, "Test", listOf("+12025550118,123"), normalizedNumber = null, platform_uid = "uid")
+        val indexed = original.copy(numbers = listOf("+12025550118", "123"))
+        assertEquals(listOf(original), liveTrashCards(listOf(indexed), listOf(original)))
+        assertNull(liveTrashCards(listOf(indexed), emptyList()))
+        assertNull(liveTrashCards(listOf(indexed), listOf(original.copy(platform_uid = "other"))))
+        val versions = trashVersions(listOf(original.copy(platform_uid = "9:2"), original.copy(platform_uid = "9:1")))
+        assertTrue((7L to "9:2") in versions)
+        assertTrue((7L to "9:1") in versions)
+        assertFalse((7L to "9:3") in versions)
+    }
+
     @Test fun trashUndoNeverDeletesAndFailedPurgeKeepsTheJournal() = runTest {
         val history = MockBackupRepository()
         var deletes = 0

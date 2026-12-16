@@ -318,8 +318,8 @@ class ContactRepositoryImpl constructor(
         else Result.failure(IllegalStateException("Could not move to Trash. Scan again."))
 
     private suspend fun excludeTrash(rows: List<LocalContact>): List<LocalContact> {
-        val saved = trash().associateBy { it.id }
-        return rows.filterNot { it.platformUid != null && it.platformUid == saved[it.id]?.platform_uid }
+        val saved = com.ogabassey.contactscleaner.domain.model.trashVersions(trash())
+        return rows.filterNot { row -> row.platformUid?.let { (row.id to it) in saved } == true }
     }
 
     private suspend fun trash() = backupRepository.getAllSnapshots().first()

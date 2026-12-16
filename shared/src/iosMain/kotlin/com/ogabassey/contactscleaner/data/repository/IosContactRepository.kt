@@ -324,7 +324,10 @@ class IosContactRepository(
         val cards = contactIds.chunked(200).flatMap { getContactsSnapshotByIds(it) }
         if (cards.size != contactIds.size) return false
         if (cards.mapNotNull { it.platform_uid }.distinct().size != cards.size) return false
-        val selected = cards
+        val live = cards.chunked(200).flatMap { batch ->
+            contactsSource.getContactsByUids(batch.mapNotNull { it.platform_uid })
+        }
+        val selected = com.ogabassey.contactscleaner.domain.model.liveTrashCards(cards, live) ?: return false
         val existing = trash().map { it.platform_uid }.toSet()
         if (selected.any { it.platform_uid in existing }) return false
         selected.chunked(200).forEach { batch ->

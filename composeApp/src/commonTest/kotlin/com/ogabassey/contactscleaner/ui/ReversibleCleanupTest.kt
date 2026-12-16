@@ -9,6 +9,41 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class ReversibleCleanupTest {
+    @Test fun guestConsolidatesOnlyOtherAccountsAndUndoesExactCards() = runTest {
+        for (ios in listOf(true, false)) {
+            val repo = GuestRepository(ios)
+            repo.scanContacts().last()
+            val original = repo.getContactsAllSnapshot()
+            val undo = UndoUseCase(repo, repo)
+            val matches = repo.getCrossAccountContacts()
+            assertEquals(2, matches.size)
+            assertEquals(matches.size, repo.results.scanResult?.crossAccountDuplicateCount)
+            assertEquals(2, repo.getAccountGroups().size)
+            val ada = matches.first { it.accounts.any { a -> a.contactId == 1L } }
+            val keep = ada.accounts.single { it.contactId == 2L }
+            assertFalse(repo.consolidateContactToAccount(ada.matchingKey, keep.accountType, "missing"))
+            assertNull(repo.getLastSnapshot())
+            assertTrue(repo.consolidateContactToAccount(ada.matchingKey, keep.accountType, keep.accountName))
+            assertEquals(original.filterNot { it.id == 1L }, repo.getContactsAllSnapshot())
+            assertEquals(1, repo.results.scanResult?.crossAccountDuplicateCount)
+            assertTrue(undo.undoLastAction().isSuccess)
+            assertEquals(original, repo.getContactsAllSnapshot())
+            val keys = matches.map { it.matchingKey }
+            assertIs<CleanupStatus.Error>(repo.consolidateContactsToAccount(keys + "stale", keep.accountType, keep.accountName).last())
+            assertEquals(original, repo.getContactsAllSnapshot())
+            assertIs<CleanupStatus.Success>(repo.consolidateContactsToAccount(keys, keep.accountType, keep.accountName).last())
+            assertEquals(0, repo.results.scanResult?.crossAccountDuplicateCount)
+            assertEquals(2, repo.getLastSnapshot()?.contacts?.size)
+            assertTrue(undo.undoLastAction().isSuccess)
+            assertEquals(original, repo.getContactsAllSnapshot())
+            for (type in listOf(ContactType.DUP_EMAIL, ContactType.DUP_NAME, ContactType.DUP_SIMILAR_NAME,
+                ContactType.TELEGRAM, ContactType.SENSITIVE, ContactType.DUP_CROSS_ACCOUNT,
+                *ContactType.entries.filter { it.name.startsWith("JUNK_") }.toTypedArray())) {
+                assertTrue(repo.getContactsSnapshotByType(type).isNotEmpty(), type.name)
+            }
+        }
+    }
+
     @Test fun undoNeverReinsertsLinksOrReplaysAnOldAction() = runTest {
         val history = MockBackupRepository()
         var allowed = false
@@ -93,7 +128,7 @@ class ReversibleCleanupTest {
         assertEquals(1, guest.results.scanResult?.numberDuplicateCount)
         repeat(5) {
             assertIs<CleanupStatus.Success>(guest.mergeDuplicateGroups(ContactType.DUP_NUMBER).last())
-            assertEquals(0, guest.results.scanResult?.duplicateCount)
+            assertEquals(0, guest.results.scanResult?.numberDuplicateCount)
             assertEquals(originals.size, guest.getContactsAllSnapshot().size)
             assertTrue(undo.undoLastAction().isSuccess)
             assertEquals(originals, guest.getContactsAllSnapshot())

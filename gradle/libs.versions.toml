@@ -15,7 +15,6 @@ lifecycleMultiplatform = "2.11.0"
 serialization = "1.11.0"
 ksp = "2.3.12"
 coroutines = "1.11.0"
-coroutinesPlayServices = "1.11.0"
 accompanist = "0.37.3"
 room = "2.8.5"
 sqlite = "2.7.0"
@@ -64,7 +63,6 @@ androidx-navigation-compose = { group = "androidx.navigation", name = "navigatio
 navigation-compose-multiplatform = { group = "org.jetbrains.androidx.navigation", name = "navigation-compose", version.ref = "navigationComposeMultiplatform" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serialization" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
-kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutinesPlayServices" }
 accompanist-permissions = { group = "com.google.accompanist", name = "accompanist-permissions", version.ref = "accompanist" }
 androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }

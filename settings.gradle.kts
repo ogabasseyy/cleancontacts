@@ -1,18 +1,18 @@
 pluginManagement {
     repositories {
-        // Avoid probing Google for Kotlin artifacts on Xcode Cloud (connection resets).
-        if (providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull == "archive") {
-            mavenCentral()
-            google()
-        } else {
-            google()
+        val archive = providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull == "archive"
+        google {
+            // Avoid Google probes for Kotlin while keeping Android tooling on Google.
+            if (archive) content { excludeGroupByRegex("org[.]jetbrains([.].*)?") }
+        }
+        if (!archive) {
             maven {
                 name = "GoogleMavenCentralMirror"
                 url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
                 mavenContent { releasesOnly() }
             }
-            mavenCentral()
         }
+        mavenCentral()
         gradlePluginPortal()
     }
 }
@@ -20,19 +20,19 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        // Avoid probing Google for Kotlin artifacts on Xcode Cloud (connection resets).
-        if (providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull == "archive") {
-            mavenCentral()
-            google()
-        } else {
-            google()
+        val archive = providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull == "archive"
+        google {
+            // Avoid Google probes for Kotlin while keeping Android tooling on Google.
+            if (archive) content { excludeGroupByRegex("org[.]jetbrains([.].*)?") }
+        }
+        if (!archive) {
             maven {
                 name = "GoogleMavenCentralMirror"
                 url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
                 mavenContent { releasesOnly() }
             }
-            mavenCentral()
         }
+        mavenCentral()
     }
 }
 

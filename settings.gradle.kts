@@ -1,12 +1,12 @@
 pluginManagement {
     repositories {
         google()
-        // Maven Central can 403 shared egress IPs; keep a public mirror before Central.
-        maven {
-            name = "GoogleMavenCentralMirror"
-            url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
-            mavenContent {
-                releasesOnly()
+        // Xcode Cloud resets mirror downloads. Keep the mirror for shared local IPs.
+        if (providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull != "archive") {
+            maven {
+                name = "GoogleMavenCentralMirror"
+                url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+                mavenContent { releasesOnly() }
             }
         }
         mavenCentral()
@@ -18,12 +18,12 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
-        // Keep local builds working when direct Maven Central access is blocked.
-        maven {
-            name = "GoogleMavenCentralMirror"
-            url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
-            mavenContent {
-                releasesOnly()
+        // Xcode Cloud resets mirror downloads. Keep the mirror for shared local IPs.
+        if (providers.environmentVariable("CI_XCODEBUILD_ACTION").orNull != "archive") {
+            maven {
+                name = "GoogleMavenCentralMirror"
+                url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+                mavenContent { releasesOnly() }
             }
         }
         mavenCentral()

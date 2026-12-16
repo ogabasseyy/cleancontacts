@@ -71,6 +71,7 @@ jobs:
       run: |
         sh scripts/tests/ios-archive-config-test.sh
         sh scripts/tests/cloud-jdk-test.sh
+        sh scripts/tests/ios-framework-network-test.sh
 
     - name: Build release AAB
       run: ./gradlew :androidApp:bundleRelease

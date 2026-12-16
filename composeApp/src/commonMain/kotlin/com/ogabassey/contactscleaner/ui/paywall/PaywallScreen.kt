@@ -121,7 +121,7 @@ fun PaywallScreen(
                 // Features
                 FeatureRow("Delete junk contacts")
                 FeatureRow("Merge duplicates")
-                FeatureRow("Sync with cloud backup")
+                FeatureRow("Continue cleaning after your free actions")
                 FeatureRow("Save imported contacts")
                 FeatureRow("Priority support")
 

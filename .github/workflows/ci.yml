@@ -67,6 +67,9 @@ jobs:
     - name: Test release-quality verifier
       run: ./scripts/tests/verify-android-release-quality-test.sh
 
+    - name: Test Xcode Cloud archive configuration
+      run: sh scripts/tests/ios-archive-config-test.sh
+
     - name: Build release AAB
       run: ./gradlew :androidApp:bundleRelease
 

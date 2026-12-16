@@ -42,7 +42,7 @@ fun WhatsAppLinkCard(
         modifier = modifier
             .fillMaxWidth()
             .semantics(mergeDescendants = true) {
-                contentDescription = "Unlock WhatsApp Detection. Link your WhatsApp to see which contacts use it. Privacy First - No data stored."
+                contentDescription = "Optional WhatsApp detection. Link WhatsApp for cloud checks."
             }
     ) {
         Column(
@@ -69,7 +69,7 @@ fun WhatsAppLinkCard(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Unlock WhatsApp Detection",
+                        "WhatsApp detection (optional)",
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                         fontWeight = FontWeight.Bold

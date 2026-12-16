@@ -4,6 +4,8 @@ package com.ogabassey.contactscleaner.ui.dashboard
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,6 +61,8 @@ import kotlin.math.sin
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
+    onPreview: () -> Unit,
+    onBilling: () -> Unit,
     viewModel: DashboardViewModel = koinViewModel(),
     onNavigateToResults: () -> Unit = {},
     onNavigateToRecentActions: () -> Unit = {},
@@ -68,7 +72,19 @@ fun DashboardScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val permissionsState = rememberContactsPermissionState()
-    var scanRequested by remember { mutableStateOf(false) }
+    var scanRequested by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+
+    fun chooseScan(preview: Boolean = false) {
+        when (scanAction(permissionsState.authorizationStatus, preview)) {
+            ScanAction.PREVIEW -> onPreview()
+            ScanAction.SCAN -> viewModel.startScan()
+            ScanAction.ALTERNATIVES -> onNavigateToLimitedAccess()
+            ScanAction.REQUEST -> {
+                scanRequested = true
+                permissionsState.launchRequest()
+            }
+        }
+    }
 
     // Handle navigation events
     LaunchedEffect(Unit) {
@@ -130,6 +146,16 @@ fun DashboardScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
+            if (uiState is DashboardUiState.Idle &&
+                scanAction(permissionsState.authorizationStatus) != ScanAction.SCAN) {
+                FirstScan(
+                    denied = permissionsState.authorizationStatus == ContactsAuthorizationStatus.DENIED,
+                    rationale = permissionsState.shouldShowRationale,
+                    onScan = { chooseScan() },
+                    onPreview = { chooseScan(preview = true) }
+                )
+                return@Box
+            }
             // Background Glow Decor
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
@@ -190,7 +216,7 @@ fun DashboardScreen(
 
                     val buttonContentDescription = when (val state = uiState) {
                         is DashboardUiState.Scanning -> "Scan in Progress: ${(state.progress * 100).toInt()} percent"
-                        else -> if (!permissionsState.allPermissionsGranted) "Grant Permissions to Scan" else "Start Deep Scan"
+                        else -> if (scanAction(permissionsState.authorizationStatus) != ScanAction.SCAN) "Grant Permissions to Scan" else "Start Deep Scan"
                     }
 
                     Box(
@@ -215,24 +241,7 @@ fun DashboardScreen(
                                 interactionSource = interactionSource
                                 // indication = null // Palette: Use default ripple for better feedback
                             ) {
-                                // Palette: Replaced heavy haptic with standard interaction feedback
-                                val status = permissionsState.authorizationStatus
-                                when (status) {
-                                    ContactsAuthorizationStatus.AUTHORIZED,
-                                    ContactsAuthorizationStatus.LIMITED -> {
-                                        // Can scan with full or limited access
-                                        viewModel.startScan()
-                                    }
-                                    ContactsAuthorizationStatus.DENIED -> {
-                                        // Already denied - go to limited access screen
-                                        onNavigateToLimitedAccess()
-                                    }
-                                    ContactsAuthorizationStatus.NOT_DETERMINED -> {
-                                        // Request permission
-                                        scanRequested = true
-                                        permissionsState.launchRequest()
-                                    }
-                                }
+                                if (uiState !is DashboardUiState.Scanning) chooseScan()
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -275,7 +284,7 @@ fun DashboardScreen(
                             }
                             else -> {
                                 Icon(
-                                    imageVector = if (!permissionsState.allPermissionsGranted)
+                                    imageVector = if (scanAction(permissionsState.authorizationStatus) != ScanAction.SCAN)
                                         Icons.Default.Lock else Icons.Default.Search,
                                     contentDescription = null,
                                     tint = SpaceBlack,
@@ -327,7 +336,7 @@ fun DashboardScreen(
                         }
                         DashboardUiState.Idle -> {
                             Text(
-                                text = if (!permissionsState.allPermissionsGranted)
+                                text = if (scanAction(permissionsState.authorizationStatus) != ScanAction.SCAN)
                                     "TAP TO GRANT ACCESS" else "TAP TO DEEP SCAN",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = PrimaryNeon.copy(alpha = 0.8f),
@@ -362,7 +371,11 @@ fun DashboardScreen(
             contentColor = Color.White
         ) {
             SettingsContent(
-                versionName = "1.0.0",
+                versionName = com.ogabassey.contactscleaner.platform.appVersion,
+                onBilling = {
+                    showSettingsSheet = false
+                    onBilling()
+                },
                 onDismiss = { showSettingsSheet = false },
                 onNavigateToSafeList = {
                     showSettingsSheet = false
@@ -504,6 +517,7 @@ private fun SensitiveSuggestionBanner(count: Int, onClick: () -> Unit) {
 @Composable
 fun SettingsContent(
     versionName: String,
+    onBilling: () -> Unit,
     onDismiss: () -> Unit,
     onNavigateToSafeList: () -> Unit = {}
 ) {
@@ -517,6 +531,7 @@ fun SettingsContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(24.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = 32.dp)
         ) {
             Row(
@@ -559,6 +574,13 @@ fun SettingsContent(
             HorizontalDivider(
                 color = Color.White.copy(alpha = 0.05f),
                 modifier = Modifier.padding(vertical = 12.dp)
+            )
+
+            SettingsItem(
+                icon = Icons.Default.Restore,
+                title = "Purchases",
+                subtitle = "View plans or restore purchases",
+                onClick = onBilling
             )
 
             SettingsItem(

@@ -84,6 +84,8 @@ jobs:
         releaseFiles: androidApp/build/outputs/bundle/release/androidApp-release.aab
         tracks: ${{ github.event_name == 'push' && 'production' || github.event.inputs.track || 'production' }}
         status: completed
+        # Play requires explicit submission from Publishing overview after rejection.
+        changesNotSentForReview: 'true'
 
     - name: Clean up keystore
       if: always()

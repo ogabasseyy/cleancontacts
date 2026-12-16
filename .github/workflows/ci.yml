@@ -33,7 +33,7 @@ jobs:
       run: ./gradlew :androidApp:lintDebug
 
     - name: Unit Test
-      run: ./gradlew :androidApp:testDebugUnitTest
+      run: ./gradlew :androidApp:testDebugUnitTest :composeApp:testAndroidHostTest
 
     - name: Build Debug APK
       run: ./gradlew :androidApp:assembleDebug

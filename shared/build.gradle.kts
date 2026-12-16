@@ -26,9 +26,11 @@ plugins {
 
 val secretsDir = layout.buildDirectory.dir("generated/secrets/kotlin")
 
-val generateSecrets by tasks.registering {
+val generateSecrets = tasks.register("generateSecrets") {
     val apiKey = waApiKey
     val baseUrl = waBaseUrl
+    val appVersion = providers.fileContents(rootProject.layout.projectDirectory.file("VERSION")).asText.get().trim()
+    inputs.property("appVersion", appVersion)
     val outputDir = secretsDir.get().asFile
     inputs.property("apiKey", apiKey)
     inputs.property("baseUrl", baseUrl)
@@ -39,6 +41,8 @@ val generateSecrets by tasks.registering {
         file.parentFile.mkdirs()
         file.writeText("""
             package com.ogabassey.contactscleaner.platform
+
+            const val appVersion = "$appVersion"
 
             internal object Secrets {
                 const val WHATSAPP_DETECTOR_API_KEY = "$apiKey"

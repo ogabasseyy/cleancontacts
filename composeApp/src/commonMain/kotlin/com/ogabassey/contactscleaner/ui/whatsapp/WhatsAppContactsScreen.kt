@@ -307,6 +307,44 @@ private fun ErrorContent(message: String, onRetry: () -> Unit) {
 }
 
 @Composable
+internal fun WhatsAppSample() {
+    var show by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { show = true }) { Text("See sample results", color = SecondaryNeon) }
+    if (!show) return
+
+    val samples = remember {
+        listOf(
+            WhatsAppContact("sample-1", "+1 202 555 0146", name = "Ada Okafor"),
+            WhatsAppContact("sample-2", "+1 202 555 0147", name = "Lagos Bakery", isBusiness = true),
+            WhatsAppContact("sample-3", "+1 202 555 0148", name = "Sam Taylor")
+        )
+    }
+    var tab by remember { mutableStateOf(ContactsTab.ALL) }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = { show = false },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(Modifier.fillMaxSize().background(SpaceBlack).safeDrawingPadding()) {
+            TextButton(onClick = { show = false }) { Text("Close sample", color = PrimaryNeon) }
+            Text("Fictional contacts • No account linked", Modifier.padding(16.dp), color = TextHigh)
+            ContactsContent(
+                contacts = when (tab) {
+                    ContactsTab.ALL -> samples
+                    ContactsTab.BUSINESS -> samples.filter { it.isBusiness }
+                    ContactsTab.PERSONAL -> samples.filterNot { it.isBusiness }
+                },
+                businessCount = samples.count { it.isBusiness },
+                personalCount = samples.count { !it.isBusiness },
+                totalCount = samples.size,
+                nonWhatsAppCount = 0,
+                selectedTab = tab,
+                onTabSelected = { tab = it }
+            )
+        }
+    }
+}
+
+@Composable
 private fun ContactsContent(
     contacts: List<WhatsAppContact>,
     businessCount: Int,

@@ -58,6 +58,7 @@ jobs:
           cache-dependency-path: landing-page/package-lock.json
 
       - run: npm ci --prefix landing-page
+      - run: npm test --prefix landing-page
 
       - run: npm run build --prefix landing-page
 
@@ -88,6 +89,7 @@ jobs:
           cache-dependency-path: landing-page/package-lock.json
 
       - run: npm ci --prefix landing-page
+      - run: npm test --prefix landing-page
 
       - run: npm run build --prefix landing-page
 

@@ -1,12 +1,12 @@
 [versions]
-agp = "9.3.1"
-kotlin = "2.4.20"
+agp = "9.4.1"
+kotlin = "2.4.21"
 core = "1.19.0"
 junit = "4.13.2"
 junitVersion = "1.3.0"
 espressoCore = "3.7.0"
 activityCompose = "1.13.0"
-composeBom = "2026.04.01"
+composeBom = "2026.09.00"
 navigationCompose = "2.10.2"
 # JetBrains versions for KMP
 composeMultiplatform = "1.11.1"
@@ -21,7 +21,6 @@ room = "2.8.5"
 sqlite = "2.7.0"
 paging = "3.5.0"
 work = "2.12.0"
-revenuecat = "10.16.2"
 libphonenumber = "9.0.37"
 datastore = "1.2.1"
 mockito = "5.23.0"
@@ -31,11 +30,11 @@ mockitoKotlin = "6.3.0"
 koin = "4.2.2"
 multiplatformSettings = "1.3.0"
 kotlinxDatetime = "0.8.0"
-ktor = "3.5.2"
-purchasesKmp = "3.5.0"
+ktor = "3.6.0"
+purchasesKmp = "3.16.1"
 
 # Security Pins (Transitive) - 2026 Best Practice: Force secure versions
-jose4j = "0.9.6"
+jose4j = "0.9.7"
 jdom2 = "2.0.6.1"
 protobuf = "4.33.4"
 commonsCompress = "1.28.0"
@@ -74,7 +73,6 @@ androidx-room-paging = { group = "androidx.room", name = "room-paging", version.
 androidx-paging-runtime = { group = "androidx.paging", name = "paging-runtime", version.ref = "paging" }
 androidx-paging-compose = { group = "androidx.paging", name = "paging-compose", version.ref = "paging" }
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
-revenuecat-purchases = { group = "com.revenuecat.purchases", name = "purchases", version.ref = "revenuecat" }
 libphonenumber = { group = "com.googlecode.libphonenumber", name = "libphonenumber", version.ref = "libphonenumber" }
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }
 mockito-core = { group = "org.mockito", name = "mockito-core", version.ref = "mockito" }

@@ -28,14 +28,12 @@ import com.ogabassey.contactscleaner.ui.theme.PrimaryNeon
 import com.ogabassey.contactscleaner.ui.theme.ContactsCleanerTheme
 import com.ogabassey.contactscleaner.ui.tools.SensitiveReviewScreen
 import com.ogabassey.contactscleaner.ui.settings.SafeListScreen
-import com.ogabassey.contactscleaner.ui.history.HistoryScreen
 import com.ogabassey.contactscleaner.ui.category.CategoryDetailScreen
 import com.ogabassey.contactscleaner.ui.duplicates.DuplicateSubGroupsScreen
 import com.ogabassey.contactscleaner.ui.duplicates.CrossAccountDetailScreen
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppLinkScreen
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsScreen
 import com.ogabassey.contactscleaner.ui.limitedaccess.LimitedAccessScreen
-import com.ogabassey.contactscleaner.ui.dashboard.SampleMerge
 import kotlinx.serialization.Serializable
 
 /**
@@ -64,6 +62,7 @@ import kotlinx.serialization.Serializable
 fun AppNavigation(
     navController: NavHostController = rememberNavController()
 ) {
+    val guest = LocalGuest.current
     ContactsCleanerTheme {
         NavHost(
             navController = navController,
@@ -101,7 +100,7 @@ fun AppNavigation(
             }
 
             composable<WhatsAppLinkRoute> {
-                WhatsAppLinkScreen(
+                if (guest == null) WhatsAppLinkScreen(
                     onNavigateBack = { navController.popBackStack() },
                     onConnected = { navController.popBackStack() }
                 )
@@ -115,7 +114,7 @@ fun AppNavigation(
             }
 
             composable<HistoryRoute> {
-                HistoryScreen(
+                RecentActionsScreen(
                     onNavigateBack = { navController.popBackStack() }
                 )
             }
@@ -159,7 +158,7 @@ fun AppNavigation(
             }
 
             composable<PaywallRoute> {
-                PaywallScreen(
+                if (guest == null) PaywallScreen(
                     onDismiss = { navController.popBackStack() }
                 )
             }
@@ -203,7 +202,7 @@ fun AppNavigation(
             }
 
             composable<DemoModeRoute> {
-                SampleMerge { navController.popBackStack() }
+                if (guest == null) GuestSessionScreen { navController.popBackStack() }
             }
         }
     }

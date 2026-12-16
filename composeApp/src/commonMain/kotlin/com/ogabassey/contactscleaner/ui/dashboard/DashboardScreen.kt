@@ -71,7 +71,9 @@ fun DashboardScreen(
     onNavigateToLimitedAccess: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val permissionsState = rememberContactsPermissionState()
+    val permissionsState = if (com.ogabassey.contactscleaner.ui.navigation.LocalGuest.current != null)
+        ContactsPermissionState(true, ContactsAuthorizationStatus.AUTHORIZED)
+    else rememberContactsPermissionState()
     var scanRequested by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
     fun chooseScan(preview: Boolean = false) {
@@ -372,6 +374,8 @@ fun DashboardScreen(
         ) {
             SettingsContent(
                 versionName = installedVersion(),
+                onGuest = { showSettingsSheet = false; onPreview() },
+                onTrash = { showSettingsSheet = false; onNavigateToRecentActions() },
                 onBilling = {
                     showSettingsSheet = false
                     onBilling()
@@ -516,6 +520,8 @@ private fun SensitiveSuggestionBanner(count: Int, onClick: () -> Unit) {
 
 @Composable
 fun SettingsContent(
+    onGuest: () -> Unit,
+    onTrash: () -> Unit,
     versionName: String,
     onBilling: () -> Unit,
     onDismiss: () -> Unit,
@@ -576,12 +582,17 @@ fun SettingsContent(
                 modifier = Modifier.padding(vertical = 12.dp)
             )
 
-            SettingsItem(
-                icon = Icons.Default.Restore,
-                title = "Purchases",
-                subtitle = "View plans or restore purchases",
-                onClick = onBilling
-            )
+            SettingsItem(Icons.Default.Restore, "History & Trash", "Undo changes or review removal", onClick = onTrash)
+            if (com.ogabassey.contactscleaner.ui.navigation.LocalGuest.current == null) {
+                SettingsItem(Icons.Default.Restore, "Guest workspace", "Practice with fictional contacts", onClick = onGuest)
+
+                SettingsItem(
+                    icon = Icons.Default.Restore,
+                    title = "Purchases",
+                    subtitle = "View plans or restore purchases",
+                    onClick = onBilling
+                )
+            }
 
             SettingsItem(
                 icon = Icons.Default.Lock,

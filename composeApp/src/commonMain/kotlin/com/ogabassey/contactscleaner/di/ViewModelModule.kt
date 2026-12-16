@@ -14,7 +14,10 @@ import org.koin.dsl.module
  * 2026 KMP Best Practice: Use Koin's viewModel DSL for cross-platform ViewModel injection.
  * All ViewModels use named parameters to prevent silent dependency swaps if constructor order changes.
  */
-val viewModelModule = module {
+val viewModelModule = screenModule()
+
+internal fun screenModule(guest: com.ogabassey.contactscleaner.data.repository.GuestRepository? = null, operations: com.ogabassey.contactscleaner.util.CleanupOperations =
+    com.ogabassey.contactscleaner.util.BackgroundOperationManager) = module {
     // DashboardViewModel
     viewModel {
         DashboardViewModel(
@@ -57,6 +60,7 @@ val viewModelModule = module {
     // CategoryViewModel for Lists (Junk, Duplicates, etc.)
     viewModel {
         com.ogabassey.contactscleaner.ui.category.CategoryViewModel(
+            operations = operations,
             contactRepository = get(),
             billingRepository = get(),
             usageRepository = get()
@@ -74,7 +78,18 @@ val viewModelModule = module {
 
     // WhatsAppContactsViewModel
     viewModel<com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsViewModel> {
-        com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsViewModel(
+        if (guest != null) com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsViewModel {
+            val cards = guest.getContactsAllSnapshot()
+            val samples = cards.filter { it.isWhatsApp }.map {
+                com.ogabassey.contactscleaner.data.api.WhatsAppContact(
+                    "sample-${it.id}", it.numbers.first(), name = it.name, isBusiness = it.id == 5L
+                )
+            }
+            com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsState.Loaded(
+                samples, samples.count { it.isBusiness }, samples.count { !it.isBusiness },
+                samples.size, cards.size - samples.size, hasMore = false
+            )
+        } else com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsViewModel(
             whatsAppRepository = get(),
             settings = get(),
             contactDao = get()

@@ -3,6 +3,10 @@ package com.ogabassey.contactscleaner.data.source
 import com.ogabassey.contactscleaner.platform.Logger
 
 import android.Manifest
+import android.content.ContentProviderOperation
+import android.provider.ContactsContract.AggregationExceptions as Rules
+import android.provider.ContactsContract.RawContacts as Raw
+import com.ogabassey.contactscleaner.domain.model.singleRawIds
 import android.content.ContentResolver
 import android.content.Context
 import android.content.OperationApplicationException
@@ -602,76 +606,6 @@ class ContactsProviderSource(
         count
     }
 
-    suspend fun deleteContacts(contactIds: List<Long>): Boolean = withContext(Dispatchers.IO) {
-        if (contactIds.isEmpty()) return@withContext true
-
-        // 2026 Best Practice: This write path also queries the provider for raw IDs.
-        if (!hasReadWritePermissions("delete")) {
-            return@withContext false
-        }
-
-        Logger.i("ContactsProviderSource", "deleteContacts requested count=${contactIds.size}")
-
-        // Resolve aggregate Contacts IDs to RawContacts rows first. On Samsung/Android 15,
-        // deleting Contacts.CONTENT_URI with a selection can report success from the provider
-        // call but leave the aggregate contact intact. RawContacts deletion is the reliable
-        // provider path, then we verify that each aggregate contact disappeared.
-        contactIds.chunked(MAX_PROVIDER_BATCH).forEachIndexed { batchIndex, batch ->
-            try {
-                currentCoroutineContext().ensureActive()
-                val rawContactIdsByContactId = lookupRawContactIdsByContactId(batch)
-                val rawContactIds = rawContactIdsByContactId.values.flatten()
-                val missingContactIds = batch.filterNot { rawContactIdsByContactId.containsKey(it) }
-
-                if (missingContactIds.isNotEmpty()) {
-                    Logger.w(
-                        "ContactsProviderSource",
-                        "deleteContacts batch=${batchIndex + 1} missing raw contacts for ${missingContactIds.size}/${batch.size} contacts ids=${idsForLog(missingContactIds)}"
-                    )
-                }
-
-                rawContactIds.chunked(MAX_PROVIDER_BATCH).forEachIndexed { rawBatchIndex, rawBatch ->
-                    val placeholders = rawBatch.joinToString(",") { "?" }
-                    val selection = "${ContactsContract.RawContacts._ID} IN ($placeholders)"
-                    val selectionArgs = rawBatch.map { it.toString() }.toTypedArray()
-                    val deletedRows = contentResolver.delete(
-                        ContactsContract.RawContacts.CONTENT_URI,
-                        selection,
-                        selectionArgs
-                    )
-                    Logger.i(
-                        "ContactsProviderSource",
-                        "deleteContacts batch=${batchIndex + 1} rawBatch=${rawBatchIndex + 1} rawRows=${rawBatch.size}/${rawContactIds.size} affectedRows=$deletedRows contacts=${batch.size}"
-                    )
-                }
-
-                val remainingContactIds = lookupExistingContactIds(batch)
-                if (remainingContactIds.isNotEmpty()) {
-                    Logger.e(
-                        "ContactsProviderSource",
-                        "deleteContacts batch=${batchIndex + 1} left ${remainingContactIds.size}/${batch.size} contacts in provider ids=${idsForLog(remainingContactIds.toList())}"
-                    )
-                    return@withContext false
-                }
-            } catch (e: CancellationException) {
-                Logger.w(
-                    "ContactsProviderSource",
-                    "deleteContacts cancelled batch=${batchIndex + 1} requested=${contactIds.size} reason=${e.message ?: "none"}"
-                )
-                throw e
-            } catch (e: SecurityException) {
-                Logger.e("ContactsProviderSource", "Permission error deleting contacts batch=${batchIndex + 1}", e)
-                return@withContext false
-            } catch (e: Exception) {
-                Logger.e("ContactsProviderSource", "Unexpected error deleting contacts batch=${batchIndex + 1}", e)
-                return@withContext false
-            }
-        }
-
-        Logger.i("ContactsProviderSource", "deleteContacts verified count=${contactIds.size}")
-        true
-    }
-
     private fun lookupRawContactIdsByContactId(contactIds: List<Long>): Map<Long, List<Long>> {
         if (contactIds.isEmpty()) return emptyMap()
 
@@ -704,83 +638,116 @@ class ContactsProviderSource(
         return rawContactIdsByContactId
     }
 
-    private fun lookupExistingContactIds(contactIds: List<Long>): Set<Long> {
-        if (contactIds.isEmpty()) return emptySet()
-
-        val placeholders = contactIds.joinToString(",") { "?" }
-        val selection = "${ContactsContract.Contacts._ID} IN ($placeholders)"
-        val selectionArgs = contactIds.map { it.toString() }.toTypedArray()
-        val existingContactIds = linkedSetOf<Long>()
-
-        contentResolver.query(
-            ContactsContract.Contacts.CONTENT_URI,
-            arrayOf(ContactsContract.Contacts._ID),
-            selection,
-            selectionArgs,
-            null
-        )?.use { cursor ->
-            val contactIdIdx = cursor.getColumnIndex(ContactsContract.Contacts._ID)
-            if (contactIdIdx < 0) return@use
-
-            while (cursor.moveToNext()) {
-                existingContactIds.add(cursor.getLong(contactIdIdx))
-            }
+    // Pin the exact source row and version. An edited, synced or newly linked card
+    // must be reviewed again before permanent removal.
+    /** Null selects all live rows for the start of a full scan. */
+    suspend fun trashTokens(ids: List<Long>? = null): Map<Long, String> = withContext(Dispatchers.IO) {
+        val tokens = mutableMapOf<Long, String>()
+        val batches = ids?.distinct()?.chunked(MAX_PROVIDER_BATCH) ?: listOf(null)
+        batches.forEach { batch ->
+            val selection = if (batch == null) "${Raw.DELETED}=0"
+                else "${Raw.CONTACT_ID} IN (${batch.joinToString()}) AND ${Raw.DELETED}=0"
+            contentResolver.query(Raw.CONTENT_URI, arrayOf(Raw.CONTACT_ID, Raw._ID, Raw.VERSION),
+                selection, null, null)
+                ?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        if (id in tokens) {
+                            tokens[id] = ""
+                            continue
+                        }
+                        tokens[id] = "${cursor.getLong(1)}:${cursor.getLong(2)}"
+                    }
+                } ?: return@withContext emptyMap()
         }
-
-        return existingContactIds
+        tokens.filterValues { it.isNotBlank() }
     }
 
-    private fun idsForLog(ids: List<Long>, maxIds: Int = 10): String {
-        val suffix = if (ids.size > maxIds) ",..." else ""
-        return ids.take(maxIds).joinToString(prefix = "[", postfix = suffix + "]")
+    suspend fun purge(cards: List<Contact>): Boolean = withContext(Dispatchers.IO) {
+        if (!hasReadWritePermissions("purge") || cards.size !in 1..MAX_PROVIDER_BATCH) return@withContext false
+        val ops = arrayListOf<ContentProviderOperation>()
+        for (card in cards) {
+            val token = card.platform_uid?.split(':') ?: return@withContext false
+            if (token.size != 2) return@withContext false
+            ops += ContentProviderOperation.newAssertQuery(Raw.CONTENT_URI)
+                .withSelection("${Raw.CONTACT_ID}=? AND ${Raw.DELETED}=0", arrayOf(card.id.toString()))
+                .withExpectedCount(1).withValue(Raw._ID, token[0]).withValue(Raw.VERSION, token[1]).build()
+        }
+        for (card in cards) {
+            ops += ContentProviderOperation.newDelete(Raw.CONTENT_URI)
+                .withSelection("${Raw._ID}=? AND ${Raw.VERSION}=?", card.platform_uid!!.split(':').toTypedArray())
+                .withExpectedCount(1).build()
+        }
+        try {
+            contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+            true
+        } catch (_: OperationApplicationException) {
+            // A source changed between the review and the provider transaction.
+            false
+        }
     }
 
-    suspend fun mergeContacts(contactIds: List<Long>, customName: String? = null): Boolean = withContext(Dispatchers.IO) {
-        if (contactIds.size < 2) return@withContext false
-
-        // 2026 Best Practice: Defensive permission check for write operation
-        if (!hasWritePermission()) {
-            Logger.w("ContactsProviderSource", "WRITE_CONTACTS permission not granted for merge")
-            return@withContext false
+    // Link source records, never copy fields or remove an account's card.
+    suspend fun linkContacts(ids: List<Long>, tokens: Map<Long, String>, journal: suspend (List<Long>) -> Unit): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!hasReadWritePermissions("link") || ids.size !in 2..20) return@withContext false
+            val raw = singleRawIds(ids, lookupRawContactIdsByContactId(ids)) ?: return@withContext false
+            if (tokens != trashTokens(ids) || raw.indices.any { tokens[ids[it]]?.substringBefore(':') != raw[it].toString() }) return@withContext false
+            changeLinks(raw, ids, tokens, journal)
         }
 
-        val contactsToMerge = getContactsSnapshot(
-            batchIds = contactIds,
-            whatsAppIds = emptySet(),
-            telegramIds = emptySet()
-        )
+    suspend fun unlinkContacts(raw: List<Long>): Boolean = withContext(Dispatchers.IO) {
+        if (!hasReadWritePermissions("unlink") || raw.size !in 2..20 ||
+            raw.distinct().size != raw.size || raw.any { it <= 0 }) return@withContext false
+        changeLinks(raw, null, emptyMap()) {}
+    }
 
-        if (contactIds.size > MAX_PROVIDER_BATCH) {
-            Logger.e(
-                "ContactsProviderSource",
-                "Refusing Android merge for ${contactIds.size} contacts because deleting originals would exceed the single-batch rollback limit"
-            )
-            return@withContext false
+    private fun parents(raw: List<Long>): List<Long>? {
+        val result = mutableMapOf<Long, Long>()
+        contentResolver.query(Raw.CONTENT_URI, arrayOf(Raw._ID, Raw.CONTACT_ID),
+            "${Raw._ID} IN (${raw.joinToString()}) AND ${Raw.DELETED}=0", null, null)?.use { cursor ->
+            while (cursor.moveToNext()) result[cursor.getLong(0)] = cursor.getLong(1)
         }
+        return raw.map { result[it]?.takeIf { id -> id > 0 } ?: return null }
+    }
 
-        val mergedContact = AndroidMergeUtils.buildMergedContact(contactsToMerge, customName)
-        if (mergedContact == null) {
-            Logger.w("ContactsProviderSource", "Unable to build merged Android contact payload")
-            return@withContext false
+    private suspend fun changeLinks(raw: List<Long>, expected: List<Long>?, tokens: Map<Long, String>, journal: suspend (List<Long>) -> Unit): Boolean {
+        val linking = expected != null
+        val before = parents(raw) ?: return false
+        if (linking && expected != before) return false
+        val members = lookupRawContactIdsByContactId(before.distinct()).values.flatten()
+        if (members.toSet() != raw.toSet()) return false
+        val operations = arrayListOf<ContentProviderOperation>()
+        raw.forEachIndexed { index, id ->
+            operations += ContentProviderOperation.newAssertQuery(Raw.CONTENT_URI)
+                .withSelection("${Raw._ID}=? AND ${Raw.CONTACT_ID}=? AND ${Raw.DELETED}=0",
+                    arrayOf(id.toString(), before[index].toString())).withExpectedCount(1)
+                .apply { if (linking) withValue(Raw.VERSION, tokens.getValue(before[index]).substringAfter(':')) }
+                .build()
         }
-
-        val restored = restoreContactsInternal(listOf(mergedContact))?.firstOrNull()
-        if (restored == null) {
-            Logger.e("ContactsProviderSource", "Failed to create merged contact on Android")
-            return@withContext false
+        val changes = arrayListOf<ContentProviderOperation>()
+        for (i in raw.indices) for (j in i + 1 until raw.size) {
+            val a = raw[i]
+            val b = raw[j]
+            val where = "(${Rules.RAW_CONTACT_ID1}=$a AND ${Rules.RAW_CONTACT_ID2}=$b) OR " +
+                "(${Rules.RAW_CONTACT_ID1}=$b AND ${Rules.RAW_CONTACT_ID2}=$a)"
+            val rule = contentResolver.query(Rules.CONTENT_URI, arrayOf(Rules.TYPE), where, null, null)
+                ?.use { if (it.moveToFirst()) it.getInt(0) else Rules.TYPE_AUTOMATIC } ?: return false
+            if (linking && rule != Rules.TYPE_AUTOMATIC) return false
+            if (!linking && rule == Rules.TYPE_KEEP_SEPARATE) return false
+            if (!linking && rule == Rules.TYPE_AUTOMATIC) continue
+            operations += ContentProviderOperation.newAssertQuery(Rules.CONTENT_URI)
+                .withSelection(where, null).withExpectedCount(if (linking) 0 else 1)
+                .apply { if (!linking) withValue(Rules.TYPE, Rules.TYPE_KEEP_TOGETHER) }.build()
+            changes += ContentProviderOperation.newUpdate(Rules.CONTENT_URI)
+                .withValue(Rules.RAW_CONTACT_ID1, a).withValue(Rules.RAW_CONTACT_ID2, b)
+                .withValue(Rules.TYPE, if (linking) Rules.TYPE_KEEP_TOGETHER else Rules.TYPE_AUTOMATIC)
+                .withExpectedCount(1).build()
         }
-
-        val deleted = deleteContacts(contactIds)
-        if (!deleted) {
-            Logger.e("ContactsProviderSource", "Merged contact created but failed to delete originals")
-            val rolledBack = rollbackMergedContact(restored)
-            if (!rolledBack) {
-                Logger.e("ContactsProviderSource", "Rollback failed after merge delete error for ${mergedContact.name ?: "unnamed contact"}")
-            }
-            return@withContext false
-        }
-
-        true
+        if (linking) journal(raw)
+        if (changes.isNotEmpty()) contentResolver.applyBatch(ContactsContract.AUTHORITY, operations.apply { addAll(changes) })
+        val after = parents(raw) ?: return false
+        return after.distinct().size == if (linking) 1 else raw.size
     }
 
     suspend fun updateMultipleContactNumbers(updates: Map<Long, String>): Boolean = withContext(Dispatchers.IO) {
@@ -1105,29 +1072,6 @@ class ContactsProviderSource(
         }
     }
 
-    private suspend fun rollbackMergedContact(restoredContact: RestoredContactResult): Boolean {
-        restoredContact.contactId?.let { createdContactId ->
-            val deleted = deleteContacts(listOf(createdContactId))
-            if (deleted) {
-                Logger.i("ContactsProviderSource", "Rolled back merged contact via contact delete after original delete failure")
-                return true
-            }
-            Logger.e("ContactsProviderSource", "Rollback via contact delete failed for merged contact ${restoredContact.contact.name ?: "unnamed contact"}")
-        }
-
-        restoredContact.rawContactId?.let { rawContactId ->
-            val deleted = deleteRawContacts(listOf(rawContactId))
-            if (deleted) {
-                Logger.i("ContactsProviderSource", "Rolled back merged contact via raw contact delete after original delete failure")
-                return true
-            }
-            Logger.e("ContactsProviderSource", "Rollback via raw contact delete failed for merged contact ${restoredContact.contact.name ?: "unnamed contact"}")
-        }
-
-        Logger.e("ContactsProviderSource", "Unable to rollback merged contact ${restoredContact.contact.name ?: "unnamed contact"} because no created identifier was available")
-        return false
-    }
-
     private fun rollbackRestoredContacts(restoredContacts: List<RestoredContactResult>) {
         restoredContacts.asReversed().forEach { restoredContact ->
             val rawContactId = restoredContact.rawContactId
@@ -1165,42 +1109,4 @@ class ContactsProviderSource(
         }
     }
 
-    private suspend fun deleteRawContacts(rawContactIds: List<Long>): Boolean = withContext(Dispatchers.IO) {
-        if (rawContactIds.isEmpty()) return@withContext true
-
-        if (!hasWritePermission()) {
-            Logger.w("ContactsProviderSource", "WRITE_CONTACTS permission not granted for raw contact delete")
-            return@withContext false
-        }
-
-        rawContactIds.chunked(MAX_PROVIDER_BATCH).forEach { batch ->
-            val batchOperations = ArrayList<android.content.ContentProviderOperation>()
-            batch.forEach { id ->
-                batchOperations.add(
-                    android.content.ContentProviderOperation.newDelete(ContactsContract.RawContacts.CONTENT_URI)
-                        .withSelection("${ContactsContract.RawContacts._ID} = ?", arrayOf(id.toString()))
-                        .build()
-                )
-            }
-            try {
-                val results = contentResolver.applyBatch(ContactsContract.AUTHORITY, batchOperations)
-                val deletedRows = results.sumOf { result -> result.count ?: 0 }
-                if (deletedRows != batch.size) {
-                    Logger.e(
-                        "ContactsProviderSource",
-                        "Rollback raw-contact delete affected $deletedRows of ${batch.size} requested rows"
-                    )
-                    return@withContext false
-                }
-            } catch (e: RemoteException) {
-                Logger.e("ContactsProviderSource", "Remote error deleting raw contact batch", e)
-                return@withContext false
-            } catch (e: OperationApplicationException) {
-                Logger.e("ContactsProviderSource", "Operation error deleting raw contact batch", e)
-                return@withContext false
-            }
-        }
-
-        true
-    }
 }

@@ -18,10 +18,14 @@ import kotlinx.coroutines.launch
  * Allows operations to run in background while user navigates the app.
  * Supports minimize-to-bubble, real-time progress streaming, and proper job cancellation.
  */
-object BackgroundOperationManager {
-    private const val TAG = "BackgroundOperation"
+object BackgroundOperationManager : CleanupOperations()
+
+open class CleanupOperations {
+    private val TAG = "BackgroundOperation"
 
     private val operationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    fun close() { operationScope.coroutineContext[Job]?.cancel() }
 
     private val _currentOperation = MutableStateFlow<BackgroundOperation?>(null)
     val currentOperation: StateFlow<BackgroundOperation?> = _currentOperation.asStateFlow()
@@ -36,7 +40,7 @@ object BackgroundOperationManager {
     private var currentJob: Job? = null
 
     // Maximum log entries to keep for UI scrolling
-    private const val MAX_LOG_ENTRIES = 100
+    private val MAX_LOG_ENTRIES = 100
 
     /**
      * Launch a cleanup operation from the operation manager's own scope.

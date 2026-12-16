@@ -84,8 +84,7 @@ class IosContactsSource {
         // Request permission first (iOS will show dialog if not yet determined)
         val hasPermission = requestContactsPermission()
         if (!hasPermission) {
-            Logger.d("Logger", "Contacts permission not granted, returning empty list")
-            return@withContext contacts
+            error("Contacts permission is required to refresh")
         }
 
         try {
@@ -103,7 +102,7 @@ class IosContactsSource {
                 }
 
                 if (errorPtr.value != null) {
-                    Logger.e("Logger", "Error fetching containers: ${errorPtr.value?.localizedDescription}")
+                    error("Cannot read all contact containers")
                 }
             }
 
@@ -157,14 +156,14 @@ class IosContactsSource {
                     }
 
                     if (errorPtr.value != null) {
-                        Logger.e("Logger", "Error fetching contacts from container ${safeAccountName}: ${errorPtr.value?.localizedDescription}")
+                        error("Incomplete contact read")
                     }
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Logger.e("Logger", "Error fetching contacts by container: ${e.message}")
+            throw e
         }
 
         contacts
@@ -278,8 +277,9 @@ class IosContactsSource {
     /**
      * Delete contacts by their identifiers.
      */
-    suspend fun deleteContacts(uids: List<String>): Boolean = withContext(Dispatchers.IO) {
-        if (uids.isEmpty()) return@withContext true
+    suspend fun deleteContacts(cards: List<Contact>): Boolean = withContext(Dispatchers.IO) {
+        val uids = cards.mapNotNull { it.platform_uid }
+        if (uids.isEmpty() || uids.distinct().size != cards.size) return@withContext false
 
         // 2026 Best Practice: Check permission before write operations
         if (!ensureWritePermission()) return@withContext false
@@ -289,29 +289,35 @@ class IosContactsSource {
             
             // 2026 Optimization: Fetch ONLY the contacts we want to delete using a predicate
             val predicate = CNContact.predicateForContactsWithIdentifiers(uids)
-            val keysToFetch = listOf(CNContactIdentifierKey)
-            
+            val keysToFetch = listOf(CNContactIdentifierKey, CNContactGivenNameKey, CNContactFamilyNameKey,
+                CNContactMiddleNameKey, CNContactPhoneNumbersKey, CNContactEmailAddressesKey,
+                CNContactInstantMessageAddressesKey, CNContactOrganizationNameKey)
+            val byUid = cards.associateBy { it.platform_uid }
             memScoped {
                 val errorPtr = alloc<ObjCObjectVar<NSError?>>()
-                val contactsToDelete = contactStore.unifiedContactsMatchingPredicate(
-                    predicate,
-                    keysToFetch = keysToFetch,
-                    error = errorPtr.ptr
-                )
-                
+                val contactsToDelete = mutableListOf<CNContact>()
+                val request = CNContactFetchRequest(keysToFetch = keysToFetch)
+                request.predicate = predicate
+                request.unifyResults = false
+                contactStore.enumerateContactsWithFetchRequest(request, error = errorPtr.ptr) { card, _ ->
+                    if (card != null) contactsToDelete.add(card)
+                }
                 if (errorPtr.value != null) {
                     Logger.e("Logger", "Error fetching contacts for deletion: ${errorPtr.value?.localizedDescription}")
                     return@withContext false
                 }
                 
-                contactsToDelete?.forEach { obj ->
-                    val contact = obj as? CNContact
-                    val mutableContact = contact?.mutableCopy() as? CNMutableContact
-                    mutableContact?.let { saveRequest.deleteContact(it) }
+                val originals = contactsToDelete
+                if (originals.size != uids.size || originals.map { it.identifier }.toSet() != uids.toSet()) return@withContext false
+                originals.forEach {
+                    val old = byUid[it.identifier] ?: return@withContext false
+                    val live = cnContactToContact(it, "Local", "Device")
+                    if (old.name != live.name || old.numbers != live.numbers || old.emails != live.emails) return@withContext false
+                    val mutable = it.mutableCopy() as? CNMutableContact ?: return@withContext false
+                    saveRequest.deleteContact(mutable)
                 }
-
                 val saveErrorPtr = alloc<ObjCObjectVar<NSError?>>()
-                contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)
+                if (!contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)) return@withContext false
                 saveErrorPtr.value?.let { error ->
                     Logger.e("Logger", "Error saving delete request: ${error.localizedDescription}")
                     return@withContext false
@@ -408,116 +414,6 @@ class IosContactsSource {
             throw e
         } catch (e: Exception) {
             Logger.e("Logger", "Error restoring contacts: ${e.message}")
-            false
-        }
-    }
-
-    /**
-     * Merge contacts (aggregate into one).
-     * Note: iOS doesn't have the same aggregation concept as Android.
-     * This implementation creates a new contact with merged data and deletes the old ones.
-     *
-     * @param platformUids List of iOS CNContact identifiers to merge
-     * @param customName Optional custom name for the merged contact
-     */
-    suspend fun mergeContacts(platformUids: List<String>, customName: String? = null): Boolean = withContext(Dispatchers.IO) {
-        if (platformUids.size < 2) return@withContext false
-
-        // 2026 Best Practice: Check permission before write operations
-        if (!ensureWritePermission()) return@withContext false
-
-        try {
-            // Fetch contacts by their platform UIDs
-            val contactsToMerge = mutableListOf<Contact>()
-            // 2026 Fix: Include all keys needed by cnContactToContact to avoid runtime crashes
-            val keysToFetch = listOf(
-                CNContactIdentifierKey,
-                CNContactGivenNameKey,
-                CNContactFamilyNameKey,
-                CNContactMiddleNameKey,
-                CNContactPhoneNumbersKey,
-                CNContactEmailAddressesKey,
-                CNContactInstantMessageAddressesKey,
-                CNContactOrganizationNameKey
-            )
-
-            for (uid in platformUids) {
-                memScoped {
-                    val errorPtr = alloc<ObjCObjectVar<NSError?>>()
-                    val cnContact = contactStore.unifiedContactWithIdentifier(uid, keysToFetch, errorPtr.ptr)
-                    val nsError = errorPtr.value
-                    when {
-                        nsError != null -> {
-                            // 2026 Best Practice: Log errors for invalid UIDs instead of silent failure
-                            Logger.e(
-                                "IosContactsSource",
-                                "Failed to fetch contact ${sanitizePlatformUid(uid)} during merge: ${nsError.localizedDescription}"
-                            )
-                        }
-                        cnContact != null -> {
-                            contactsToMerge.add(cnContactToContact(cnContact, "Local", "Device"))
-                        }
-                        else -> {
-                            // 2026 Best Practice: Log when UID doesn't resolve to a contact
-                            Logger.d(
-                                "IosContactsSource",
-                                "Contact not found during merge: ${sanitizePlatformUid(uid)}"
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (contactsToMerge.size < 2) return@withContext false
-
-            // Create merged contact
-            // 2026 Best Practice: Use firstOrNull() for defensive coding even after size check
-            val primaryContact = contactsToMerge.firstOrNull() ?: return@withContext false
-            val numbersSet = HashSet<String>()
-            val allNumbers = ArrayList<String>()
-            val emailsSet = HashSet<String>()
-            val allEmails = ArrayList<String>()
-
-            for (contact in contactsToMerge) {
-                for (number in contact.numbers) {
-                    if (numbersSet.add(number)) {
-                        allNumbers.add(number)
-                    }
-                }
-                for (email in contact.emails) {
-                    if (emailsSet.add(email)) {
-                        allEmails.add(email)
-                    }
-                }
-            }
-
-            val mergedContact = Contact(
-                id = 0L,
-                name = customName ?: primaryContact.name,
-                numbers = allNumbers,
-                emails = allEmails,
-                normalizedNumber = allNumbers.firstOrNull()
-            )
-
-            // 2026 Fix: Atomic merge - create new contact FIRST, then delete old ones
-            // This prevents data loss if creation fails
-            val restored = restoreContacts(listOf(mergedContact))
-            if (!restored) {
-                Logger.e("Logger", "Failed to create merged contact - aborting merge to prevent data loss")
-                return@withContext false
-            }
-
-            // Only delete old contacts after new one is successfully created
-            val deleted = deleteContacts(platformUids)
-            if (!deleted) {
-                Logger.e("Logger", "Warning: Merged contact created but failed to delete old contacts")
-                // Still return true since the merge data is preserved
-            }
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Logger.e("Logger", "Error merging contacts: ${e.message}")
             false
         }
     }

@@ -39,9 +39,9 @@ import kotlin.math.roundToInt
  * Place this at the root of your app (in the main navigation container).
  */
 @Composable
-fun BackgroundOperationOverlay(onRescan: () -> Unit = {}) {
-    val operation by BackgroundOperationManager.currentOperation.collectAsState()
-    val isMinimized by BackgroundOperationManager.isMinimized.collectAsState()
+fun BackgroundOperationOverlay(operations: com.ogabassey.contactscleaner.util.CleanupOperations = BackgroundOperationManager, onRescan: () -> Unit = {}) {
+    val operation by operations.currentOperation.collectAsState()
+    val isMinimized by operations.isMinimized.collectAsState()
 
     if (operation == null) return
 
@@ -56,14 +56,14 @@ fun BackgroundOperationOverlay(onRescan: () -> Unit = {}) {
         if (minimized) {
             FloatingOperationBubble(
                 operation = operation!!,
-                onClick = { BackgroundOperationManager.maximize() }
+                onClick = { operations.maximize() }
             )
         } else {
             OperationProgressModal(
                 operation = operation!!,
-                onMinimize = { BackgroundOperationManager.minimize() },
-                onCancel = { BackgroundOperationManager.cancel(reason = "user_tapped_cancel") },
-                onDismiss = { BackgroundOperationManager.dismiss() },
+                onMinimize = { operations.minimize() },
+                onCancel = { operations.cancel(reason = "user_tapped_cancel") },
+                onDismiss = { operations.dismiss() },
                 onRescan = onRescan
             )
         }

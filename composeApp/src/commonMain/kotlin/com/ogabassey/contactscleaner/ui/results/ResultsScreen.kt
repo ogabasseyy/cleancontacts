@@ -96,13 +96,18 @@ fun ResultsScreen(
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val refreshProgress by viewModel.refreshProgress.collectAsState()
 
-    val whatsAppViewModel: WhatsAppLinkViewModel = koinViewModel()
-    val whatsAppState = whatsAppViewModel.state.collectAsState().value
-    val syncState = whatsAppViewModel.syncState.collectAsState().value
-    val accuracyState = whatsAppViewModel.accuracyState.collectAsState().value
+    val guest = com.ogabassey.contactscleaner.ui.navigation.LocalGuest.current
+    val whatsAppViewModel = if (guest == null) koinViewModel<WhatsAppLinkViewModel>() else null
+    val whatsAppState = whatsAppViewModel?.state?.collectAsState()?.value ?: WhatsAppLinkState.Connected
+    val syncState = whatsAppViewModel?.syncState?.collectAsState()?.value ?: run {
+        val count = scanResult?.whatsAppCount ?: 0
+        val business = guest?.businessCount() ?: 0
+        SyncState.Complete(count, business, count - business)
+    }
+    val accuracyState = whatsAppViewModel?.accuracyState?.collectAsState()?.value ?: AccuracyState.Idle
 
     LaunchedEffect(whatsAppViewModel) {
-        whatsAppViewModel.checkConnectionStatus()
+        whatsAppViewModel?.checkConnectionStatus()
     }
 
     // 2026 Best Practice: Track retry state for immediate UI feedback
@@ -315,7 +320,7 @@ fun ResultsScreen(
                         )
                             
                             // Trial Actions Pill
-                            if (freeActions > 0) {
+                            if (guest == null && freeActions > 0) {
                                 Box(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
                                     Surface(
                                         shape = CircleShape,
@@ -402,7 +407,7 @@ fun ResultsScreen(
                         }
 
                         // No cloud account can be linked in an unconfigured iOS build.
-                        if (!isAndroid && !WhatsAppDetectorConfig.isConfigured) {
+                        if (guest == null && !isAndroid && !WhatsAppDetectorConfig.isConfigured) {
                             item { Spacer(modifier = Modifier.height(32.dp)) }
                             return@LazyColumn
                         }
@@ -416,16 +421,16 @@ fun ResultsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Text(
-                                    "Social Connections",
+                                    if (guest == null) "Social Connections" else "Social Connections • Simulated",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = TextMedium,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.weight(1f)
                                 )
 
-                                if (whatsAppState == WhatsAppLinkState.Connected) {
+                                if (guest == null && whatsAppState == WhatsAppLinkState.Connected) {
                                     WhatsAppDisconnectButton(
-                                        onClick = { whatsAppViewModel.disconnect() }
+                                        onClick = { whatsAppViewModel?.disconnect() }
                                     )
                                 }
                             }
@@ -433,14 +438,14 @@ fun ResultsScreen(
 
                         // Platform-specific WhatsApp display
                         if (isAndroid) {
-                            if (WhatsAppDetectorConfig.isConfigured) item {
+                            if (guest == null && WhatsAppDetectorConfig.isConfigured) item {
                                 val cloudConnected = whatsAppState == WhatsAppLinkState.Connected
                                 val isCloudSyncing = cloudConnected && syncState is SyncState.Syncing
                                 WhatsAppAccuracyCard(
                                     state = if (cloudConnected) accuracyState else AccuracyState.Idle,
                                     onImproveClick = {
                                         if (cloudConnected) {
-                                            whatsAppViewModel.improveAccuracy()
+                                            whatsAppViewModel?.improveAccuracy()
                                         } else {
                                             onNavigateToWhatsAppLink()
                                         }
@@ -544,7 +549,7 @@ fun ResultsScreen(
                                                     isRetrying = isRetryingSync,
                                                     onRetry = {
                                                         isRetryingSync = true
-                                                        whatsAppViewModel.startWhatsAppSync()
+                                                        whatsAppViewModel?.startWhatsAppSync()
                                                     }
                                                 )
                                             }

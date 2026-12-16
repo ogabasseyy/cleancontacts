@@ -17,10 +17,10 @@ interface UndoDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(log: UndoLog): Long
 
-    @Query("SELECT * FROM undo_logs ORDER BY timestamp DESC LIMIT 1")
+    @Query("SELECT * FROM undo_logs ORDER BY timestamp DESC, id DESC LIMIT 1")
     suspend fun getLastLog(): UndoLog?
 
-    @Query("SELECT * FROM undo_logs ORDER BY timestamp DESC LIMIT 10")
+    @Query("SELECT * FROM undo_logs ORDER BY timestamp DESC, id DESC")
     fun getAllLogs(): Flow<List<UndoLog>>
 
     @Query("SELECT * FROM undo_logs WHERE id = :id")
@@ -29,7 +29,7 @@ interface UndoDao {
     @Query("DELETE FROM undo_logs WHERE id = :id")
     suspend fun delete(id: Int)
 
-    @Query("DELETE FROM undo_logs WHERE timestamp < :cutoffTimestamp")
+    @Query("DELETE FROM undo_logs WHERE timestamp < :cutoffTimestamp AND actionType NOT IN ('LINK', 'GROUP', 'TRASH')")
     suspend fun deleteOlderThan(cutoffTimestamp: Long)
 
     @Query("DELETE FROM undo_logs")

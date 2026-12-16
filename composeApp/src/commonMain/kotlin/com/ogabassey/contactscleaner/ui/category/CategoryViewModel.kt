@@ -34,7 +34,8 @@ class CategoryViewModel(
     private val contactRepository: ContactRepository,
     // 2026 Fix: Make private to encapsulate implementation detail
     private val billingRepository: BillingRepository,
-    private val usageRepository: UsageRepository
+    private val usageRepository: UsageRepository,
+    val operations: com.ogabassey.contactscleaner.util.CleanupOperations = BackgroundOperationManager
 ) : ViewModel() {
 
     companion object {
@@ -286,7 +287,7 @@ class CategoryViewModel(
             "starting background operation contactType=$type operationType=$operationType itemCount=$itemCount chargeFreeActionOnSuccess=$chargeFreeActionOnSuccess"
         )
 
-        val operationJob = BackgroundOperationManager.launchOperation(
+        val operationJob = operations.launchOperation(
             type = operationType,
             totalItems = itemCount,
             title = operationType.displayName
@@ -364,7 +365,7 @@ class CategoryViewModel(
 
             if (finalStatus !is CleanupStatus.Success) {
                 if (finalStatus == null) {
-                    BackgroundOperationManager.complete(false, "Operation did not complete")
+                    operations.complete(false, "Operation did not complete")
                     _uiState.value = CategoryUiState.Error("Operation did not complete")
                 }
                 return
@@ -381,20 +382,20 @@ class CategoryViewModel(
                 }
             }
 
-            BackgroundOperationManager.complete(true, "Operation completed successfully")
+            operations.complete(true, "Operation completed successfully")
             loadCategory(type, "Pull down on Results to refresh counts")
         } catch (e: CancellationException) {
             Logger.w(
                 TAG,
                 "cleanup job cancelled contactType=$type operation=${backgroundOperationForLogs()} reason=${e.message ?: "none"}"
             )
-            if (BackgroundOperationManager.currentOperation.value?.status == OperationStatus.Running) {
-                BackgroundOperationManager.cancel(reason = "operation_job_cancelled contactType=$type")
+            if (operations.currentOperation.value?.status == OperationStatus.Running) {
+                operations.cancel(reason = "operation_job_cancelled contactType=$type")
             }
             throw e
         } catch (e: Exception) {
             Logger.e(TAG, "cleanup job failed contactType=$type operation=${backgroundOperationForLogs()}", e)
-            BackgroundOperationManager.complete(false, e.message ?: "Unknown error")
+            operations.complete(false, e.message ?: "Unknown error")
             _uiState.value = CategoryUiState.Error(e.message ?: "Unknown error")
         }
     }
@@ -480,20 +481,20 @@ class CategoryViewModel(
                 // Update BackgroundOperationManager for streaming UI
                 val details = status.details
                 if (details != null) {
-                    BackgroundOperationManager.updateProgress(
+                    operations.updateProgress(
                         processed = details.processed,
                         currentItem = details.currentItem
                     )
                     // Add recent items to log for streaming display
                     details.recentItems.firstOrNull()?.let { recentItem ->
-                        BackgroundOperationManager.addLogEntry(recentItem, isSuccess = true)
+                        operations.addLogEntry(recentItem, isSuccess = true)
                     }
                 } else {
                     // Fallback for old-style progress without details
                     // 2026 Fix: Calculate processed items correctly based on totalItems
-                    val totalItems = BackgroundOperationManager.currentOperation.value?.totalItems ?: 100
+                    val totalItems = operations.currentOperation.value?.totalItems ?: 100
                     val processed = (status.progress * totalItems).toInt()
-                    BackgroundOperationManager.updateProgress(processed, status.message)
+                    operations.updateProgress(processed, status.message)
                 }
 
                 // Still update local state for screens not using BackgroundOperationManager
@@ -506,21 +507,21 @@ class CategoryViewModel(
             }
             is CleanupStatus.Partial -> {
                 Logger.w(TAG, "cleanup status partial message=${status.message} operation=${backgroundOperationForLogs()}")
-                BackgroundOperationManager.complete(false, status.message)
+                operations.complete(false, status.message)
                 _uiState.value = CategoryUiState.Error(status.message)
             }
             is CleanupStatus.Error -> {
                 Logger.e(TAG, "cleanup status error message=${status.message} operation=${backgroundOperationForLogs()}")
-                BackgroundOperationManager.complete(false, status.message)
+                operations.complete(false, status.message)
                 _uiState.value = CategoryUiState.Error(status.message)
             }
         }
     }
 
     private fun backgroundOperationForLogs(): String {
-        val operation = BackgroundOperationManager.currentOperation.value ?: return "none"
+        val operation = operations.currentOperation.value ?: return "none"
         val percent = (operation.progress * 100).toInt()
-        return "id=${operation.id} type=${operation.type} status=${operation.status} processed=${operation.processedItems}/${operation.totalItems} percent=$percent minimized=${BackgroundOperationManager.isMinimized.value}"
+        return "id=${operation.id} type=${operation.type} status=${operation.status} processed=${operation.processedItems}/${operation.totalItems} percent=$percent minimized=${operations.isMinimized.value}"
     }
 
     private fun finalStatusForLogs(status: CleanupStatus?): String {

@@ -674,8 +674,13 @@ class ContactsProviderSource(
                 .withSelection("${Raw._ID}=? AND ${Raw.VERSION}=?", card.platform_uid!!.split(':').toTypedArray())
                 .withExpectedCount(1).build()
         }
-        contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
-        true
+        try {
+            contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+            true
+        } catch (_: OperationApplicationException) {
+            // A source changed between the review and the provider transaction.
+            false
+        }
     }
 
     // Link source records, never copy fields or remove an account's card.

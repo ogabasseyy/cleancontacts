@@ -438,7 +438,21 @@ fun ResultsScreen(
 
                         // Platform-specific WhatsApp display
                         if (isAndroid) {
-                            if (guest == null && WhatsAppDetectorConfig.isConfigured) item {
+                            if (guest != null) item {
+                                var checkedResult by remember(guest) { mutableStateOf<ScanResult?>(null) }
+                                var check by remember(guest) { mutableStateOf<AccuracyState>(AccuracyState.Idle) }
+                                WhatsAppAccuracyCard(
+                                    state = if (checkedResult == scanResult) check else AccuracyState.Idle,
+                                    onImproveClick = {
+                                        val result = guest.checkSampleNumbers()
+                                        checkedResult = guest.results.scanResult
+                                        check = AccuracyState.Complete(result.checked, result.matches, result.updatedCount)
+                                    },
+                                    enabled = true,
+                                    idleMessage = "Check fictional numbers only. No account or network needed.",
+                                    actionLabel = "Simulate check"
+                                )
+                            } else if (WhatsAppDetectorConfig.isConfigured) item {
                                 val cloudConnected = whatsAppState == WhatsAppLinkState.Connected
                                 val isCloudSyncing = cloudConnected && syncState is SyncState.Syncing
                                 WhatsAppAccuracyCard(

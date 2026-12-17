@@ -585,14 +585,14 @@ fun SettingsContent(
             SettingsItem(Icons.Default.Restore, "History & Trash", "Undo changes or review removal", onClick = onTrash)
             if (com.ogabassey.contactscleaner.ui.navigation.LocalGuest.current == null) {
                 SettingsItem(Icons.Default.Restore, "Guest workspace", "Practice with fictional contacts", onClick = onGuest)
-
-                SettingsItem(
-                    icon = Icons.Default.Restore,
-                    title = "Purchases",
-                    subtitle = "View plans or restore purchases",
-                    onClick = onBilling
-                )
             }
+            SettingsItem(
+                icon = Icons.Default.Restore,
+                title = "Purchases",
+                subtitle = if (com.ogabassey.contactscleaner.ui.navigation.LocalGuest.current == null)
+                    "View plans or restore purchases" else "Preview plans and restore • No charge",
+                onClick = onBilling
+            )
 
             SettingsItem(
                 icon = Icons.Default.Lock,

@@ -49,9 +49,14 @@ internal class GuestSession : ViewModel() {
 
 private object GuestAccess : UsageRepository, BillingRepository {
     override val isPremium = MutableStateFlow(true).asStateFlow()
-    override val packages = MutableStateFlow<Resource<List<PaywallPackage>>>(Resource.Success(emptyList())).asStateFlow()
-    override suspend fun purchasePremium(packageId: String) = Result.failure<Unit>(IllegalStateException("Guest mode"))
-    override suspend fun restorePurchases() = Result.failure<Unit>(IllegalStateException("Guest mode"))
+    override val packages = MutableStateFlow<Resource<List<PaywallPackage>>>(Resource.Success(listOf(
+        PaywallPackage("demo-monthly", "Monthly", "Demo", identifier = "monthly"),
+        PaywallPackage("demo-lifetime", "Lifetime", "Demo", identifier = "lifetime")
+    ))).asStateFlow()
+    override suspend fun purchasePremium(packageId: String) = runCatching {
+        require(packageId == "demo-monthly" || packageId == "demo-lifetime")
+    }
+    override suspend fun restorePurchases() = Result.success(Unit)
     override fun refresh() = Unit
     override val freeActionsUsed = flowOf(0)
     override val freeActionsRemaining = flowOf(0)

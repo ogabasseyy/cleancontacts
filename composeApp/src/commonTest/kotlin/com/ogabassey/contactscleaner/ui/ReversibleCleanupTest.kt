@@ -9,6 +9,22 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class ReversibleCleanupTest {
+    @Test fun guestEditsAndAccuracyStayInOneSession() = runTest {
+        val repo = GuestRepository(false)
+        repo.scanContacts().last()
+        val before = repo.getContactsAllSnapshot()
+        val missing = before.single { it.junkType == JunkType.NO_NAME }
+        assertTrue(repo.renameSample(missing.id, "Taylor"))
+        assertTrue(repo.getContactsSnapshotByType(ContactType.JUNK_NO_NAME).isEmpty())
+        assertEquals("Taylor", repo.getContactsSnapshotByIds(listOf(missing.id)).single().name)
+        assertFalse(repo.renameSample(9999, "Unknown"))
+        val check = repo.checkSampleNumbers()
+        assertEquals(1, check.updatedCount)
+        assertEquals(0, repo.checkSampleNumbers().updatedCount)
+        assertEquals(4, repo.results.scanResult?.whatsAppCount)
+        assertEquals(before, GuestRepository(false).getContactsAllSnapshot())
+    }
+
     @Test fun guestConsolidatesOnlyOtherAccountsAndUndoesExactCards() = runTest {
         for (ios in listOf(true, false)) {
             val repo = GuestRepository(ios)

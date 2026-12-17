@@ -14,7 +14,10 @@ keep work@example.com, and choose CONSOLIDATE. The other copy moves to
 History & Trash. Undo restores both copies. Select All lets you try both
 matches at once; keep Personal and undo the batch from History.
 Try Missing Numbers to move a sample card to Trash and undo it from History.
-Social Connections shows simulated WhatsApp results. Exit demo and open it again
+Social Connections shows simulated WhatsApp results. On Android, tap Simulate check,
+then WhatsApp and the pencil next to Sam Taylor to edit the fictional name.
+The guest dashboard info icon → Purchases previews purchase and restore with
+no store transaction. Exit demo and open it again
 to reset all sample data. No cleanup quota applies in demo mode.
 Guest mode requires no permission, purchase, pairing code or third-party account.
 It does not grant a paid entitlement or connect to a real WhatsApp account.

@@ -158,7 +158,7 @@ fun AppNavigation(
             }
 
             composable<PaywallRoute> {
-                if (guest == null) PaywallScreen(
+                PaywallScreen(
                     onDismiss = { navController.popBackStack() }
                 )
             }

@@ -2,6 +2,9 @@ package com.ogabassey.contactscleaner.data.repository
 
 import com.ogabassey.contactscleaner.data.db.entity.IgnoredContact
 import com.ogabassey.contactscleaner.data.detector.DuplicateDetector
+import com.ogabassey.contactscleaner.data.detector.JunkDetector
+import com.ogabassey.contactscleaner.data.detector.SensitiveDataDetector
+import com.ogabassey.contactscleaner.platform.TextAnalyzer
 import com.ogabassey.contactscleaner.data.util.ScanResultProvider
 import com.ogabassey.contactscleaner.domain.model.*
 import com.ogabassey.contactscleaner.domain.repository.*
@@ -97,6 +100,35 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     }
 
     fun businessCount() = visible().count { it.id == 5L && it.isWhatsApp }
+
+    fun renameSample(id: Long, input: String): Boolean {
+        if (input.length > 100 || visible().none { it.id == id }) return false
+        val name = input.trim().ifEmpty { null }
+        val sensitive = name?.let { SensitiveDataDetector(PhoneNumberHandler()).analyze(it, "US") }
+        originals.value = originals.value.map { card ->
+            if (card.id != id) return@map card
+            val junk = JunkDetector(TextAnalyzer()).getJunkType(name, card.numbers.firstOrNull())
+            card.copy(name = name, junkType = junk, isJunk = junk != null,
+                isSensitive = sensitive != null, sensitiveDescription = sensitive?.description)
+        }
+        publish()
+        return true
+    }
+
+    data class SampleCheck(val checked: Int, val matches: Int, val updatedCount: Int)
+
+    fun checkSampleNumbers(): SampleCheck {
+        val cards = visible().filter { it.normalizedNumber != null }
+        // One fictional contact is discoverable only on the simulated cloud check.
+        val matches = cards.filter { it.isWhatsApp || it.id == 3L }
+        val updates = matches.filterNot { it.isWhatsApp }.map { it.id }.toSet()
+        if (updates.isNotEmpty()) {
+            originals.value = originals.value.map { if (it.id in updates) it.copy(isWhatsApp = true) else it }
+            publish()
+        }
+        return SampleCheck(cards.map { it.normalizedNumber }.distinct().size,
+            matches.map { it.normalizedNumber }.distinct().size, updates.size)
+    }
 
     private fun publish(): ScanResult {
         val cards = visible()

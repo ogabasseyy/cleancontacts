@@ -49,6 +49,7 @@ fun PaywallScreen(
     onDismiss: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val demo = com.ogabassey.contactscleaner.ui.navigation.LocalGuest.current != null
     val packagesResource by viewModel.packages.collectAsState()
     var selectedPackageId by remember { mutableStateOf<String?>(null) }
 
@@ -105,7 +106,7 @@ fun PaywallScreen(
 
                 // Header
                 Text(
-                    text = "Upgrade to",
+                    text = if (demo) "Preview only • No charge" else "Upgrade to",
                     style = MaterialTheme.typography.headlineMedium,
                     color = TextMedium
                 )
@@ -122,7 +123,7 @@ fun PaywallScreen(
                 FeatureRow("Delete junk contacts")
                 FeatureRow("Merge duplicates")
                 FeatureRow("Continue cleaning after your free actions")
-                FeatureRow("Save imported contacts")
+                FeatureRow("Review duplicate groups")
                 FeatureRow("Priority support")
 
                 Spacer(modifier = Modifier.height(32.dp))
@@ -248,7 +249,7 @@ fun PaywallScreen(
                         )
                     } else {
                         Text(
-                            text = "Continue",
+                            text = if (demo) "Simulate purchase" else "Continue",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = SpaceBlack
@@ -263,7 +264,7 @@ fun PaywallScreen(
                     enabled = uiState !is PaywallUiState.Loading
                 ) {
                     Text(
-                        "Restore Purchases",
+                        if (demo) "Simulate restore" else "Restore Purchases",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMedium
                     )
@@ -272,7 +273,7 @@ fun PaywallScreen(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 // Apple Guideline 3.1.2: Subscription info and legal links
-                SubscriptionLegalText()
+                if (!demo) SubscriptionLegalText()
             }
         }
 
@@ -281,7 +282,8 @@ fun PaywallScreen(
         LaunchedEffect(uiState) {
             when (uiState) {
                 is PaywallUiState.Success -> {
-                    snackbarHostState.showSnackbar("Purchase successful! Premium features unlocked.")
+                    snackbarHostState.showSnackbar(if (demo) "Demo complete. No charge or account changes."
+                        else "Purchase successful! Premium features unlocked.")
                 }
                 is PaywallUiState.Error -> {
                     val message = (uiState as PaywallUiState.Error).message

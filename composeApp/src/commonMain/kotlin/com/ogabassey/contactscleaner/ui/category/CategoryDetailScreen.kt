@@ -89,7 +89,8 @@ fun CategoryDetailScreen(
     // 2026 Best Practice: Rescan and refresh contacts when returning from native Contacts app
     // This ensures edits made in the Contacts app are reflected in the list
     var sample by remember { mutableStateOf<Contact?>(null) }
-    val contactLauncher = if (com.ogabassey.contactscleaner.ui.navigation.LocalGuest.current != null) null else rememberContactLauncher(
+    val guest = com.ogabassey.contactscleaner.ui.navigation.LocalGuest.current
+    val contactLauncher = if (guest != null) null else rememberContactLauncher(
         onReturn = { 
             val contacted = lastInteractedContact
             if (contacted != null) {
@@ -109,14 +110,29 @@ fun CategoryDetailScreen(
             contactLauncher.openContact(card.getTargetId())
         }
     }
+    var selectedGroupKey by remember { mutableStateOf<String?>(null) }
     sample?.let { card ->
+        var name by remember(card) { mutableStateOf(card.name.orEmpty()) }
         AlertDialog(onDismissRequest = { sample = null },
-            title = { Text(card.name ?: "Unnamed contact") },
-            text = { Text((card.numbers + card.emails + "Fictional contact • Not saved to your phone").joinToString("\n")) },
-            confirmButton = { TextButton(onClick = { sample = null }) { Text("Close") } })
+            title = { Text("Edit fictional contact") },
+            text = {
+                Column {
+                    OutlinedTextField(value = name, onValueChange = { if (it.length <= 100) name = it },
+                        label = { Text("Name") }, singleLine = true)
+                    Text((card.numbers + card.emails + "Not saved to your phone").joinToString("\n"))
+                }
+            },
+            dismissButton = { TextButton(onClick = { sample = null }) { Text("Cancel") } },
+            confirmButton = { TextButton(onClick = {
+                if (guest?.renameSample(card.id, name) == true) {
+                    selectedGroupKey = null
+                    viewModel.clearGroupContacts()
+                    viewModel.loadCategory(type)
+                }
+                sample = null
+            }) { Text("Save") } })
     }
     // Bottom sheet state for group details
-    var selectedGroupKey by remember { mutableStateOf<String?>(null) }
     var showConfirmationDialog by remember { mutableStateOf(false) }
     var contactToDelete by remember { mutableStateOf<Contact?>(null) }
     var showExportFormatDialog by remember { mutableStateOf(false) }

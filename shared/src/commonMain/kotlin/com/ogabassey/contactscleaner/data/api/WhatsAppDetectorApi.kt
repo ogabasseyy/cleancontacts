@@ -567,12 +567,49 @@ data class WhatsAppContact(
     val phoneNumber: String,
     val name: String? = null,
     val pushName: String? = null,
+    val verifiedName: String? = null,
     val isBusiness: Boolean = false,
     val businessProfile: BusinessProfile? = null
 ) {
+    /**
+     * Best non-phone-like WhatsApp profile or verified business name.
+     * Prioritizes WhatsApp's self-chosen pushName / verifiedName over raw phone-number placeholders.
+     */
+    val preferredWhatsAppName: String?
+        get() = listOf(pushName, verifiedName, name)
+            .firstNotNullOfOrNull { candidate ->
+                candidate?.trim()?.takeIf { it.isNotEmpty() && !isPhoneLikeDisplayName(it) }
+            }
+
+    /**
+     * Display name suitable for UI cards and exports.
+     */
+    val effectiveDisplayName: String
+        get() = preferredWhatsAppName
+            ?: name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: phoneNumber
+
     // 2026 Security Fix: Override toString to prevent accidental logging of PII (CWE-532)
     override fun toString(): String {
-        return "WhatsAppContact(isBusiness=$isBusiness, businessProfile=$businessProfile, jid=***REDACTED***, phoneNumber=***REDACTED***, name=***REDACTED***, pushName=***REDACTED***)"
+        return "WhatsAppContact(isBusiness=$isBusiness, businessProfile=$businessProfile, jid=***REDACTED***, phoneNumber=***REDACTED***, name=***REDACTED***, pushName=***REDACTED***, verifiedName=***REDACTED***)"
+    }
+
+    companion object {
+        fun isPhoneLikeDisplayName(value: String?): Boolean {
+            if (value == null) return true
+            val trimmed = value.trim()
+            if (trimmed.isEmpty() || trimmed == "~") return true
+            var hasDigit = false
+            for (i in trimmed.indices) {
+                val c = trimmed[i]
+                when {
+                    c.isDigit() -> hasDigit = true
+                    c == '+' || c == '-' || c == '(' || c == ')' || c == '.' || c.isWhitespace() -> Unit
+                    else -> return false
+                }
+            }
+            return hasDigit
+        }
     }
 }
 

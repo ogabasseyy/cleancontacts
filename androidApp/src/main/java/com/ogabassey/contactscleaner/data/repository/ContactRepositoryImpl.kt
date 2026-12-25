@@ -386,13 +386,33 @@ class ContactRepositoryImpl constructor(
         }
         return success
     }
-    // 2026 Best Practice: Implement saveContacts by delegating to platform source
+    // 2026 Best Practice: Implement saveContacts by delegating to batched platform insert
     override suspend fun saveContacts(contacts: List<Contact>): Boolean {
-        val success = contactsProviderSource.restoreContacts(contacts)
+        if (contacts.isEmpty()) return true
+        val success = if (contacts.size > 25) {
+            contactsProviderSource.insertContactsBatch(contacts)
+        } else {
+            contactsProviderSource.restoreContacts(contacts)
+        }
         if (success) {
             return rebuildLocalCacheFromProvider()
         }
         return success
+    }
+
+    override suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean {
+        if (updates.isEmpty()) return true
+        val beforeSnapshot = getContactsSnapshotByIds(updates.keys.toList())
+        val updated = contactsProviderSource.updateContactDisplayNames(updates)
+        if (updated) {
+            recordBackupSafely(
+                contacts = beforeSnapshot,
+                actionType = "WHATSAPP_NAME_SYNC",
+                description = "Updated ${beforeSnapshot.size} contacts with WhatsApp names"
+            )
+            return rebuildLocalCacheFromProvider()
+        }
+        return false
     }
 
     override suspend fun getDuplicateGroups(type: ContactType): List<com.ogabassey.contactscleaner.domain.model.DuplicateGroupSummary> {

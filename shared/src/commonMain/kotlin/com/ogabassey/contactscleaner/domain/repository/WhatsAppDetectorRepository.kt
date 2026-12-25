@@ -92,6 +92,11 @@ interface WhatsAppDetectorRepository {
      */
     suspend fun getContacts(userId: String): WhatsAppContactsResponse
 
+    /**
+     * Fetch all WhatsApp contacts across every pagination page.
+     */
+    suspend fun getAllContacts(userId: String): WhatsAppContactsResponse = getContacts(userId)
+
     // ============================================
     // WhatsApp Cache Methods (2026 Best Practice)
     // ============================================

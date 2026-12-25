@@ -652,4 +652,64 @@ class IosContactsSource {
         }
         contacts
     }
+
+    /**
+     * Update display names in-place for existing iOS contacts by CNContact identifier.
+     */
+    suspend fun updateContactDisplayNames(uidToName: Map<String, String>): Boolean = withContext(Dispatchers.IO) {
+        if (uidToName.isEmpty()) return@withContext true
+        if (!ensureWritePermission()) return@withContext false
+
+        try {
+            val predicate = CNContact.predicateForContactsWithIdentifiers(uidToName.keys.toList())
+            val keysToFetch = listOf(
+                CNContactIdentifierKey,
+                CNContactGivenNameKey,
+                CNContactFamilyNameKey,
+                CNContactMiddleNameKey
+            )
+
+            memScoped {
+                val fetchErrorPtr = alloc<ObjCObjectVar<NSError?>>()
+                val fetched = contactStore.unifiedContactsMatchingPredicate(
+                    predicate,
+                    keysToFetch = keysToFetch,
+                    error = fetchErrorPtr.ptr
+                )
+                if (fetchErrorPtr.value != null) {
+                    Logger.e("Logger", "Error fetching contacts for rename: ${fetchErrorPtr.value?.localizedDescription}")
+                    return@withContext false
+                }
+
+                val saveRequest = CNSaveRequest()
+                var queued = 0
+                fetched?.forEach { obj ->
+                    val cnContact = obj as? CNContact ?: return@forEach
+                    val newName = uidToName[cnContact.identifier]?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+                    val mutable = cnContact.mutableCopy() as? CNMutableContact ?: return@forEach
+                    val parts = newName.split(" ", limit = 2)
+                    mutable.setGivenName(parts.getOrNull(0) ?: newName)
+                    mutable.setFamilyName(parts.getOrNull(1) ?: "")
+                    mutable.setMiddleName("")
+                    saveRequest.updateContact(mutable)
+                    queued++
+                }
+
+                if (queued == 0) return@withContext false
+
+                val saveErrorPtr = alloc<ObjCObjectVar<NSError?>>()
+                contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)
+                if (saveErrorPtr.value != null) {
+                    Logger.e("Logger", "Error updating contact names: ${saveErrorPtr.value?.localizedDescription}")
+                    return@withContext false
+                }
+            }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.e("Logger", "Error updating contact display names: ${e.message}")
+            false
+        }
+    }
 }

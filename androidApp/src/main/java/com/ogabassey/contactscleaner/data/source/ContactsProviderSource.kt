@@ -1109,4 +1109,245 @@ class ContactsProviderSource(
         }
     }
 
+    /**
+     * Batch-insert new contacts efficiently using chunked ContentProviderOperation batches.
+     * Avoids per-contact IPC overhead when saving hundreds or thousands of WhatsApp contacts.
+     */
+    suspend fun insertContactsBatch(contacts: List<Contact>): Boolean = withContext(Dispatchers.IO) {
+        if (contacts.isEmpty()) return@withContext true
+        if (!hasWritePermission()) {
+            Logger.w("ContactsProviderSource", "WRITE_CONTACTS permission not granted for insertContactsBatch")
+            return@withContext false
+        }
+
+        try {
+            val operations = ArrayList<android.content.ContentProviderOperation>()
+            for (contact in contacts) {
+                currentCoroutineContext().ensureActive()
+                val contactOpsCount = 2 + contact.numbers.size + contact.emails.size
+                if (operations.isNotEmpty() && operations.size + contactOpsCount > MAX_PROVIDER_BATCH) {
+                    contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
+                    operations.clear()
+                }
+
+                val rawInsertIndex = operations.size
+                operations.add(
+                    android.content.ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, contact.accountType)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, contact.accountName)
+                        .build()
+                )
+
+                if (!contact.name.isNullOrBlank()) {
+                    operations.add(
+                        android.content.ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawInsertIndex)
+                            .withValue(
+                                ContactsContract.Data.MIMETYPE,
+                                ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE
+                            )
+                            .withValue(
+                                ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME,
+                                contact.name
+                            )
+                            .build()
+                    )
+                }
+
+                for (number in contact.numbers) {
+                    if (number.isBlank()) continue
+                    operations.add(
+                        android.content.ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawInsertIndex)
+                            .withValue(
+                                ContactsContract.Data.MIMETYPE,
+                                ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE
+                            )
+                            .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, number)
+                            .withValue(
+                                ContactsContract.CommonDataKinds.Phone.TYPE,
+                                ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
+                            )
+                            .build()
+                    )
+                }
+
+                for (email in contact.emails) {
+                    if (email.isBlank()) continue
+                    operations.add(
+                        android.content.ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawInsertIndex)
+                            .withValue(
+                                ContactsContract.Data.MIMETYPE,
+                                ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE
+                            )
+                            .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, email)
+                            .withValue(
+                                ContactsContract.CommonDataKinds.Email.TYPE,
+                                ContactsContract.CommonDataKinds.Email.TYPE_OTHER
+                            )
+                            .build()
+                    )
+                }
+            }
+
+            if (operations.isNotEmpty()) {
+                contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
+            }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RemoteException) {
+            Logger.e("ContactsProviderSource", "Remote error batch inserting contacts", e)
+            false
+        } catch (e: OperationApplicationException) {
+            Logger.e("ContactsProviderSource", "Operation error batch inserting contacts", e)
+            false
+        } catch (e: SecurityException) {
+            Logger.e("ContactsProviderSource", "Permission error batch inserting contacts", e)
+            false
+        }
+    }
+
+    /**
+     * Update display names in-place for existing editable contacts (e.g. number-only saved contacts).
+     */
+    suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean = withContext(Dispatchers.IO) {
+        if (updates.isEmpty()) return@withContext true
+        if (!hasReadWritePermissions("updateContactDisplayNames")) return@withContext false
+
+        try {
+            val rawContactToNewName = LinkedHashMap<Long, String>()
+
+            for (idChunk in updates.keys.chunked(MAX_PROVIDER_BATCH)) {
+                currentCoroutineContext().ensureActive()
+                val placeholders = idChunk.joinToString(",") { "?" }
+                val args = idChunk.map { it.toString() }.toTypedArray()
+
+                contentResolver.query(
+                    ContactsContract.RawContacts.CONTENT_URI,
+                    arrayOf(
+                        ContactsContract.RawContacts._ID,
+                        ContactsContract.RawContacts.CONTACT_ID,
+                        ContactsContract.RawContacts.ACCOUNT_TYPE
+                    ),
+                    "${ContactsContract.RawContacts.CONTACT_ID} IN ($placeholders) AND ${ContactsContract.RawContacts.DELETED} = 0",
+                    args,
+                    null
+                )?.use { cursor ->
+                    val rawIdIdx = cursor.getColumnIndex(ContactsContract.RawContacts._ID)
+                    val contactIdIdx = cursor.getColumnIndex(ContactsContract.RawContacts.CONTACT_ID)
+                    val accountTypeIdx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
+                    if (rawIdIdx < 0 || contactIdIdx < 0) return@use
+
+                    while (cursor.moveToNext()) {
+                        val rawId = cursor.getLong(rawIdIdx)
+                        val contactId = cursor.getLong(contactIdIdx)
+                        val accountType = if (accountTypeIdx >= 0) cursor.getString(accountTypeIdx) else null
+                        if (isReadOnlySyncedAccount(accountType)) continue
+
+                        val targetName = updates[contactId]?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                        rawContactToNewName[rawId] = targetName
+                    }
+                }
+            }
+
+            if (rawContactToNewName.isEmpty()) return@withContext false
+
+            val existingNameDataIdsByRawId = HashMap<Long, MutableList<Long>>()
+            for (rawChunk in rawContactToNewName.keys.chunked(MAX_PROVIDER_BATCH)) {
+                currentCoroutineContext().ensureActive()
+                val placeholders = rawChunk.joinToString(",") { "?" }
+                val args = ArrayList<String>(rawChunk.size + 1).apply {
+                    add(ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                    rawChunk.forEach { add(it.toString()) }
+                }.toTypedArray()
+
+                contentResolver.query(
+                    ContactsContract.Data.CONTENT_URI,
+                    arrayOf(
+                        ContactsContract.Data._ID,
+                        ContactsContract.Data.RAW_CONTACT_ID
+                    ),
+                    "${ContactsContract.Data.MIMETYPE} = ? AND ${ContactsContract.Data.RAW_CONTACT_ID} IN ($placeholders)",
+                    args,
+                    null
+                )?.use { cursor ->
+                    val dataIdIdx = cursor.getColumnIndex(ContactsContract.Data._ID)
+                    val rawIdIdx = cursor.getColumnIndex(ContactsContract.Data.RAW_CONTACT_ID)
+                    if (dataIdIdx < 0 || rawIdIdx < 0) return@use
+
+                    while (cursor.moveToNext()) {
+                        val dataId = cursor.getLong(dataIdIdx)
+                        val rawId = cursor.getLong(rawIdIdx)
+                        existingNameDataIdsByRawId.getOrPut(rawId) { ArrayList() }.add(dataId)
+                    }
+                }
+            }
+
+            val operations = ArrayList<android.content.ContentProviderOperation>()
+            for ((rawId, newName) in rawContactToNewName) {
+                currentCoroutineContext().ensureActive()
+                val existingDataIds = existingNameDataIdsByRawId[rawId]
+                if (!existingDataIds.isNullOrEmpty()) {
+                    for (dataId in existingDataIds) {
+                        if (operations.size >= MAX_PROVIDER_BATCH) {
+                            contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
+                            operations.clear()
+                        }
+                        operations.add(
+                            android.content.ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
+                                .withSelection("${ContactsContract.Data._ID} = ?", arrayOf(dataId.toString()))
+                                .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, newName)
+                                .withValue(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME, null)
+                                .withValue(ContactsContract.CommonDataKinds.StructuredName.FAMILY_NAME, null)
+                                .withValue(ContactsContract.CommonDataKinds.StructuredName.MIDDLE_NAME, null)
+                                .withValue(ContactsContract.CommonDataKinds.StructuredName.PREFIX, null)
+                                .withValue(ContactsContract.CommonDataKinds.StructuredName.SUFFIX, null)
+                                .build()
+                        )
+                    }
+                } else {
+                    if (operations.size >= MAX_PROVIDER_BATCH) {
+                        contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
+                        operations.clear()
+                    }
+                    operations.add(
+                        android.content.ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                            .withValue(
+                                ContactsContract.Data.MIMETYPE,
+                                ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE
+                            )
+                            .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, newName)
+                            .build()
+                    )
+                }
+            }
+
+            if (operations.isNotEmpty()) {
+                contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
+            }
+
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RemoteException) {
+            Logger.e("ContactsProviderSource", "Remote error updating contact names", e)
+            false
+        } catch (e: OperationApplicationException) {
+            Logger.e("ContactsProviderSource", "Operation error updating contact names", e)
+            false
+        } catch (e: SecurityException) {
+            Logger.e("ContactsProviderSource", "Permission error updating contact names", e)
+            false
+        }
+    }
+
+    private fun isReadOnlySyncedAccount(accountType: String?): Boolean {
+        if (accountType.isNullOrBlank()) return false
+        return accountType.contains("whatsapp", ignoreCase = true) ||
+            accountType.contains("telegram", ignoreCase = true)
+    }
+
 }

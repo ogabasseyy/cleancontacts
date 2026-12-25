@@ -362,6 +362,38 @@ class IosContactRepository(
         return success
     }
 
+    override suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean {
+        if (updates.isEmpty()) return true
+        val entities = contactDao.getContactsByIds(updates.keys.toList())
+        if (entities.isEmpty()) return false
+
+        val uidToName = LinkedHashMap<String, String>()
+        for (entity in entities) {
+            val uid = entity.platformUid ?: continue
+            val newName = updates[entity.id]?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            uidToName[uid] = newName
+        }
+        if (uidToName.isEmpty()) return false
+
+        try {
+            backupRepository.performBackup(
+                contacts = entities.map { it.toContact() },
+                actionType = "WHATSAPP_NAME_SYNC",
+                description = "Updated ${uidToName.size} contacts with WhatsApp names"
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.w("IosContactRepository", "Backup skipped before WhatsApp name update: ${e.message}")
+        }
+
+        val updated = contactsSource.updateContactDisplayNames(uidToName)
+        if (updated) {
+            rebuildLocalCacheFromProvider()
+        }
+        return updated
+    }
+
     override suspend fun getDuplicateGroups(type: ContactType): List<DuplicateGroupSummary> {
         return when (type) {
             ContactType.DUP_NUMBER -> contactDao.getDuplicateNumberGroups()

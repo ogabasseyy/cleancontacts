@@ -61,6 +61,11 @@ class MockContactRepository : ContactRepository {
         return true
     }
 
+    override suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean {
+        delay(300)
+        return true
+    }
+
     override suspend fun getDuplicateGroups(type: ContactType): List<DuplicateGroupSummary> {
         return listOf(
             DuplicateGroupSummary("+1234567890", 3, "John, John Smith, J. Smith"),

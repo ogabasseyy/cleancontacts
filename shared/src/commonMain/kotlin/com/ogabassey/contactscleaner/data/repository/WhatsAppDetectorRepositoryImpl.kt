@@ -123,6 +123,50 @@ class WhatsAppDetectorRepositoryImpl(
         return api.getContacts(userId)
     }
 
+    override suspend fun getAllContacts(userId: String): WhatsAppContactsResponse {
+        var offset = 0
+        var totalCount = 0
+        var hasMore = true
+        val allContacts = ArrayList<com.ogabassey.contactscleaner.data.api.WhatsAppContact>()
+        val seenNumbers = HashSet<String>()
+
+        while (hasMore) {
+            val response = api.getContacts(userId, limit = PAGE_SIZE, offset = offset)
+            if (!response.success) {
+                return if (allContacts.isEmpty()) {
+                    response
+                } else {
+                    break
+                }
+            }
+
+            if (offset == 0) {
+                totalCount = response.total
+            }
+
+            for (contact in response.contacts) {
+                val dedupeKey = contact.phoneNumber.extractDigits().ifEmpty { contact.jid }
+                if (seenNumbers.add(dedupeKey)) {
+                    allContacts.add(contact)
+                }
+            }
+
+            offset += PAGE_SIZE
+            hasMore = response.contacts.size == PAGE_SIZE && (totalCount <= 0 || offset < totalCount)
+        }
+
+        val businessCount = allContacts.count { it.isBusiness }
+        val personalCount = allContacts.size - businessCount
+        return WhatsAppContactsResponse(
+            success = true,
+            userId = userId,
+            total = allContacts.size,
+            businessCount = businessCount,
+            personalCount = personalCount,
+            contacts = allContacts
+        )
+    }
+
     // ============================================
     // WhatsApp Cache Implementation
     // ============================================

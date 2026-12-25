@@ -49,6 +49,10 @@ class DisabledWhatsAppDetectorRepository(
         return WhatsAppContactsResponse(success = false, error = reason)
     }
 
+    override suspend fun getAllContacts(userId: String): WhatsAppContactsResponse {
+        return WhatsAppContactsResponse(success = false, error = reason)
+    }
+
     override fun syncAllContactsToCache(userId: String): Flow<WhatsAppSyncProgress> = flow {
         emit(WhatsAppSyncProgress.Error(reason))
     }

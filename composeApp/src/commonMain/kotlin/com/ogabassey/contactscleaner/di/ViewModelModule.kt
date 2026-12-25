@@ -92,7 +92,8 @@ internal fun screenModule(guest: com.ogabassey.contactscleaner.data.repository.G
         } else com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsViewModel(
             whatsAppRepository = get(),
             settings = get(),
-            contactDao = get()
+            contactDao = get(),
+            contactRepository = get()
         )
     }
 

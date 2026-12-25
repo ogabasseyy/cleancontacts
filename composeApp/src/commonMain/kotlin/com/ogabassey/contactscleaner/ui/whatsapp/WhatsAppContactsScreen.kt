@@ -34,7 +34,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import com.ogabassey.contactscleaner.data.api.BusinessDetectionProgress
 import com.ogabassey.contactscleaner.data.api.WhatsAppContact
+import com.ogabassey.contactscleaner.data.repository.WhatsAppNameSyncPlan
 import com.ogabassey.contactscleaner.ui.theme.*
+import com.ogabassey.contactscleaner.util.formatWithCommas
+import com.ogabassey.contactscleaner.util.rememberShareLauncher
 import org.koin.compose.viewmodel.koinViewModel
 
 /**
@@ -53,13 +56,16 @@ fun WhatsAppContactsScreen(
     val filteredContacts by viewModel.filteredContacts.collectAsState()
     var showExportMenu by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
-    var exportFormat by remember { mutableStateOf("") }
+    var showSaveNamesConfirmDialog by remember { mutableStateOf(false) }
     val exportData by viewModel.exportData.collectAsState()
+    val exportPayload by viewModel.exportPayload.collectAsState()
+    val saveNamesState by viewModel.saveNamesState.collectAsState()
     val clipboard = LocalClipboardManager.current
+    val shareLauncher = rememberShareLauncher()
 
     // Handle export data when available
-    LaunchedEffect(exportData) {
-        if (exportData != null) {
+    LaunchedEffect(exportPayload) {
+        if (exportPayload != null) {
             showExportDialog = true
         }
     }
@@ -99,23 +105,41 @@ fun WhatsAppContactsScreen(
                                 onDismissRequest = { showExportMenu = false }
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("Export as CSV") },
-                                    leadingIcon = { Icon(Icons.Default.Description, null) },
-                                    onClick = {
-                                        showExportMenu = false
-                                        exportFormat = "CSV"
-                                        viewModel.exportToCsv()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Export as vCard") },
+                                    text = { Text("Export All as vCard (.vcf)") },
                                     leadingIcon = { Icon(Icons.Default.ContactPage, null) },
                                     onClick = {
                                         showExportMenu = false
-                                        exportFormat = "vCard"
                                         viewModel.exportToVCard()
                                     }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("Export All as CSV (.csv)") },
+                                    leadingIcon = { Icon(Icons.Default.Description, null) },
+                                    onClick = {
+                                        showExportMenu = false
+                                        viewModel.exportToCsv()
+                                    }
+                                )
+                                val plan = (state as? WhatsAppContactsState.Loaded)?.nameSyncPlan
+                                if (plan != null && plan.totalActionableCount > 0) {
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Preview Unsaved/Unnamed (.vcf)") },
+                                        leadingIcon = { Icon(Icons.Default.Preview, null) },
+                                        onClick = {
+                                            showExportMenu = false
+                                            viewModel.exportNameSyncPreviewToVCard()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Save WhatsApp Names (${plan.totalActionableCount.formatWithCommas()})") },
+                                        leadingIcon = { Icon(Icons.Default.PersonAdd, null) },
+                                        onClick = {
+                                            showExportMenu = false
+                                            showSaveNamesConfirmDialog = true
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -146,6 +170,13 @@ fun WhatsAppContactsScreen(
                     )
                 }
                 is WhatsAppContactsState.Loaded -> {
+                    WhatsAppNameSyncBanner(
+                        plan = currentState.nameSyncPlan,
+                        saveNamesState = saveNamesState,
+                        onOpenSaveConfirm = { showSaveNamesConfirmDialog = true },
+                        onExportVcfPreview = { viewModel.exportNameSyncPreviewToVCard() },
+                        onDismissStatus = { viewModel.dismissSaveNamesStatus() }
+                    )
                     ContactsContent(
                         // 2026 Best Practice: Use derived StateFlow instead of calling method in composition
                         contacts = filteredContacts,
@@ -162,8 +193,72 @@ fun WhatsAppContactsScreen(
         }
     }
 
-    // Export dialog
-    if (showExportDialog && exportData != null) {
+    // Save WhatsApp Names confirmation & preview dialog
+    val currentPlan = (state as? WhatsAppContactsState.Loaded)?.nameSyncPlan
+    if (showSaveNamesConfirmDialog && currentPlan != null && currentPlan.totalActionableCount > 0) {
+        AlertDialog(
+            onDismissRequest = { showSaveNamesConfirmDialog = false },
+            title = { Text("Save WhatsApp Names", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Save ${currentPlan.totalActionableCount.formatWithCommas()} contacts using their WhatsApp profile or business name:",
+                        color = TextMedium
+                    )
+                    Text(
+                        "• ${currentPlan.newCount.formatWithCommas()} unsaved WhatsApp numbers will be added to ${currentPlan.targetAccount.displayLabel}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "• ${currentPlan.renameCount.formatWithCommas()} contacts saved only as a phone number will be updated with their WhatsApp name",
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (currentPlan.alreadyNamedCount > 0) {
+                        Text(
+                            "• ${currentPlan.alreadyNamedCount.formatWithCommas()} already-named contacts will be kept untouched",
+                            color = TextLow,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSaveNamesConfirmDialog = false
+                        viewModel.saveWhatsAppNamesToDeviceContacts()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryNeon)
+                ) {
+                    Icon(Icons.Default.PersonAdd, null, tint = SpaceBlack, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Save to Contacts", color = SpaceBlack, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            showSaveNamesConfirmDialog = false
+                            viewModel.exportNameSyncPreviewToVCard()
+                        }
+                    ) {
+                        Text("Preview .vcf", color = SecondaryNeon)
+                    }
+                    TextButton(onClick = { showSaveNamesConfirmDialog = false }) {
+                        Text("Cancel", color = TextMedium)
+                    }
+                }
+            },
+            containerColor = DeepSpace
+        )
+    }
+
+    // Export dialog with native file Share / Save (.vcf or .csv) + Copy fallback
+    val activePayload = exportPayload
+    if (showExportDialog && activePayload != null) {
         AlertDialog(
             onDismissRequest = {
                 showExportDialog = false
@@ -173,12 +268,12 @@ fun WhatsAppContactsScreen(
             text = {
                 Column {
                     Text(
-                        "$exportFormat data generated with ${filteredContacts.size} contacts.",
+                        "${activePayload.formatLabel} (${activePayload.fileName}) generated with ${activePayload.contactCount.formatWithCommas()} contacts.",
                         color = TextMedium
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        "Copy to clipboard to share or save.",
+                        "Save or share the file directly (e.g. Contacts, Files, Drive, Sheets), or copy to clipboard.",
                         color = TextLow
                     )
                 }
@@ -186,25 +281,42 @@ fun WhatsAppContactsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        exportData?.let { clipboard.setText(AnnotatedString(it)) }
+                        shareLauncher.share(
+                            content = activePayload.content,
+                            fileName = activePayload.fileName,
+                            mimeType = activePayload.mimeType
+                        )
                         showExportDialog = false
                         viewModel.clearExportData()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = PrimaryNeon)
                 ) {
-                    Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Share, null, tint = SpaceBlack, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Copy to Clipboard", color = SpaceBlack)
+                    Text("Share / Save File", color = SpaceBlack, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        showExportDialog = false
-                        viewModel.clearExportData()
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (activePayload.content.length <= 500_000) {
+                        TextButton(
+                            onClick = {
+                                exportData?.let { clipboard.setText(AnnotatedString(it)) }
+                                showExportDialog = false
+                                viewModel.clearExportData()
+                            }
+                        ) {
+                            Text("Copy", color = SecondaryNeon)
+                        }
                     }
-                ) {
-                    Text("Cancel", color = TextMedium)
+                    TextButton(
+                        onClick = {
+                            showExportDialog = false
+                            viewModel.clearExportData()
+                        }
+                    ) {
+                        Text("Close", color = TextMedium)
+                    }
                 }
             },
             containerColor = DeepSpace
@@ -867,8 +979,170 @@ private fun BusinessDetectionProgressBanner(progress: BusinessDetectionProgress)
 }
 
 @Composable
+private fun WhatsAppNameSyncBanner(
+    plan: WhatsAppNameSyncPlan?,
+    saveNamesState: SaveWhatsAppNamesState,
+    onOpenSaveConfirm: () -> Unit,
+    onExportVcfPreview: () -> Unit,
+    onDismissStatus: () -> Unit
+) {
+    when (saveNamesState) {
+        is SaveWhatsAppNamesState.Saving -> {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = PrimaryNeon.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, PrimaryNeon.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = PrimaryNeon,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = saveNamesState.statusMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+        is SaveWhatsAppNamesState.Success -> {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = PrimaryNeon.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, PrimaryNeon.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "WhatsApp Names Saved!",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = PrimaryNeon,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Added ${saveNamesState.savedNewCount.formatWithCommas()} new contacts and updated ${saveNamesState.renamedExistingCount.formatWithCommas()} number-only contacts.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMedium
+                        )
+                    }
+                    IconButton(onClick = onDismissStatus) {
+                        Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = TextMedium)
+                    }
+                }
+            }
+        }
+        is SaveWhatsAppNamesState.Error -> {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = ErrorNeon.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, ErrorNeon.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = saveNamesState.message,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ErrorNeon
+                    )
+                    IconButton(onClick = onDismissStatus) {
+                        Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = TextMedium)
+                    }
+                }
+            }
+        }
+        SaveWhatsAppNamesState.Idle -> {
+            if (plan != null && plan.totalActionableCount > 0) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = DeepSpace,
+                    border = BorderStroke(1.dp, PrimaryNeon.copy(alpha = 0.35f))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.PersonAdd,
+                                contentDescription = null,
+                                tint = PrimaryNeon,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "${plan.totalActionableCount.formatWithCommas()} WhatsApp Names Ready to Save",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${plan.newCount.formatWithCommas()} unsaved numbers + ${plan.renameCount.formatWithCommas()} number-only contacts have WhatsApp profile names.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMedium
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onOpenSaveConfirm,
+                                colors = ButtonDefaults.buttonColors(containerColor = PrimaryNeon),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    "Save WhatsApp Names",
+                                    color = SpaceBlack,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onExportVcfPreview,
+                                border = BorderStroke(1.dp, SecondaryNeon.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    "Preview .vcf",
+                                    color = SecondaryNeon,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ContactCard(contact: WhatsAppContact) {
-    val contactName = contact.name ?: contact.pushName ?: contact.phoneNumber
+    val contactName = contact.effectiveDisplayName
     val businessText = if (contact.isBusiness) {
         val category = contact.businessProfile?.category
         if (category != null) "Business contact, $category" else "Business contact"
@@ -915,7 +1189,7 @@ private fun ContactCard(contact: WhatsAppContact) {
             // Info
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = contact.name ?: contact.pushName ?: contact.phoneNumber,
+                    text = contactName,
                     style = MaterialTheme.typography.bodyLarge,
                     color = Color.White,
                     fontWeight = FontWeight.Medium,

@@ -51,6 +51,11 @@ interface ContactRepository {
     suspend fun saveContacts(contacts: List<Contact>): Boolean
 
     /**
+     * Update display names in-place for existing contacts (e.g. contacts saved only as raw numbers).
+     */
+    suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean = false
+
+    /**
      * Get duplicate groups summary.
      */
     suspend fun getDuplicateGroups(type: ContactType): List<DuplicateGroupSummary>

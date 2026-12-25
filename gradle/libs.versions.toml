@@ -1,6 +1,6 @@
 [versions]
 agp = "9.4.1"
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 core = "1.19.0"
 junit = "4.13.2"
 junitVersion = "1.3.0"
@@ -9,11 +9,11 @@ activityCompose = "1.13.0"
 composeBom = "2026.09.00"
 navigationCompose = "2.10.2"
 # JetBrains versions for KMP
-composeMultiplatform = "1.11.1"
+composeMultiplatform = "1.12.2"
 navigationComposeMultiplatform = "2.9.2"
 lifecycleMultiplatform = "2.11.0"
 serialization = "1.11.0"
-ksp = "2.3.12"
+ksp = "2.3.16"
 coroutines = "1.11.0"
 accompanist = "0.37.3"
 room = "2.8.5"
@@ -29,7 +29,7 @@ mockitoKotlin = "6.3.0"
 koin = "4.2.2"
 multiplatformSettings = "1.3.0"
 kotlinxDatetime = "0.8.0"
-ktor = "3.6.0"
+ktor = "3.6.2"
 purchasesKmp = "3.16.1"
 
 # Security Pins (Transitive) - 2026 Best Practice: Force secure versions
@@ -41,7 +41,8 @@ commonsLang3 = "3.20.0"
 httpClient = "4.5.14"
 bouncyCastle = "1.85"
 netty = "4.1.137.Final"
-openTelemetry = "1.62.0"
+openTelemetry = "1.69.1"
+guavaBase = "33.8.0"
 
 
 

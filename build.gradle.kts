@@ -9,6 +9,7 @@ buildscript {
     val bouncyCastleVersion = libsCatalog.findVersion("bouncyCastle").get().requiredVersion
     val nettyVersion = libsCatalog.findVersion("netty").get().requiredVersion
     val openTelemetryVersion = libsCatalog.findVersion("openTelemetry").get().requiredVersion
+    val guavaBaseVersion = libsCatalog.findVersion("guavaBase").get().requiredVersion
     val forcedBouncyCastleModules = listOf(
         "org.bouncycastle:bcpkix-jdk18on",
         "org.bouncycastle:bcprov-jdk18on",
@@ -41,6 +42,7 @@ buildscript {
             force("org.jdom:jdom2:$jdom2Version")
             force("org.apache.commons:commons-lang3:$commonsLang3Version")
             force("org.apache.httpcomponents:httpclient:$httpClientVersion")
+            force("com.google.guava:guava:$guavaBaseVersion-jre")
             forcedBouncyCastleModules.forEach(::force)
             forcedNettyModules.forEach(::force)
             forcedOpenTelemetryModules.forEach(::force)
@@ -86,6 +88,16 @@ subprojects {
             val commonsCompressVersion = libs.versions.commonsCompress.get()
             val commonsLang3Version = libs.versions.commonsLang3.get()
             val httpClientVersion = libs.versions.httpClient.get()
+            val guavaBaseVersion = libs.versions.guavaBase.get()
+
+            // Guava: GHSA / Dependabot #148 deserialization memory allocation fix (preserve -android vs -jre flavor)
+            eachDependency {
+                if (requested.group == "com.google.guava" && requested.name == "guava") {
+                    val flavor = if (requested.version?.endsWith("-android") == true) "android" else "jre"
+                    useVersion("$guavaBaseVersion-$flavor")
+                    because("Patch Guava deserialization allocation vulnerability (>= 33.7.2)")
+                }
+            }
 
             // jose4j: CVE-2023-31582, CVE-2023-51775, CVE-2024-29371
             force("org.bitbucket.b_c:jose4j:$jose4jVersion")

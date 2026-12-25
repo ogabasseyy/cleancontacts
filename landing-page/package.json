@@ -12,39 +12,40 @@
   },
   "dependencies": {
     "@babel/core": "7.29.6",
-    "dompurify": "3.5.1",
-    "picomatch": "^4.0.4",
-    "postcss": "8.5.25",
-    "react": "^19.2.3",
-    "react-dom": "^19.2.3",
-    "react-router": "8.5.4"
+    "dompurify": "3.5.2",
+    "picomatch": "^4.0.7",
+    "postcss": "8.5.35",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router": "8.5.5"
   },
   "devDependencies": {
-    "@tailwindcss/typography": "^0.5.19",
-    "@tailwindcss/vite": "^4.1.18",
-    "@types/node": "^22.14.0",
-    "@vitejs/plugin-react": "^5.0.0",
+    "@tailwindcss/typography": "^0.5.20",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^22.20.8",
+    "@vitejs/plugin-react": "^5.2.0",
     "js-yaml": "4.3.2",
-    "picomatch": "^4.0.4",
+    "picomatch": "^4.0.7",
     "react-markdown": "^10.1.0",
     "rehype-autolink-headings": "^7.1.0",
-    "rehype-pretty-code": "^0.14.1",
+    "rehype-pretty-code": "^0.14.6",
     "rehype-slug": "^6.0.0",
     "rehype-stringify": "^10.0.1",
     "remark-gfm": "^4.0.1",
     "remark-parse": "^11.0.0",
     "remark-rehype": "^11.1.2",
-    "rollup": "^4.59.0",
-    "shiki": "^3.22.0",
-    "tailwindcss": "^4.1.18",
-    "typescript": "~5.8.2",
+    "rollup": "^4.71.1",
+    "shiki": "^3.23.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~5.8.3",
     "unified": "^11.0.5",
     "vite": "^6.4.6"
   },
   "overrides": {
     "@tailwindcss/typography": {
-      "postcss-selector-parser": "^7.1.6"
+      "postcss-selector-parser": "^7.2.1"
     },
+    "postcss-selector-parser": "^7.2.1",
     "source-map-js": "^1.2.2"
   }
 }

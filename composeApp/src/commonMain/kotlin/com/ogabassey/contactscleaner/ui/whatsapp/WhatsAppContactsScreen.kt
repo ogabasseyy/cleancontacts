@@ -538,7 +538,11 @@ private fun ContactsContent(
                 }
             }
         } else {
-            items(contacts, key = { it.jid }) { contact ->
+            items(
+                items = contacts,
+                key = { it.jid },
+                contentType = { "whatsapp_contact_row" }
+            ) { contact ->
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     ContactCard(contact = contact)
                 }

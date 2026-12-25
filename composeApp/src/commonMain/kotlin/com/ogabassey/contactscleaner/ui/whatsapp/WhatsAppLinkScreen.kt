@@ -636,21 +636,38 @@ private fun SuccessContent(
 
         when (syncState) {
             is SyncState.Syncing -> {
-                LinearProgressIndicator(
-                    progress = { (syncState.percent / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 16.dp),
-                    color = PrimaryNeon,
-                    trackColor = Color.White.copy(alpha = 0.1f)
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    "Syncing WhatsApp contacts (${syncState.percent}%)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextMedium,
-                    textAlign = TextAlign.Center
-                )
+                if (syncState.total <= 0) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp),
+                        color = PrimaryNeon,
+                        trackColor = Color.White.copy(alpha = 0.1f)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        "Connecting & fetching WhatsApp contacts...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMedium,
+                        textAlign = TextAlign.Center
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { (syncState.percent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp),
+                        color = PrimaryNeon,
+                        trackColor = Color.White.copy(alpha = 0.1f)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        "Syncing WhatsApp contacts: ${syncState.synced.formatWithCommas()} / ${syncState.total.formatWithCommas()} (${syncState.percent}%)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMedium,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
             is SyncState.Complete -> {
                 if (showAccuracyProgress) {
@@ -683,6 +700,14 @@ private fun SuccessContent(
                 }
             }
             SyncState.Idle -> {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 16.dp),
+                    color = PrimaryNeon,
+                    trackColor = Color.White.copy(alpha = 0.1f)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     "Preparing WhatsApp contact sync...",
                     style = MaterialTheme.typography.bodyMedium,

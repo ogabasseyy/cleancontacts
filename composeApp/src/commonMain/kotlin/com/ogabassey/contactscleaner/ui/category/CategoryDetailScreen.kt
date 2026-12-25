@@ -344,6 +344,7 @@ fun CategoryDetailScreen(
                         else -> {
                             // Show flat contact list for non-duplicate types
                             val listState = rememberLazyListState()
+                            val sortedContacts = remember(contacts) { contacts.sortedBy { it.name ?: "" } }
                             Box(modifier = Modifier.fillMaxSize()) {
                                 LazyColumn(
                                     state = listState,
@@ -351,7 +352,11 @@ fun CategoryDetailScreen(
                                     contentPadding = PaddingValues(bottom = 20.dp),
                                     modifier = Modifier.fillMaxSize()
                                 ) {
-                                    items(contacts.sortedBy { it.name ?: "" }, key = { it.id }) { contact ->
+                                    items(
+                                        items = sortedContacts,
+                                        key = { it.id },
+                                        contentType = { "contact_row" }
+                                    ) { contact ->
                                         ContactListItem(
                                             contact = contact,
                                             accentColor = accentColor,
@@ -463,13 +468,20 @@ fun CategoryDetailScreen(
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
 
+                    val sortedGroupContacts = remember(groupContacts) {
+                        groupContacts.sortedBy { it.name ?: "" }
+                    }
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 300.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(groupContacts.sortedBy { it.name ?: "" }, key = { it.id }) { contact ->
+                        items(
+                            items = sortedGroupContacts,
+                            key = { it.id },
+                            contentType = { "group_contact_row" }
+                        ) { contact ->
                             ContactListItem(
                                 contact = contact,
                                 accentColor = accentColor,
@@ -1076,13 +1088,18 @@ private fun DuplicateGroupList(
             Text("No duplicate groups found.", color = TextLow)
         }
     } else {
+        val sortedGroups = remember(groups) { groups.sortedBy { it.groupKey } }
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(bottom = 20.dp)
         ) {
-            items(groups.sortedBy { it.groupKey }, key = { it.groupKey }) { group ->
+            items(
+                items = sortedGroups,
+                key = { it.groupKey },
+                contentType = { "duplicate_group_row" }
+            ) { group ->
                 DuplicateGroupItem(group, accentColor, onGroupClick)
             }
         }

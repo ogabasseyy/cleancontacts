@@ -119,6 +119,11 @@ interface WhatsAppDetectorRepository {
     suspend fun getCachedNumbers(): Set<String>
 
     /**
+     * Get cached explicit WhatsApp number-check results (normalized digits -> hasWhatsApp).
+     */
+    suspend fun getCachedAccuracyResults(): Map<String, Boolean> = emptyMap()
+
+    /**
      * Get business phone numbers from cache.
      *
      * @return Set of normalized business phone numbers

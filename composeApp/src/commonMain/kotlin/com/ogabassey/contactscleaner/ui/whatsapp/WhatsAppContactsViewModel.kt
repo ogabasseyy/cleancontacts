@@ -6,8 +6,10 @@ import androidx.lifecycle.viewModelScope
 import com.ogabassey.contactscleaner.data.api.BusinessDetectionProgress
 import com.ogabassey.contactscleaner.data.api.WhatsAppContact
 import com.ogabassey.contactscleaner.data.db.dao.ContactDao
+import com.ogabassey.contactscleaner.data.repository.WhatsAppCloudSuitePlanner
 import com.ogabassey.contactscleaner.data.repository.WhatsAppNameSyncPlan
 import com.ogabassey.contactscleaner.data.repository.WhatsAppNameSyncPlanner
+import com.ogabassey.contactscleaner.domain.model.WhatsAppCloudSuitePlan
 import com.ogabassey.contactscleaner.domain.repository.ContactRepository
 import com.ogabassey.contactscleaner.domain.repository.WhatsAppDetectorRepository
 import com.ogabassey.contactscleaner.util.ExportFormat
@@ -45,7 +47,8 @@ sealed interface WhatsAppContactsState {
         val nonWhatsAppCount: Int = 0,
         val hasMore: Boolean,
         val businessDetectionProgress: BusinessDetectionProgress? = null,
-        val nameSyncPlan: WhatsAppNameSyncPlan? = null
+        val nameSyncPlan: WhatsAppNameSyncPlan? = null,
+        val cloudSuitePlan: WhatsAppCloudSuitePlan? = null
     ) : WhatsAppContactsState
     @Immutable data class Error(val message: String) : WhatsAppContactsState
 }
@@ -59,6 +62,18 @@ sealed interface SaveWhatsAppNamesState {
     @Immutable data class Saving(val statusMessage: String) : SaveWhatsAppNamesState
     @Immutable data class Success(val savedNewCount: Int, val renamedExistingCount: Int) : SaveWhatsAppNamesState
     @Immutable data class Error(val message: String) : SaveWhatsAppNamesState
+}
+
+/**
+ * State for running WhatsApp Cloud Suite actions (nickname upgrades, business enrichment,
+ * smart category labels, and dead secondary number pruning).
+ */
+@Immutable
+sealed interface CloudSuiteActionState {
+    data object Idle : CloudSuiteActionState
+    @Immutable data class Running(val statusMessage: String) : CloudSuiteActionState
+    @Immutable data class Success(val title: String, val summary: String) : CloudSuiteActionState
+    @Immutable data class Error(val message: String) : CloudSuiteActionState
 }
 
 @Immutable
@@ -117,6 +132,9 @@ class WhatsAppContactsViewModel private constructor(
     private val _saveNamesState = MutableStateFlow<SaveWhatsAppNamesState>(SaveWhatsAppNamesState.Idle)
     val saveNamesState: StateFlow<SaveWhatsAppNamesState> = _saveNamesState.asStateFlow()
 
+    private val _cloudSuiteActionState = MutableStateFlow<CloudSuiteActionState>(CloudSuiteActionState.Idle)
+    val cloudSuiteActionState: StateFlow<CloudSuiteActionState> = _cloudSuiteActionState.asStateFlow()
+
     private var businessDetectionJob: Job? = null
 
     val filteredContacts: StateFlow<List<WhatsAppContact>> = combine(
@@ -167,7 +185,7 @@ class WhatsAppContactsViewModel private constructor(
                 val response = source.api.getAllContacts(deviceId)
                 if (response.success) {
                     val nonWhatsAppCount = source.dao.countNonWhatsApp()
-                    val syncPlan = buildNameSyncPlan(source, response.contacts)
+                    val (syncPlan, suitePlan) = buildSyncAndCloudPlans(source, response.contacts)
 
                     _state.update {
                         WhatsAppContactsState.Loaded(
@@ -178,7 +196,8 @@ class WhatsAppContactsViewModel private constructor(
                             nonWhatsAppCount = nonWhatsAppCount,
                             hasMore = false,
                             businessDetectionProgress = status.businessDetectionProgress,
-                            nameSyncPlan = syncPlan
+                            nameSyncPlan = syncPlan,
+                            cloudSuitePlan = suitePlan
                         )
                     }
 
@@ -196,17 +215,24 @@ class WhatsAppContactsViewModel private constructor(
         }
     }
 
-    private suspend fun buildNameSyncPlan(
+    private suspend fun buildSyncAndCloudPlans(
         source: Live,
         whatsAppContacts: List<WhatsAppContact>
-    ): WhatsAppNameSyncPlan = withContext(Dispatchers.Default) {
+    ): Pair<WhatsAppNameSyncPlan, WhatsAppCloudSuitePlan> = withContext(Dispatchers.Default) {
         val localContacts = source.dao.getAllContacts()
         val accountGroups = source.dao.getAccountGroups()
-        WhatsAppNameSyncPlanner.plan(
+        val cachedAccuracy = source.api.getCachedAccuracyResults()
+        val namePlan = WhatsAppNameSyncPlanner.plan(
             whatsAppContacts = whatsAppContacts,
             existingPhoneContacts = localContacts,
             accountGroups = accountGroups
         )
+        val cloudPlan = WhatsAppCloudSuitePlanner.plan(
+            whatsAppContacts = whatsAppContacts,
+            existingPhoneContacts = localContacts,
+            cachedWhatsAppResults = cachedAccuracy
+        )
+        namePlan to cloudPlan
     }
 
     /**
@@ -258,14 +284,15 @@ class WhatsAppContactsViewModel private constructor(
                     renamedExisting = plan.renameCount
                 }
 
-                val refreshedPlan = buildNameSyncPlan(source, loaded.contacts)
+                val (refreshedPlan, refreshedSuitePlan) = buildSyncAndCloudPlans(source, loaded.contacts)
                 val nonWhatsAppCount = source.dao.countNonWhatsApp()
 
                 _state.update { current ->
                     if (current is WhatsAppContactsState.Loaded) {
                         current.copy(
                             nonWhatsAppCount = nonWhatsAppCount,
-                            nameSyncPlan = refreshedPlan
+                            nameSyncPlan = refreshedPlan,
+                            cloudSuitePlan = refreshedSuitePlan
                         )
                     } else {
                         current
@@ -288,6 +315,198 @@ class WhatsAppContactsViewModel private constructor(
 
     fun dismissSaveNamesStatus() {
         _saveNamesState.value = SaveWhatsAppNamesState.Idle
+    }
+
+    fun dismissCloudSuiteActionStatus() {
+        _cloudSuiteActionState.value = CloudSuiteActionState.Idle
+    }
+
+    private suspend fun refreshPlansAfterMutation(source: Live, contacts: List<WhatsAppContact>) {
+        val (refreshedNamePlan, refreshedSuitePlan) = buildSyncAndCloudPlans(source, contacts)
+        val nonWhatsAppCount = source.dao.countNonWhatsApp()
+        _state.update { current ->
+            if (current is WhatsAppContactsState.Loaded) {
+                current.copy(
+                    nonWhatsAppCount = nonWhatsAppCount,
+                    nameSyncPlan = refreshedNamePlan,
+                    cloudSuitePlan = refreshedSuitePlan
+                )
+            } else {
+                current
+            }
+        }
+    }
+
+    /**
+     * Tool 1: Replace selected placeholder / nickname contact names with official WhatsApp names.
+     */
+    fun applyNicknameUpgrades(selectedContactIds: Set<Long>) {
+        if (selectedContactIds.isEmpty()) return
+        val source = live ?: return
+        val repository = source.contactRepository ?: run {
+            _cloudSuiteActionState.value = CloudSuiteActionState.Error("Contact editing is unavailable")
+            return
+        }
+        val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return
+        val candidates = loaded.cloudSuitePlan?.nicknameUpgrades.orEmpty()
+            .filter { it.contactId in selectedContactIds }
+        if (candidates.isEmpty()) return
+
+        viewModelScope.launch {
+            _cloudSuiteActionState.value = CloudSuiteActionState.Running(
+                "Upgrading ${candidates.size} contact names from WhatsApp..."
+            )
+            try {
+                val updates = candidates.associate { it.contactId to it.whatsAppName }
+                val updated = repository.updateContactDisplayNames(updates)
+                if (!updated) {
+                    _cloudSuiteActionState.value = CloudSuiteActionState.Error(
+                        "Could not update contact names. Please check Contacts write permission."
+                    )
+                    return@launch
+                }
+                refreshPlansAfterMutation(source, loaded.contacts)
+                _cloudSuiteActionState.value = CloudSuiteActionState.Success(
+                    title = "Contact Names Upgraded!",
+                    summary = "Updated ${updates.size} contacts with official WhatsApp names. Undo anytime in History."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _cloudSuiteActionState.value = CloudSuiteActionState.Error(
+                    e.message ?: "Failed to upgrade contact names"
+                )
+            }
+        }
+    }
+
+    /**
+     * Tool 2: Enrich selected contacts with WhatsApp Business profile details.
+     */
+    fun applyBusinessProfileEnrichments(selectedContactIds: Set<Long>) {
+        if (selectedContactIds.isEmpty()) return
+        val source = live ?: return
+        val repository = source.contactRepository ?: run {
+            _cloudSuiteActionState.value = CloudSuiteActionState.Error("Contact enrichment is unavailable")
+            return
+        }
+        val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return
+        val enrichments = loaded.cloudSuitePlan?.businessEnrichments.orEmpty()
+            .filter { it.contactId in selectedContactIds }
+        if (enrichments.isEmpty()) return
+
+        viewModelScope.launch {
+            _cloudSuiteActionState.value = CloudSuiteActionState.Running(
+                "Enriching ${enrichments.size} business contacts..."
+            )
+            try {
+                val enriched = repository.enrichContactsWithBusinessProfiles(enrichments)
+                if (!enriched) {
+                    _cloudSuiteActionState.value = CloudSuiteActionState.Error(
+                        "Could not enrich business contacts. Please check Contacts write permission."
+                    )
+                    return@launch
+                }
+                refreshPlansAfterMutation(source, loaded.contacts)
+                _cloudSuiteActionState.value = CloudSuiteActionState.Success(
+                    title = "Business Profiles Enriched!",
+                    summary = "Populated missing business details (company, category, email, website, or address) on ${enrichments.size} contacts."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _cloudSuiteActionState.value = CloudSuiteActionState.Error(
+                    e.message ?: "Failed to enrich business profiles"
+                )
+            }
+        }
+    }
+
+    /**
+     * Tool 3: Create and assign native Google / Device Contact Group labels by WhatsApp Business category.
+     */
+    fun applyBusinessCategoryLabels(selectedLabels: Set<String>) {
+        if (selectedLabels.isEmpty()) return
+        val source = live ?: return
+        val repository = source.contactRepository ?: run {
+            _cloudSuiteActionState.value = CloudSuiteActionState.Error("Contact group labeling is unavailable")
+            return
+        }
+        val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return
+        val assignments = loaded.cloudSuitePlan?.categoryLabels.orEmpty()
+            .filter { it.categoryLabel in selectedLabels }
+        if (assignments.isEmpty()) return
+
+        viewModelScope.launch {
+            _cloudSuiteActionState.value = CloudSuiteActionState.Running(
+                "Creating ${selectedLabels.size} business category labels..."
+            )
+            try {
+                val assignedCount = repository.assignBusinessCategoryLabels(assignments)
+                if (assignedCount <= 0) {
+                    _cloudSuiteActionState.value = CloudSuiteActionState.Success(
+                        title = "Business Labels Up to Date",
+                        summary = "Selected business contacts are already assigned to their category groups."
+                    )
+                    return@launch
+                }
+                refreshPlansAfterMutation(source, loaded.contacts)
+                _cloudSuiteActionState.value = CloudSuiteActionState.Success(
+                    title = "Smart Business Labels Applied!",
+                    summary = "Assigned $assignedCount business contacts across ${selectedLabels.size} searchable contact groups."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _cloudSuiteActionState.value = CloudSuiteActionState.Error(
+                    e.message ?: "Failed to create business category labels"
+                )
+            }
+        }
+    }
+
+    /**
+     * Tool 4: Remove inactive secondary phone numbers while keeping active WhatsApp numbers intact.
+     */
+    fun applyDeadSecondaryNumberCleanup(selectedContactIds: Set<Long>) {
+        if (selectedContactIds.isEmpty()) return
+        val source = live ?: return
+        val repository = source.contactRepository ?: run {
+            _cloudSuiteActionState.value = CloudSuiteActionState.Error("Phone number cleanup is unavailable")
+            return
+        }
+        val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return
+        val selectedCandidates = loaded.cloudSuitePlan?.deadSecondaryNumbers.orEmpty()
+            .filter { it.contactId in selectedContactIds }
+        if (selectedCandidates.isEmpty()) return
+
+        viewModelScope.launch {
+            val totalNumbers = selectedCandidates.sumOf { it.inactiveNumbersToRemove.size }
+            _cloudSuiteActionState.value = CloudSuiteActionState.Running(
+                "Removing $totalNumbers inactive secondary numbers..."
+            )
+            try {
+                val removals = selectedCandidates.associate { it.contactId to it.inactiveNumbersToRemove }
+                val pruned = repository.pruneSecondaryNumbers(removals)
+                if (!pruned) {
+                    _cloudSuiteActionState.value = CloudSuiteActionState.Error(
+                        "Could not remove secondary numbers. Active primary numbers were kept untouched."
+                    )
+                    return@launch
+                }
+                refreshPlansAfterMutation(source, loaded.contacts)
+                _cloudSuiteActionState.value = CloudSuiteActionState.Success(
+                    title = "Secondary Numbers Cleaned!",
+                    summary = "Removed $totalNumbers inactive numbers from ${removals.size} contacts while keeping active WhatsApp numbers. Undo anytime in History."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _cloudSuiteActionState.value = CloudSuiteActionState.Error(
+                    e.message ?: "Failed to clean secondary numbers"
+                )
+            }
+        }
     }
 
     private fun startBusinessDetectionPolling() {

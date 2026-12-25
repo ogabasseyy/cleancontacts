@@ -1,6 +1,6 @@
 # Contacts Cleaner
 
-> Contacts Cleaner is a mobile app and companion website for cleaning up phone contacts on iPhone and Android, including duplicate detection, junk cleanup, formatting fixes, WhatsApp-related cleanup guidance, and support/legal information.
+> Contacts Cleaner is a mobile app and companion website for cleaning and enriching phone contacts on iPhone and Android — including 12-type junk cleanup, cross-account duplicate merging, E.164 formatting, sensitive PII shielding, and the WhatsApp Cloud Suite (saving unsaved WhatsApp chats with real profile names, upgrading placeholder nicknames, enriching WhatsApp Business profiles, auto-creating Smart Business Category Labels, pruning dead secondary numbers, and cleaning non-WhatsApp contacts).
 
 This file is a curated guide for LLMs and agents. Prefer the markdown resources below over raw HTML when a concise site overview is sufficient. For a longer single-file context, use `llms-full.txt`.
 

@@ -8,12 +8,16 @@ Contacts Cleaner positions itself as an AI-powered contacts cleanup tool for iPh
 
 Primary product themes:
 
-- Find and merge duplicate contacts, including near-duplicates.
-- Remove junk or incomplete contacts.
-- Standardize phone number formatting.
-- Detect WhatsApp-related contact patterns.
-- Support cross-account cleanup across common account sources.
-- Preserve recoverability with backup and undo flows.
+- Find and merge duplicate contacts, including 82%-similarity fuzzy near-duplicates and cross-account duplicates across Google, iCloud, and local device storage.
+- Remove 12 categories of junk or incomplete contacts while shielding sensitive PII (SSNs, BVNs, PINs), shortcodes, and email-only contacts.
+- Standardize local phone number formatting to international +E.164 format.
+- Unlock the WhatsApp Cloud Suite:
+  - Save unsaved WhatsApp chats and raw number-only contacts (+234 / +1) using real WhatsApp profile and verified business names (with .vcf / .csv preview).
+  - Replace generic placeholder nicknames ("Customer 2", "IG Tailor", "Dispatch") with official WhatsApp names via side-by-side diff review.
+  - Enrich existing contacts with verified WhatsApp Business profile fields (Company, Category, Email, Website URL, Street Address, Description) without overwriting existing data.
+  - Auto-create and assign native Google and Device Contact Groups by WhatsApp Business category (e.g. "WhatsApp • Shopping & Retail", "WhatsApp • Logistics").
+  - Prune dead secondary phone numbers on multi-number contacts while keeping active WhatsApp numbers intact, and bulk-stage non-WhatsApp contacts in Trash.
+- Preserve complete recoverability with reversible Trash staging, 1-tap Undo snapshots, Safe List protection, and VCF/CSV backup exports.
 
 App store references:
 

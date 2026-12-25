@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.selected
 import com.ogabassey.contactscleaner.data.api.BusinessDetectionProgress
 import com.ogabassey.contactscleaner.data.api.WhatsAppContact
 import com.ogabassey.contactscleaner.data.repository.WhatsAppNameSyncPlan
+import com.ogabassey.contactscleaner.domain.model.WhatsAppCloudSuitePlan
 import com.ogabassey.contactscleaner.ui.theme.*
 import com.ogabassey.contactscleaner.util.formatWithCommas
 import com.ogabassey.contactscleaner.util.rememberShareLauncher
@@ -57,9 +58,14 @@ fun WhatsAppContactsScreen(
     var showExportMenu by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var showSaveNamesConfirmDialog by remember { mutableStateOf(false) }
+    var showNicknameUpgradeDialog by remember { mutableStateOf(false) }
+    var showBusinessEnrichmentDialog by remember { mutableStateOf(false) }
+    var showCategoryLabelsDialog by remember { mutableStateOf(false) }
+    var showDeadNumbersDialog by remember { mutableStateOf(false) }
     val exportData by viewModel.exportData.collectAsState()
     val exportPayload by viewModel.exportPayload.collectAsState()
     val saveNamesState by viewModel.saveNamesState.collectAsState()
+    val cloudSuiteActionState by viewModel.cloudSuiteActionState.collectAsState()
     val clipboard = LocalClipboardManager.current
     val shareLauncher = rememberShareLauncher()
 
@@ -170,13 +176,6 @@ fun WhatsAppContactsScreen(
                     )
                 }
                 is WhatsAppContactsState.Loaded -> {
-                    WhatsAppNameSyncBanner(
-                        plan = currentState.nameSyncPlan,
-                        saveNamesState = saveNamesState,
-                        onOpenSaveConfirm = { showSaveNamesConfirmDialog = true },
-                        onExportVcfPreview = { viewModel.exportNameSyncPreviewToVCard() },
-                        onDismissStatus = { viewModel.dismissSaveNamesStatus() }
-                    )
                     ContactsContent(
                         // 2026 Best Practice: Use derived StateFlow instead of calling method in composition
                         contacts = filteredContacts,
@@ -186,7 +185,25 @@ fun WhatsAppContactsScreen(
                         nonWhatsAppCount = currentState.nonWhatsAppCount,
                         selectedTab = selectedTab,
                         onTabSelected = { viewModel.selectTab(it) },
-                        businessDetectionProgress = currentState.businessDetectionProgress
+                        businessDetectionProgress = currentState.businessDetectionProgress,
+                        headerContent = {
+                            WhatsAppNameSyncBanner(
+                                plan = currentState.nameSyncPlan,
+                                saveNamesState = saveNamesState,
+                                onOpenSaveConfirm = { showSaveNamesConfirmDialog = true },
+                                onExportVcfPreview = { viewModel.exportNameSyncPreviewToVCard() },
+                                onDismissStatus = { viewModel.dismissSaveNamesStatus() }
+                            )
+                            WhatsAppCloudSuiteToolbox(
+                                plan = currentState.cloudSuitePlan,
+                                actionState = cloudSuiteActionState,
+                                onDismissStatus = { viewModel.dismissCloudSuiteActionStatus() },
+                                onOpenNicknameUpgrades = { showNicknameUpgradeDialog = true },
+                                onOpenBusinessEnrichment = { showBusinessEnrichmentDialog = true },
+                                onOpenCategoryLabels = { showCategoryLabelsDialog = true },
+                                onOpenDeadNumbers = { showDeadNumbersDialog = true }
+                            )
+                        }
                     )
                 }
             }
@@ -253,6 +270,53 @@ fun WhatsAppContactsScreen(
                 }
             },
             containerColor = DeepSpace
+        )
+    }
+
+    // Cloud Suite interactive review dialogs
+    val currentSuitePlan: WhatsAppCloudSuitePlan? = (state as? WhatsAppContactsState.Loaded)?.cloudSuitePlan
+    if (showNicknameUpgradeDialog && currentSuitePlan != null && currentSuitePlan.nicknameUpgrades.isNotEmpty()) {
+        NicknameUpgradeReviewDialog(
+            candidates = currentSuitePlan.nicknameUpgrades,
+            onDismiss = { showNicknameUpgradeDialog = false },
+            onConfirm = { selectedIds ->
+                showNicknameUpgradeDialog = false
+                viewModel.applyNicknameUpgrades(selectedIds)
+            }
+        )
+    }
+
+    if (showBusinessEnrichmentDialog && currentSuitePlan != null && currentSuitePlan.businessEnrichments.isNotEmpty()) {
+        BusinessEnrichmentReviewDialog(
+            enrichments = currentSuitePlan.businessEnrichments,
+            onDismiss = { showBusinessEnrichmentDialog = false },
+            onConfirm = { selectedIds ->
+                showBusinessEnrichmentDialog = false
+                viewModel.applyBusinessProfileEnrichments(selectedIds)
+            }
+        )
+    }
+
+    if (showCategoryLabelsDialog && currentSuitePlan != null && currentSuitePlan.categoryLabels.isNotEmpty()) {
+        CategoryLabelsReviewDialog(
+            categoryCounts = currentSuitePlan.categoryCounts,
+            assignments = currentSuitePlan.categoryLabels,
+            onDismiss = { showCategoryLabelsDialog = false },
+            onConfirm = { selectedLabels ->
+                showCategoryLabelsDialog = false
+                viewModel.applyBusinessCategoryLabels(selectedLabels)
+            }
+        )
+    }
+
+    if (showDeadNumbersDialog && currentSuitePlan != null && currentSuitePlan.deadSecondaryNumbers.isNotEmpty()) {
+        DeadSecondaryNumbersReviewDialog(
+            candidates = currentSuitePlan.deadSecondaryNumbers,
+            onDismiss = { showDeadNumbersDialog = false },
+            onConfirm = { selectedIds ->
+                showDeadNumbersDialog = false
+                viewModel.applyDeadSecondaryNumberCleanup(selectedIds)
+            }
         )
     }
 
@@ -465,9 +529,15 @@ private fun ContactsContent(
     nonWhatsAppCount: Int,
     selectedTab: ContactsTab,
     onTabSelected: (ContactsTab) -> Unit,
-    businessDetectionProgress: BusinessDetectionProgress? = null
+    businessDetectionProgress: BusinessDetectionProgress? = null,
+    headerContent: (@Composable () -> Unit)? = null
 ) {
     LazyColumn(Modifier.fillMaxSize()) {
+        if (headerContent != null) {
+            item(key = "cloud_suite_headers") {
+                headerContent()
+            }
+        }
         item {
             AnimatedCategoryCards(
                 totalCount = totalCount,

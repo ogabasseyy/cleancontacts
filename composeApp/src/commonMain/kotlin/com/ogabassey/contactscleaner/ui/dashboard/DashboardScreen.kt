@@ -68,7 +68,8 @@ fun DashboardScreen(
     onNavigateToRecentActions: () -> Unit = {},
     onNavigateToSafeList: () -> Unit = {},
     onNavigateToReviewSensitive: () -> Unit = {},
-    onNavigateToLimitedAccess: () -> Unit = {}
+    onNavigateToLimitedAccess: () -> Unit = {},
+    onNavigateToFeaturesDirectory: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val permissionsState = if (com.ogabassey.contactscleaner.ui.navigation.LocalGuest.current != null)
@@ -384,6 +385,10 @@ fun DashboardScreen(
                 onNavigateToSafeList = {
                     showSettingsSheet = false
                     onNavigateToSafeList()
+                },
+                onNavigateToFeaturesDirectory = {
+                    showSettingsSheet = false
+                    onNavigateToFeaturesDirectory()
                 }
             )
         }
@@ -525,7 +530,8 @@ fun SettingsContent(
     versionName: String,
     onBilling: () -> Unit,
     onDismiss: () -> Unit,
-    onNavigateToSafeList: () -> Unit = {}
+    onNavigateToSafeList: () -> Unit = {},
+    onNavigateToFeaturesDirectory: () -> Unit = {}
 ) {
     val uriHandler = LocalUriHandler.current
     val clipboardManager = LocalClipboardManager.current
@@ -582,6 +588,12 @@ fun SettingsContent(
                 modifier = Modifier.padding(vertical = 12.dp)
             )
 
+            SettingsItem(
+                icon = Icons.Default.AutoAwesome,
+                title = "Features Directory",
+                subtitle = "WhatsApp Cloud Suite, cleanup & safety tools",
+                onClick = onNavigateToFeaturesDirectory
+            )
             SettingsItem(Icons.Default.Restore, "History & Trash", "Undo changes or review removal", onClick = onTrash)
             if (com.ogabassey.contactscleaner.ui.navigation.LocalGuest.current == null) {
                 SettingsItem(Icons.Default.Restore, "Guest workspace", "Practice with fictional contacts", onClick = onGuest)

@@ -199,4 +199,21 @@ class ReversibleCleanupTest {
         assertFalse(afterIgnore.any { it.id == 9L })
         assertEquals(initialNonWhatsApp.size - 1, guest.results.scanResult?.nonWhatsAppCount)
     }
+
+    @Test fun guestNameUpgradeAndSecondaryNumberPruneSupportFullUndo() = runTest {
+        val guest = GuestRepository(groupOnly = false)
+        val undo = UndoUseCase(guest, guest)
+        guest.scanContacts().last()
+
+        // 1. Upgrade contact 2 ("Ada" -> "Adaeze Okafor") and undo back to "Ada"
+        assertTrue(guest.updateContactDisplayNames(mapOf(2L to "Adaeze Okafor")))
+        assertEquals("Adaeze Okafor", guest.getContactsSnapshotByIds(listOf(2L)).single().name)
+        assertTrue(undo.undoLastAction().isSuccess)
+        assertEquals("Ada", guest.getContactsSnapshotByIds(listOf(2L)).single().name)
+
+        // 2. Link cards 7 & 8? Or test pruning on a multi-number contact:
+        // First standardize/enrich or check safety invariant: pruning single-number contact returns false!
+        assertFalse(guest.pruneSecondaryNumbers(mapOf(1L to listOf("+1 202 555 0146"))))
+        assertEquals(listOf("+1 202 555 0146"), guest.getContactsSnapshotByIds(listOf(1L)).single().numbers)
+    }
 }

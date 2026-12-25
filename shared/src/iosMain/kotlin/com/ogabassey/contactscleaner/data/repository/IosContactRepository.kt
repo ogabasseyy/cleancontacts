@@ -430,6 +430,151 @@ class IosContactRepository(
         return updated
     }
 
+    override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty()) return false
+        val uidToName = LinkedHashMap<String, String>()
+        val fallbackIds = ArrayList<Long>()
+        for (contact in contacts) {
+            val name = contact.name?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val uid = contact.platform_uid
+            if (!uid.isNullOrBlank()) {
+                uidToName[uid] = name
+            } else {
+                fallbackIds.add(contact.id)
+            }
+        }
+        if (fallbackIds.isNotEmpty()) {
+            val byId = contacts.associateBy { it.id }
+            for (entity in contactDao.getContactsByIds(fallbackIds)) {
+                val uid = entity.platformUid ?: continue
+                val name = byId[entity.id]?.name?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                uidToName[uid] = name
+            }
+        }
+        if (uidToName.isEmpty()) return false
+        val updated = contactsSource.updateContactDisplayNames(uidToName)
+        if (updated) {
+            rebuildLocalCacheFromProvider()
+        }
+        return updated
+    }
+
+    override suspend fun enrichContactsWithBusinessProfiles(
+        enrichments: List<ContactBusinessEnrichment>
+    ): Boolean {
+        if (enrichments.isEmpty()) return true
+        val entities = contactDao.getContactsByIds(enrichments.map { it.contactId })
+        if (entities.isEmpty()) return false
+
+        val byId = enrichments.associateBy { it.contactId }
+        val enrichmentsByUid = LinkedHashMap<String, ContactBusinessEnrichment>()
+        for (entity in entities) {
+            val uid = entity.platformUid ?: continue
+            val enrichment = byId[entity.id] ?: continue
+            enrichmentsByUid[uid] = enrichment
+        }
+        if (enrichmentsByUid.isEmpty()) return false
+
+        runCatching {
+            backupRepository.performBackup(
+                contacts = entities.map { it.toContact() },
+                actionType = "BUSINESS_ENRICH",
+                description = "Enriched ${enrichmentsByUid.size} contacts with WhatsApp Business profiles"
+            )
+        }
+
+        val enriched = contactsSource.enrichContactsWithBusinessProfiles(enrichmentsByUid)
+        if (enriched) {
+            rebuildLocalCacheFromProvider()
+        }
+        return enriched
+    }
+
+    override suspend fun assignBusinessCategoryLabels(
+        assignments: List<BusinessCategoryLabelAssignment>
+    ): Int {
+        if (assignments.isEmpty()) return 0
+        val entities = contactDao.getContactsByIds(assignments.map { it.contactId }.distinct())
+        if (entities.isEmpty()) return 0
+
+        val uidByContactId = entities.mapNotNull { e -> e.platformUid?.let { e.id to it } }.toMap()
+        val labelsByUid = LinkedHashMap<String, MutableSet<String>>()
+        for (assignment in assignments) {
+            val uid = uidByContactId[assignment.contactId] ?: continue
+            labelsByUid.getOrPut(uid) { LinkedHashSet() }.add(assignment.categoryLabel)
+        }
+        if (labelsByUid.isEmpty()) return 0
+
+        val assigned = contactsSource.assignBusinessCategoryLabels(labelsByUid)
+        if (assigned > 0) {
+            runCatching {
+                backupRepository.performBackup(
+                    contacts = entities.map { it.toContact() },
+                    actionType = "BUSINESS_LABELS",
+                    description = "Assigned $assigned business contacts to category labels"
+                )
+            }
+        }
+        return assigned
+    }
+
+    override suspend fun pruneSecondaryNumbers(
+        removalsByContactId: Map<Long, List<String>>
+    ): Boolean {
+        if (removalsByContactId.isEmpty()) return true
+        val entities = contactDao.getContactsByIds(removalsByContactId.keys.toList())
+        if (entities.isEmpty()) return false
+
+        val removalsByUid = LinkedHashMap<String, List<String>>()
+        for (entity in entities) {
+            val uid = entity.platformUid ?: continue
+            val removals = removalsByContactId[entity.id]?.takeIf { it.isNotEmpty() } ?: continue
+            removalsByUid[uid] = removals
+        }
+        if (removalsByUid.isEmpty()) return false
+
+        val pruned = contactsSource.pruneSecondaryNumbers(removalsByUid)
+        if (pruned) {
+            runCatching {
+                backupRepository.performBackup(
+                    contacts = entities.map { it.toContact() },
+                    actionType = "PRUNE_NUMBERS",
+                    description = "Pruned inactive secondary numbers on ${removalsByUid.size} contacts"
+                )
+            }
+            rebuildLocalCacheFromProvider()
+        }
+        return pruned
+    }
+
+    override suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty()) return false
+        val numbersByUid = LinkedHashMap<String, List<String>>()
+        val fallbackIds = ArrayList<Long>()
+        for (contact in contacts) {
+            val uid = contact.platform_uid
+            if (!uid.isNullOrBlank()) {
+                numbersByUid[uid] = contact.numbers
+            } else {
+                fallbackIds.add(contact.id)
+            }
+        }
+        if (fallbackIds.isNotEmpty()) {
+            val byId = contacts.associateBy { it.id }
+            for (entity in contactDao.getContactsByIds(fallbackIds)) {
+                val uid = entity.platformUid ?: continue
+                val nums = byId[entity.id]?.numbers ?: continue
+                numbersByUid[uid] = nums
+            }
+        }
+        if (numbersByUid.isEmpty()) return false
+        val restored = contactsSource.restoreContactNumbers(numbersByUid)
+        if (restored) {
+            rebuildLocalCacheFromProvider()
+        }
+        return restored
+    }
+
     override suspend fun getDuplicateGroups(type: ContactType): List<DuplicateGroupSummary> {
         return when (type) {
             ContactType.DUP_NUMBER -> contactDao.getDuplicateNumberGroups()

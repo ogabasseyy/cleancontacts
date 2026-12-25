@@ -267,14 +267,14 @@ fun WhatsAppContactsCard(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Save WhatsApp Names & Chats",
+                        "WhatsApp Cloud Suite & Names",
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "Save unsaved chats, name +234... contacts from WhatsApp & export backups",
+                        "Save unsaved chats, upgrade placeholder names, enrich business profiles & prune dead numbers",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMedium
                     )
@@ -296,12 +296,12 @@ fun WhatsAppContactsCard(
             ) {
                 FeatureBadge(
                     icon = Icons.Default.Contacts,
-                    text = "Save Names",
+                    text = "Save & Upgrade",
                     color = PrimaryNeon
                 )
                 FeatureBadge(
                     icon = Icons.Default.Business,
-                    text = "Business",
+                    text = "Biz Enrich & Labels",
                     color = SecondaryNeon
                 )
                 FeatureBadge(
@@ -365,20 +365,20 @@ fun WhatsAppCloudSuiteLockedCard(
 
             CloudFeaturePreviewRow(
                 icon = Icons.Default.GpsFixed,
-                title = "Improve Accuracy",
-                subtitle = "Verify local & unformatted numbers directly against WhatsApp"
+                title = "Improve Accuracy & Prune Old Numbers",
+                subtitle = "Verify local numbers against WhatsApp & clean dead secondary numbers"
             )
             Spacer(modifier = Modifier.height(10.dp))
             CloudFeaturePreviewRow(
                 icon = Icons.Default.AutoFixHigh,
-                title = "Save Unsaved Chats & WhatsApp Names",
-                subtitle = "Auto-name +234... contacts & unsaved chats with real WhatsApp names"
+                title = "Save Unsaved Chats & Upgrade Nicknames",
+                subtitle = "Replace +234... or placeholders like 'Customer 2' with real WhatsApp names"
             )
             Spacer(modifier = Modifier.height(10.dp))
             CloudFeaturePreviewRow(
                 icon = Icons.Default.Business,
-                title = "Business Detection & VCF/CSV Backup",
-                subtitle = "Separate Business vs Personal chats and export clean backups"
+                title = "Business Profile Enrichment & Smart Labels",
+                subtitle = "Auto-fill company, email, website & organize into Google/Device Contact Groups"
             )
 
             Spacer(modifier = Modifier.height(18.dp))

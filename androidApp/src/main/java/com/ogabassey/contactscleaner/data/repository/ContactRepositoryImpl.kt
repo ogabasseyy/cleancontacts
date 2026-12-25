@@ -14,6 +14,8 @@ import com.ogabassey.contactscleaner.data.source.ContactsProviderSource
 import com.ogabassey.contactscleaner.domain.model.CleanupDetails
 import com.ogabassey.contactscleaner.domain.model.CleanupStatus
 import com.ogabassey.contactscleaner.domain.model.Contact
+import com.ogabassey.contactscleaner.domain.model.ContactBusinessEnrichment
+import com.ogabassey.contactscleaner.domain.model.BusinessCategoryLabelAssignment
 import com.ogabassey.contactscleaner.domain.model.ContactType
 import com.ogabassey.contactscleaner.domain.model.ScanResult
 import com.ogabassey.contactscleaner.domain.model.ScanStatus
@@ -452,6 +454,77 @@ class ContactRepositoryImpl constructor(
             return rebuildLocalCacheFromProvider()
         }
         return false
+    }
+
+    override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty()) return false
+        val updates = contacts.mapNotNull { contact ->
+            contact.name?.trim()?.takeIf { it.isNotEmpty() }?.let { contact.id to it }
+        }.toMap()
+        if (updates.isEmpty()) return false
+        val updated = contactsProviderSource.updateContactDisplayNames(updates)
+        return if (updated) rebuildLocalCacheFromProvider() else false
+    }
+
+    override suspend fun enrichContactsWithBusinessProfiles(
+        enrichments: List<ContactBusinessEnrichment>
+    ): Boolean {
+        if (enrichments.isEmpty()) return true
+        val beforeSnapshot = getContactsSnapshotByIds(enrichments.map { it.contactId })
+        val enriched = contactsProviderSource.enrichContactsWithBusinessProfiles(enrichments)
+        if (enriched) {
+            if (beforeSnapshot.isNotEmpty()) {
+                recordBackupSafely(
+                    contacts = beforeSnapshot,
+                    actionType = "BUSINESS_ENRICH",
+                    description = "Enriched ${beforeSnapshot.size} contacts with WhatsApp Business profiles"
+                )
+            }
+            return rebuildLocalCacheFromProvider()
+        }
+        return false
+    }
+
+    override suspend fun assignBusinessCategoryLabels(
+        assignments: List<BusinessCategoryLabelAssignment>
+    ): Int {
+        if (assignments.isEmpty()) return 0
+        val assignedCount = contactsProviderSource.assignBusinessCategoryLabels(assignments)
+        if (assignedCount > 0) {
+            val snapshot = getContactsSnapshotByIds(assignments.map { it.contactId }.distinct())
+            if (snapshot.isNotEmpty()) {
+                recordBackupSafely(
+                    contacts = snapshot,
+                    actionType = "BUSINESS_LABELS",
+                    description = "Assigned $assignedCount business contacts to category labels"
+                )
+            }
+        }
+        return assignedCount
+    }
+
+    override suspend fun pruneSecondaryNumbers(
+        removalsByContactId: Map<Long, List<String>>
+    ): Boolean {
+        if (removalsByContactId.isEmpty()) return true
+        val beforeSnapshot = getContactsSnapshotByIds(removalsByContactId.keys.toList())
+        if (beforeSnapshot.isEmpty()) return false
+        val pruned = contactsProviderSource.pruneSecondaryNumbers(removalsByContactId)
+        if (pruned) {
+            recordBackupSafely(
+                contacts = beforeSnapshot,
+                actionType = "PRUNE_NUMBERS",
+                description = "Pruned inactive secondary numbers on ${beforeSnapshot.size} contacts"
+            )
+            return rebuildLocalCacheFromProvider()
+        }
+        return false
+    }
+
+    override suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty()) return false
+        val restored = contactsProviderSource.restoreContactNumbers(contacts)
+        return if (restored) rebuildLocalCacheFromProvider() else false
     }
 
     override suspend fun getDuplicateGroups(type: ContactType): List<com.ogabassey.contactscleaner.domain.model.DuplicateGroupSummary> {

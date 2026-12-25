@@ -79,7 +79,8 @@ fun ResultsScreen(
     onNavigateToPaywall: () -> Unit = {},
     onNavigateToHistory: () -> Unit = {},
     onNavigateToWhatsAppLink: () -> Unit = {},
-    onNavigateToWhatsAppContacts: () -> Unit = {}
+    onNavigateToWhatsAppContacts: () -> Unit = {},
+    onNavigateToFeaturesDirectory: () -> Unit = {}
 ) {
     // 2026 Fix: Track if autoRescan has been consumed to prevent re-triggering on recomposition
     var autoRescanConsumed by remember { mutableStateOf(false) }
@@ -688,6 +689,28 @@ fun ResultsScreen(
                                         )
                                     }
                                 }
+                            }
+                        }
+
+                        item {
+                            OutlinedButton(
+                                onClick = onNavigateToFeaturesDirectory,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, SecondaryNeon.copy(alpha = 0.35f))
+                            ) {
+                                Icon(
+                                    Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = SecondaryNeon,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    "Explore Full Features Directory",
+                                    color = SecondaryNeon,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
 

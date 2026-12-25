@@ -1,4 +1,3 @@
-
 import React, { useState } from 'react';
 
 const faqs = [
@@ -7,24 +6,32 @@ const faqs = [
     answer: "Contacts Cleaner uses AI and fuzzy matching with an 82% similarity threshold to analyze names, phone numbers, and email addresses. It detects exact duplicates, near-duplicates, and similar contacts across Google, iCloud, and device accounts — even when they have slight variations or misspellings."
   },
   {
+    question: "Can Contacts Cleaner save unsaved WhatsApp chats and replace placeholder names?",
+    answer: "Yes. When you link WhatsApp Cloud, Contacts Cleaner recovers real WhatsApp profile and verified business names for unsaved chat threads and raw number-only contacts (+234 / +1). You can also review side-by-side diffs to replace generic nicknames like 'Customer 2', 'IG Tailor', or 'Dispatch' with official WhatsApp names — with .vcf/.csv preview and 1-tap Undo."
+  },
+  {
+    question: "How do WhatsApp Business enrichment, Smart Labels, and Dead Number Cleanup work?",
+    answer: "The WhatsApp Cloud Suite populates missing Company, Category, Business Email, Website URL, Street Address, and Description fields from verified WhatsApp Business profiles without overwriting existing user data. It can also organize business contacts into searchable Google or Device Contact Groups (such as 'WhatsApp • Retail' or 'WhatsApp • Logistics') and prune confirmed inactive secondary numbers on multi-number contacts while keeping active WhatsApp numbers intact."
+  },
+  {
     question: "Is Contacts Cleaner safe for my contacts?",
-    answer: "Yes. All contact processing happens locally on your device — your contacts are never uploaded to external servers. The app creates an automatic backup before any changes, and every action can be undone instantly with the built-in undo history."
+    answer: "Yes. Core contact scanning happens locally on your device, sensitive IDs (SSNs, BVNs, PINs), shortcodes, and email-only contacts are automatically shielded from bulk purges, deletions stage in Trash first, and every action can be undone instantly from History."
   },
   {
     question: "Does it work with iCloud and Google Contacts?",
-    answer: "Yes. Contacts Cleaner is the only app that merges duplicates across Google, iCloud, and device accounts intelligently. It detects when the same person exists in multiple accounts and merges them without losing any data from either source."
+    answer: "Yes. Contacts Cleaner merges and consolidates duplicates across Google, iCloud, and device accounts intelligently, and syncs saved WhatsApp names and Smart Business Category Labels directly into your primary editable account."
   },
   {
-    question: "How is this different from iPhone's built-in duplicate detection?",
-    answer: "Apple's built-in detection only catches exact matches. Contacts Cleaner uses AI-powered fuzzy matching to find near-duplicates, detects 12 types of junk contacts, offers WhatsApp intelligence to categorize your address book, and works across multiple account sources simultaneously."
+    question: "How is this different from iPhone's or Android's built-in duplicate detection?",
+    answer: "Built-in contact apps only catch basic exact matches. Contacts Cleaner combines 82%-similarity fuzzy duplicate matching, 12-category junk detection, international E.164 number formatting, sensitive PII protection, and the full WhatsApp Cloud Suite across 50,000+ contacts."
   },
   {
     question: "What types of junk contacts does it detect?",
-    answer: "Contacts Cleaner identifies 12 types of junk including missing names, emoji-only contacts, invalid characters, contacts without phone numbers, single-character names, numerical-only names, and entries containing sensitive data like SSN or credit card numbers hidden in contact fields."
+    answer: "Contacts Cleaner identifies 12 types of junk including missing names, contacts without phone numbers, emoji-only names, symbol-only names, numerical names, stylized Unicode fonts, repetitive digits, invalid characters, and suspicious placeholder lines."
   },
   {
     question: "Can I undo changes made by Contacts Cleaner?",
-    answer: "Yes. Every action takes an automatic snapshot of your contacts. You can roll back any merge, deletion, or format change instantly using the built-in undo history. Your original contacts are always recoverable — no changes are permanent until you're satisfied."
+    answer: "Yes. Every delete, duplicate merge, WhatsApp nickname upgrade, and secondary number cleanup records an automatic local snapshot so you can restore your original contacts in one tap."
   }
 ];
 
@@ -40,13 +47,13 @@ export const FAQ: React.FC = () => {
       <div className="container mx-auto px-6 max-w-3xl">
         <div className="mb-12 text-center">
           <h2 id="faq-heading" className="text-3xl md:text-5xl font-bold mb-6">Frequently Asked Questions</h2>
-          <p className="text-gray-400">Everything you need to know about cleaning and organizing your contacts.</p>
+          <p className="text-gray-400">Everything you need to know about cleaning, enriching, and organizing your contacts.</p>
         </div>
 
         <div className="space-y-3">
           {faqs.map((faq, index) => (
             <div
-              key={index}
+              key={faq.question}
               className="glass-panel rounded-2xl overflow-hidden transition-all duration-300"
             >
               <h3 className="m-0 p-0 text-base md:text-lg font-semibold text-white w-full">

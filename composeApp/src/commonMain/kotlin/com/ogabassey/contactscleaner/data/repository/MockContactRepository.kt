@@ -66,6 +66,17 @@ class MockContactRepository : ContactRepository {
         return true
     }
 
+    override suspend fun restoreContactNames(contacts: List<Contact>): Boolean = true
+
+    override suspend fun enrichContactsWithBusinessProfiles(enrichments: List<ContactBusinessEnrichment>): Boolean = true
+
+    override suspend fun assignBusinessCategoryLabels(assignments: List<BusinessCategoryLabelAssignment>): Int =
+        assignments.size
+
+    override suspend fun pruneSecondaryNumbers(removalsByContactId: Map<Long, List<String>>): Boolean = true
+
+    override suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean = true
+
     override suspend fun getDuplicateGroups(type: ContactType): List<DuplicateGroupSummary> {
         return listOf(
             DuplicateGroupSummary("+1234567890", 3, "John, John Smith, J. Smith"),

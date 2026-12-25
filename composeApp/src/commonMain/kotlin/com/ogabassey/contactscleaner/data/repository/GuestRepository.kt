@@ -302,6 +302,77 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     override suspend fun refreshContacts(contacts: List<Contact>) = true
     override suspend fun restoreContacts(contacts: List<Contact>) = false
     override suspend fun saveContacts(contacts: List<Contact>) = false
+    override suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean {
+        if (updates.isEmpty()) return true
+        val before = getContactsSnapshotByIds(updates.keys.toList())
+        if (before.isEmpty()) return false
+        originals.value = originals.value.map { card ->
+            val newName = updates[card.id]?.trim()?.takeIf { it.isNotEmpty() }
+            if (newName != null) card.copy(name = newName, isJunk = false, junkType = null) else card
+        }
+        performBackup(before, "WHATSAPP_NAME_SYNC", "Updated ${before.size} contacts with WhatsApp names")
+        return true
+    }
+    override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty()) return false
+        val byId = contacts.associateBy { it.id }
+        originals.value = originals.value.map { card ->
+            val prev = byId[card.id] ?: return@map card
+            card.copy(name = prev.name, isJunk = prev.isJunk, junkType = prev.junkType)
+        }
+        publish()
+        return true
+    }
+    override suspend fun enrichContactsWithBusinessProfiles(enrichments: List<ContactBusinessEnrichment>): Boolean {
+        if (enrichments.isEmpty()) return true
+        val byId = enrichments.associateBy { it.contactId }
+        originals.value = originals.value.map { card ->
+            val enrichment = byId[card.id] ?: return@map card
+            val updatedEmails = if (!enrichment.emailToAdd.isNullOrBlank() &&
+                card.emails.none { it.equals(enrichment.emailToAdd, ignoreCase = true) }
+            ) {
+                card.emails + enrichment.emailToAdd!!
+            } else {
+                card.emails
+            }
+            card.copy(emails = updatedEmails)
+        }
+        publish()
+        return true
+    }
+    override suspend fun assignBusinessCategoryLabels(assignments: List<BusinessCategoryLabelAssignment>): Int {
+        return assignments.map { it.contactId }.distinct().size
+    }
+    override suspend fun pruneSecondaryNumbers(removalsByContactId: Map<Long, List<String>>): Boolean {
+        if (removalsByContactId.isEmpty()) return true
+        val before = getContactsSnapshotByIds(removalsByContactId.keys.toList())
+        if (before.isEmpty()) return false
+        var changed = false
+        originals.value = originals.value.map { card ->
+            val removals = removalsByContactId[card.id]?.toSet() ?: return@map card
+            val kept = card.numbers.filterNot { it in removals }
+            if (kept.isNotEmpty() && kept.size < card.numbers.size) {
+                changed = true
+                card.copy(numbers = kept)
+            } else {
+                card
+            }
+        }
+        if (changed) {
+            performBackup(before, "PRUNE_NUMBERS", "Removed inactive secondary numbers from ${before.size} contacts")
+        }
+        return changed
+    }
+    override suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty()) return false
+        val byId = contacts.associateBy { it.id }
+        originals.value = originals.value.map { card ->
+            val prev = byId[card.id] ?: return@map card
+            card.copy(numbers = (card.numbers + prev.numbers).distinct())
+        }
+        publish()
+        return true
+    }
     override suspend fun recalculateWhatsAppCounts() = Unit
     override suspend fun clearWhatsAppFlags() = Unit
     override suspend fun applyWhatsAppAccuracyResults(results: Map<String, Boolean>) = 0

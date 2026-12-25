@@ -31,10 +31,15 @@ import com.ogabassey.contactscleaner.ui.settings.SafeListScreen
 import com.ogabassey.contactscleaner.ui.category.CategoryDetailScreen
 import com.ogabassey.contactscleaner.ui.duplicates.DuplicateSubGroupsScreen
 import com.ogabassey.contactscleaner.ui.duplicates.CrossAccountDetailScreen
+import com.ogabassey.contactscleaner.ui.features.FeaturesDirectoryScreen
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppLinkScreen
+import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppLinkState
+import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppLinkViewModel
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsScreen
 import com.ogabassey.contactscleaner.ui.limitedaccess.LimitedAccessScreen
+import androidx.compose.runtime.collectAsState
 import kotlinx.serialization.Serializable
+import org.koin.compose.viewmodel.koinViewModel
 
 /**
  * Type-safe navigation routes using @Serializable (2026 KMP Best Practice).
@@ -50,6 +55,7 @@ import kotlinx.serialization.Serializable
 @Serializable object HistoryRoute
 @Serializable object WhatsAppLinkRoute
 @Serializable object WhatsAppContactsRoute
+@Serializable object FeaturesDirectoryRoute
 @Serializable object LimitedAccessRoute
 @Serializable object DemoModeRoute
 @Serializable data class CategoryDetailRoute(val typeName: String)
@@ -76,7 +82,8 @@ fun AppNavigation(
                     onNavigateToRecentActions = { navController.navigate(RecentActionsRoute) },
                     onNavigateToSafeList = { navController.navigate(SafeListRoute) },
                     onNavigateToReviewSensitive = { navController.navigate(ReviewSensitiveRoute) },
-                    onNavigateToLimitedAccess = { navController.navigate(LimitedAccessRoute) }
+                    onNavigateToLimitedAccess = { navController.navigate(LimitedAccessRoute) },
+                    onNavigateToFeaturesDirectory = { navController.navigate(FeaturesDirectoryRoute) }
                 )
             }
 
@@ -95,7 +102,29 @@ fun AppNavigation(
                     onNavigateToPaywall = { navController.navigate(PaywallRoute) },
                     onNavigateToHistory = { navController.navigate(HistoryRoute) },
                     onNavigateToWhatsAppLink = { navController.navigate(WhatsAppLinkRoute) },
-                    onNavigateToWhatsAppContacts = { navController.navigate(WhatsAppContactsRoute) }
+                    onNavigateToWhatsAppContacts = { navController.navigate(WhatsAppContactsRoute) },
+                    onNavigateToFeaturesDirectory = { navController.navigate(FeaturesDirectoryRoute) }
+                )
+            }
+
+            composable<FeaturesDirectoryRoute> {
+                val waVm = if (guest == null) koinViewModel<WhatsAppLinkViewModel>() else null
+                val waConnected = if (guest != null) {
+                    true
+                } else {
+                    waVm?.state?.collectAsState()?.value == WhatsAppLinkState.Connected
+                }
+                FeaturesDirectoryScreen(
+                    isWhatsAppConnected = waConnected,
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigateToResults = { navController.navigate(ResultsRoute()) },
+                    onNavigateToWhatsAppContacts = { navController.navigate(WhatsAppContactsRoute) },
+                    onNavigateToWhatsAppLink = {
+                        if (guest == null) navController.navigate(WhatsAppLinkRoute)
+                        else navController.navigate(WhatsAppContactsRoute)
+                    },
+                    onNavigateToSafeList = { navController.navigate(SafeListRoute) },
+                    onNavigateToHistory = { navController.navigate(HistoryRoute) }
                 )
             }
 

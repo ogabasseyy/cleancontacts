@@ -310,7 +310,7 @@ private fun ActionCard(
             // Undo Button
             Button(
                 onClick = onUndo,
-                enabled = !isLoading && snapshot.actionType in setOf("LINK", "GROUP", "TRASH", "DELETE", "CONSOLIDATE"),
+                enabled = !isLoading && snapshot.actionType in com.ogabassey.contactscleaner.domain.usecase.UndoUseCase.UNDOABLE_ACTION_TYPES,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = PrimaryNeon,
                     disabledContainerColor = PrimaryNeon.copy(alpha = 0.3f)

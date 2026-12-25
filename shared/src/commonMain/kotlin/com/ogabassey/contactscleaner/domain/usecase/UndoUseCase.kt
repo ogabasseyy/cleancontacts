@@ -16,10 +16,21 @@ class UndoUseCase(
         return undo(snapshot)
     }
 
-    companion object { val mutationLock = Mutex() }
+    companion object {
+        val mutationLock = Mutex()
+        val UNDOABLE_ACTION_TYPES = setOf(
+            "LINK",
+            "GROUP",
+            "TRASH",
+            "DELETE",
+            "CONSOLIDATE",
+            "WHATSAPP_NAME_SYNC",
+            "PRUNE_NUMBERS"
+        )
+    }
 
     suspend fun hasPendingUndoFor(snapshot: Snapshot) =
-        snapshot.actionType in setOf("LINK", "GROUP", "TRASH", "DELETE", "CONSOLIDATE") &&
+        snapshot.actionType in UNDOABLE_ACTION_TYPES &&
             backupRepository.getSnapshotById(snapshot.id) == snapshot
 
     suspend fun undo(snapshot: Snapshot, permanent: Boolean = false): Result<String> = mutationLock.withLock {
@@ -30,6 +41,8 @@ class UndoUseCase(
                 "TRASH" -> !permanent || contactRepository.permanentlyDelete(snapshot)
                 "GROUP", "LINK" -> contactRepository.undoLink(snapshot)
                 "DELETE", "CONSOLIDATE" -> contactRepository.restoreContacts(snapshot.contacts)
+                "WHATSAPP_NAME_SYNC" -> contactRepository.restoreContactNames(snapshot.contacts)
+                "PRUNE_NUMBERS" -> contactRepository.restoreContactNumbers(snapshot.contacts)
                 else -> false
             }
             if (success) {

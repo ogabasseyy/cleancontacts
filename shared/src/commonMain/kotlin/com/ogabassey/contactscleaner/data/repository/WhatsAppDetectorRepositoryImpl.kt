@@ -274,6 +274,10 @@ class WhatsAppDetectorRepositoryImpl(
         return cacheDao?.getAllNumbers()?.toSet() ?: emptySet()
     }
 
+    override suspend fun getCachedAccuracyResults(): Map<String, Boolean> {
+        return cacheDao?.getAllEntries()?.associate { it.normalizedNumber to it.hasWhatsApp } ?: emptyMap()
+    }
+
     override suspend fun getCachedBusinessNumbers(): Set<String> {
         return cacheDao?.getBusinessNumbers()?.toSet() ?: emptySet()
     }

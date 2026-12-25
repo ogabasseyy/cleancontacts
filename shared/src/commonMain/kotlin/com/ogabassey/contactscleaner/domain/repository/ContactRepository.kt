@@ -2,8 +2,10 @@ package com.ogabassey.contactscleaner.domain.repository
 
 import com.ogabassey.contactscleaner.data.db.entity.IgnoredContact
 import com.ogabassey.contactscleaner.domain.model.AccountGroupSummary
+import com.ogabassey.contactscleaner.domain.model.BusinessCategoryLabelAssignment
 import com.ogabassey.contactscleaner.domain.model.CleanupStatus
 import com.ogabassey.contactscleaner.domain.model.Contact
+import com.ogabassey.contactscleaner.domain.model.ContactBusinessEnrichment
 import com.ogabassey.contactscleaner.domain.model.ContactType
 import com.ogabassey.contactscleaner.domain.model.DuplicateGroupSummary
 import com.ogabassey.contactscleaner.domain.model.ScanStatus
@@ -54,6 +56,36 @@ interface ContactRepository {
      * Update display names in-place for existing contacts (e.g. contacts saved only as raw numbers).
      */
     suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean = false
+
+    /**
+     * Restore original contact display names from an undo snapshot without recording a new backup.
+     */
+    suspend fun restoreContactNames(contacts: List<Contact>): Boolean = false
+
+    /**
+     * Populate missing organization, category/title, email, website, address, and description
+     * fields on existing editable contacts from verified WhatsApp Business profiles.
+     */
+    suspend fun enrichContactsWithBusinessProfiles(enrichments: List<ContactBusinessEnrichment>): Boolean = false
+
+    /**
+     * Create or reuse native device / Google Contact Groups for WhatsApp Business categories
+     * and assign contacts to those groups.
+     *
+     * @return Number of contacts assigned to category labels.
+     */
+    suspend fun assignBusinessCategoryLabels(assignments: List<BusinessCategoryLabelAssignment>): Int = 0
+
+    /**
+     * Remove specified inactive secondary phone numbers from multi-number contacts,
+     * guaranteeing at least one phone number remains on every edited contact.
+     */
+    suspend fun pruneSecondaryNumbers(removalsByContactId: Map<Long, List<String>>): Boolean = false
+
+    /**
+     * Restore pruned phone numbers onto existing contacts from an undo snapshot.
+     */
+    suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean = false
 
     /**
      * Get duplicate groups summary.

@@ -176,4 +176,27 @@ class ReversibleCleanupTest {
         assertTrue(guest.getContactsSnapshotByIds(listOf(4)).isEmpty())
         assertEquals(before, GuestRepository(false).getContactsAllSnapshot())
     }
+
+    @Test fun nonWhatsAppExcludesNoNumberSensitiveShortCodeAndSafeListCards() = runTest {
+        val guest = GuestRepository(groupOnly = false)
+        guest.scanContacts().last()
+
+        val initialNonWhatsApp = guest.getContactsSnapshotByType(ContactType.NON_WHATSAPP)
+        val initialIds = initialNonWhatsApp.map { it.id }.toSet()
+
+        assertEquals(initialNonWhatsApp.size, guest.results.scanResult?.nonWhatsAppCount)
+        // Excluded: WhatsApp (1, 2, 5), NO_NUMBER (4), SENSITIVE (13), SHORT_NUMBER (17)
+        assertFalse(1L in initialIds)
+        assertFalse(4L in initialIds)
+        assertFalse(13L in initialIds)
+        assertFalse(17L in initialIds)
+        // Included: regular non-WhatsApp phone contact (9)
+        assertTrue(9L in initialIds)
+
+        // Adding contact 9 to Safe List removes it from NON_WHATSAPP
+        assertTrue(guest.ignoreContact("9", "Kai Ellis", "Safe List"))
+        val afterIgnore = guest.getContactsSnapshotByType(ContactType.NON_WHATSAPP)
+        assertFalse(afterIgnore.any { it.id == 9L })
+        assertEquals(initialNonWhatsApp.size - 1, guest.results.scanResult?.nonWhatsAppCount)
+    }
 }

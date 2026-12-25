@@ -69,6 +69,14 @@ actual class PhoneNumberHandler actual constructor() {
 
         // 3. Handle local format (starting with 0)
         if (firstChar == '0') {
+            // NANP (+1) never uses a leading '0' trunk prefix; 11-digit 0[789][01]... is Nigerian (+234)
+            if ((defaultRegion == "US" || defaultRegion == "CA") &&
+                cleaned.length == 11 &&
+                (cleaned[1] == '7' || cleaned[1] == '8' || cleaned[1] == '9') &&
+                (cleaned[2] == '0' || cleaned[2] == '1')
+            ) {
+                return "+234${cleaned.substring(1)}"
+            }
             val code = countryRules[defaultRegion]?.countryCode ?: "234"
             return "+$code${cleaned.substring(1)}"
         }

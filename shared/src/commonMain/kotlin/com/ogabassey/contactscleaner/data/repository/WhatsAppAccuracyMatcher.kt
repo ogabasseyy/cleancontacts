@@ -4,38 +4,72 @@ import com.ogabassey.contactscleaner.data.db.entity.LocalContact
 import com.ogabassey.contactscleaner.util.extractDigits
 
 object WhatsAppAccuracyMatcher {
-    fun extractUniquePhoneNumbers(contacts: List<LocalContact>): List<String> {
+    fun extractUniquePhoneNumbers(
+        contacts: List<LocalContact>,
+        normalizer: ((String) -> String?)? = null
+    ): List<String> {
         val numbers = LinkedHashSet<String>()
         for (contact in contacts) {
-            collectNumbers(contact.rawNumbers, numbers)
+            collectNumbers(contact, numbers, normalizer)
         }
         return numbers.toList()
     }
 
     fun applyResults(
         contacts: List<LocalContact>,
-        results: Map<String, Boolean>
+        results: Map<String, Boolean>,
+        normalizer: ((String) -> String?)? = null,
+        preserveExistingWhatsAppOnUnnormalizedLocal: Boolean = false
     ): List<LocalContact> {
         if (results.isEmpty()) return contacts
 
-        return contacts.map { contact -> applyResults(contact, results) }
+        return contacts.map { contact ->
+            applyResults(
+                contact = contact,
+                results = results,
+                normalizer = normalizer,
+                preserveExistingWhatsAppOnUnnormalizedLocal = preserveExistingWhatsAppOnUnnormalizedLocal
+            )
+        }
     }
 
     fun applyResults(
         contact: LocalContact,
-        results: Map<String, Boolean>
+        results: Map<String, Boolean>,
+        normalizer: ((String) -> String?)? = null,
+        preserveExistingWhatsAppOnUnnormalizedLocal: Boolean = false
     ): LocalContact {
         if (results.isEmpty()) return contact
 
-        val checkedMatches = extractNumbers(contact.rawNumbers).mapNotNull { number ->
-            results[number]
+        val checkedMatches = ArrayList<Pair<String, Boolean>>()
+        val candidateKeys = extractLookupCandidates(contact, normalizer)
+        for (candidateGroup in candidateKeys) {
+            val matchedEntry = candidateGroup.firstNotNullOfOrNull { key ->
+                results[key]?.let { key to it }
+            }
+            if (matchedEntry != null) {
+                checkedMatches.add(matchedEntry)
+            }
         }
 
-        return if (checkedMatches.isEmpty()) {
-            contact
-        } else {
-            contact.copy(isWhatsApp = checkedMatches.any { it })
+        if (checkedMatches.isEmpty()) {
+            return contact
         }
+
+        if (checkedMatches.any { it.second }) {
+            return contact.copy(isWhatsApp = true)
+        }
+
+        // If Android native ContactsContract already verified a WhatsApp raw contact, do not
+        // clobber isWhatsApp=true when every checked number remained in unnormalized local '0...' format.
+        if (preserveExistingWhatsAppOnUnnormalizedLocal &&
+            contact.isWhatsApp &&
+            checkedMatches.all { it.first.startsWith('0') }
+        ) {
+            return contact
+        }
+
+        return contact.copy(isWhatsApp = false)
     }
 
     fun normalizeResults(results: Map<String, Boolean>): Map<String, Boolean> {
@@ -51,23 +85,113 @@ object WhatsAppAccuracyMatcher {
         return normalized
     }
 
-    private fun collectNumbers(rawNumbers: String, target: MutableSet<String>) {
-        for (number in extractNumbers(rawNumbers)) {
+    private fun collectNumbers(
+        contact: LocalContact,
+        target: MutableSet<String>,
+        normalizer: ((String) -> String?)?
+    ) {
+        for (number in extractPreferredCheckNumbers(contact, normalizer)) {
             target.add(number)
         }
     }
 
-    private fun extractNumbers(rawNumbers: String): List<String> {
-        if (rawNumbers.isBlank()) return emptyList()
+    /**
+     * Extracts preferred checkable numbers (E.164 digits when available, falling back to raw digits).
+     */
+    private fun extractPreferredCheckNumbers(
+        contact: LocalContact,
+        normalizer: ((String) -> String?)?
+    ): List<String> {
+        val contactNormDigits = contact.normalizedNumber
+            ?.extractDigits()
+            ?.takeIf { it.length in 8..15 && !it.startsWith('0') }
+
+        if (contact.rawNumbers.isBlank()) {
+            return listOfNotNull(contactNormDigits)
+        }
 
         val numbers = ArrayList<String>()
-        val parts = rawNumbers.split(',')
+        val parts = contact.rawNumbers.split(',')
         for (part in parts) {
-            val digits = part.extractDigits()
-            if (digits.length in 8..15) {
-                numbers.add(digits)
+            val trimmed = part.trim()
+            if (trimmed.isEmpty()) continue
+
+            val normalizedPartDigits = normalizer
+                ?.invoke(trimmed)
+                ?.extractDigits()
+                ?.takeIf { it.length in 8..15 && !it.startsWith('0') }
+
+            if (normalizedPartDigits != null) {
+                numbers.add(normalizedPartDigits)
+                continue
+            }
+
+            val rawDigits = trimmed.extractDigits()
+            if (rawDigits.length in 8..15) {
+                if (rawDigits.startsWith('0') && contactNormDigits != null && parts.size == 1) {
+                    numbers.add(contactNormDigits)
+                } else {
+                    numbers.add(rawDigits)
+                }
             }
         }
+
+        if (numbers.isEmpty() && contactNormDigits != null) {
+            numbers.add(contactNormDigits)
+        }
         return numbers
+    }
+
+    /**
+     * Builds ordered candidate lookup keys per phone number on the contact (preferring E.164 digits,
+     * then falling back to contact.normalizedNumber digits and raw digits).
+     */
+    private fun extractLookupCandidates(
+        contact: LocalContact,
+        normalizer: ((String) -> String?)?
+    ): List<List<String>> {
+        val contactNormDigits = contact.normalizedNumber
+            ?.extractDigits()
+            ?.takeIf { it.length in 8..15 && !it.startsWith('0') }
+
+        val groups = ArrayList<List<String>>()
+        var usedContactNorm = false
+
+        if (contact.rawNumbers.isNotBlank()) {
+            val parts = contact.rawNumbers.split(',')
+            for (part in parts) {
+                val trimmed = part.trim()
+                if (trimmed.isEmpty()) continue
+
+                val candidates = LinkedHashSet<String>(3)
+                val normalizedPartDigits = normalizer
+                    ?.invoke(trimmed)
+                    ?.extractDigits()
+                    ?.takeIf { it.length in 8..15 && !it.startsWith('0') }
+                if (normalizedPartDigits != null) {
+                    candidates.add(normalizedPartDigits)
+                    if (normalizedPartDigits == contactNormDigits) usedContactNorm = true
+                }
+
+                val rawDigits = trimmed.extractDigits()
+                if (rawDigits.startsWith('0') && contactNormDigits != null && parts.size == 1) {
+                    candidates.add(contactNormDigits)
+                    usedContactNorm = true
+                }
+                if (rawDigits.length in 8..15) {
+                    candidates.add(rawDigits)
+                }
+
+                if (candidates.isNotEmpty()) {
+                    groups.add(candidates.toList())
+                }
+            }
+        }
+
+        if (!usedContactNorm && contactNormDigits != null) {
+            groups.add(listOf(contactNormDigits))
+        }
+
+        return groups
     }
 }

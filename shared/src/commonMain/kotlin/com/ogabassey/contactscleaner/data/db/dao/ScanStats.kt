@@ -9,6 +9,7 @@ data class ScanStats(
     val total: Int = 0,
     val whatsAppCount: Int = 0,
     val telegramCount: Int = 0,
+    val nonWhatsAppCount: Int = 0,
     val junkCount: Int = 0,
     val duplicateCount: Int = 0,
     val noNameCount: Int = 0,

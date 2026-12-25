@@ -60,6 +60,8 @@ class IosContactRepository(
 
     companion object {
         private const val KEY_DEVICE_ID = "whatsapp_device_id"
+        private const val SQLITE_ID_QUERY_BATCH_SIZE = 500
+        private const val TRASH_SNAPSHOT_BATCH_SIZE = 1000
 
         /** Returns true if the number is a candidate for format normalization. */
         fun isNormalizable(number: String): Boolean {
@@ -139,12 +141,14 @@ class IosContactRepository(
             }
         }
 
-        // Check if contact is on WhatsApp by comparing normalized numbers
+        // Check if contact is on WhatsApp by comparing E.164 and raw numbers
         val isOnWhatsApp = if (whatsAppPhoneNumbers.isNotEmpty()) {
-            contact.numbers.any { num ->
-                val normalized = num.extractDigits()
-                whatsAppPhoneNumbers.contains(normalized)
-            }
+            WhatsAppCacheMatcher.hasCachedWhatsAppNumber(
+                rawNumbers = contact.numbers.joinToString(","),
+                cachedNumbers = whatsAppPhoneNumbers,
+                normalizedNumber = detectedNormalized,
+                normalizer = { formatDetector.normalizeToE164(it) }
+            )
         } else {
             contact.isWhatsApp
         }
@@ -297,7 +301,7 @@ class IosContactRepository(
             numericalNameCount = stats.numericalNameCount,
             emojiNameCount = stats.emojiNameCount,
             fancyFontCount = stats.fancyFontCount,
-            nonWhatsAppCount = stats.total - stats.whatsAppCount,
+            nonWhatsAppCount = stats.nonWhatsAppCount,
             crossAccountDuplicateCount = stats.crossAccountCount
         )
         scanResultProvider.scanResult = result
@@ -321,7 +325,7 @@ class IosContactRepository(
 
     override suspend fun deleteContactsByIds(contactIds: List<Long>): Boolean = UndoUseCase.mutationLock.withLock {
         if (contactIds.isEmpty() || contactIds.distinct().size != contactIds.size) return false
-        val cards = contactIds.chunked(200).flatMap { getContactsSnapshotByIds(it) }
+        val cards = contactIds.chunked(SQLITE_ID_QUERY_BATCH_SIZE).flatMap { getContactsSnapshotByIds(it) }
         if (cards.size != contactIds.size) return false
         if (cards.mapNotNull { it.platform_uid }.distinct().size != cards.size) return false
         val live = cards.chunked(200).flatMap { batch ->
@@ -330,20 +334,52 @@ class IosContactRepository(
         val selected = com.ogabassey.contactscleaner.domain.model.liveTrashCards(cards, live) ?: return false
         val existing = trash().map { it.platform_uid }.toSet()
         if (selected.any { it.platform_uid in existing }) return false
-        selected.chunked(200).forEach { batch ->
+        selected.chunked(TRASH_SNAPSHOT_BATCH_SIZE).forEach { batch ->
             backupRepository.performBackup(batch, "TRASH", "Trash • ${batch.size} cards still on device")
         }
-        contactIds.chunked(200).forEach { contactDao.deleteContacts(it) }
+        contactIds.chunked(SQLITE_ID_QUERY_BATCH_SIZE).forEach { contactDao.deleteContacts(it) }
         updateScanResultSummary()
         return true
     }
 
     override suspend fun deleteContactsByType(type: ContactType): Flow<CleanupStatus> = flow {
         val contacts = getContactsSnapshotByType(type)
-        if (contacts.isEmpty()) emit(CleanupStatus.Error("No contacts to move"))
-        else if (deleteContactsByIds(contacts.map { it.id })) {
-            emit(CleanupStatus.Success("Moved ${contacts.size} to Trash. Review in History."))
-        } else emit(CleanupStatus.Error("Could not move these cards to Trash. Check for linked cards and scan again."))
+        if (contacts.isEmpty()) {
+            emit(CleanupStatus.Error("No contacts to move"))
+            return@flow
+        }
+
+        val existingTrashedUids = trash().mapNotNull { it.platform_uid }.toSet()
+        val candidateUids = contacts.mapNotNull { card ->
+            card.platform_uid?.takeIf { it.isNotBlank() && it !in existingTrashedUids }
+        }.distinct()
+        val liveUids = candidateUids.chunked(200).flatMap { batch ->
+            contactsSource.getContactsByUids(batch)
+        }.mapNotNull { it.platform_uid }.toSet()
+
+        val selection = TrashCandidateFilter.filterIosCandidates(
+            contacts = contacts,
+            liveUids = liveUids,
+            existingTrashedUids = existingTrashedUids
+        )
+        val eligibleIds = selection.eligibleIds
+        val skippedCount = selection.skippedCount
+        if (eligibleIds.isEmpty()) {
+            emit(CleanupStatus.Error("Could not move these cards to Trash. Check for linked cards and scan again."))
+            return@flow
+        }
+
+        emit(CleanupStatus.Progress(0.2f, "Moving ${eligibleIds.size} contacts to Trash..."))
+        if (deleteContactsByIds(eligibleIds)) {
+            val suffix = if (skippedCount > 0) {
+                " ($skippedCount linked/changed ${if (skippedCount == 1) "card" else "cards"} skipped)"
+            } else {
+                ""
+            }
+            emit(CleanupStatus.Success("Moved ${eligibleIds.size} to Trash$suffix. Review in History."))
+        } else {
+            emit(CleanupStatus.Error("Could not move these cards to Trash. Check for linked cards and scan again."))
+        }
     }
 
     override suspend fun mergeContacts(contactIds: List<Long>, customName: String?): Boolean {
@@ -778,7 +814,7 @@ class IosContactRepository(
             formatIssueCount = stats.formatIssueCount,
             sensitiveCount = stats.sensitiveCount,
             crossAccountDuplicateCount = stats.crossAccountCount,
-            nonWhatsAppCount = stats.total - stats.whatsAppCount
+            nonWhatsAppCount = stats.nonWhatsAppCount
         )
     }
 
@@ -886,7 +922,9 @@ class IosContactRepository(
                     val contact = batch[i]
                     val isOnWhatsApp = WhatsAppCacheMatcher.hasCachedWhatsAppNumber(
                         rawNumbers = contact.rawNumbers,
-                        cachedNumbers = cachedNumbers
+                        cachedNumbers = cachedNumbers,
+                        normalizedNumber = contact.normalizedNumber,
+                        normalizer = { formatDetector.normalizeToE164(it) }
                     )
 
                     // Only update if flag changed
@@ -926,7 +964,11 @@ class IosContactRepository(
             while (offset < totalContacts) {
                 val batch = contactDao.getContactsBatch(batchSize, offset)
                 if (batch.isEmpty()) break
-                numbers.addAll(WhatsAppAccuracyMatcher.extractUniquePhoneNumbers(batch))
+                numbers.addAll(
+                    WhatsAppAccuracyMatcher.extractUniquePhoneNumbers(batch) { raw ->
+                        formatDetector.normalizeToE164(raw)
+                    }
+                )
                 offset += batchSize
             }
 
@@ -950,7 +992,12 @@ class IosContactRepository(
             if (batch.isEmpty()) break
 
             val updatedBatch = WhatsAppAccuracyMatcher
-                .applyResults(batch, normalizedResults)
+                .applyResults(
+                    contacts = batch,
+                    results = normalizedResults,
+                    normalizer = { formatDetector.normalizeToE164(it) },
+                    preserveExistingWhatsAppOnUnnormalizedLocal = true
+                )
                 .filterIndexed { index, updated -> updated.isWhatsApp != batch[index].isWhatsApp }
 
             if (updatedBatch.isNotEmpty()) {

@@ -664,25 +664,49 @@ class ContactsProviderSource(
     }
 
     suspend fun purge(cards: List<Contact>): Boolean = withContext(Dispatchers.IO) {
-        if (!hasReadWritePermissions("purge") || cards.size !in 1..MAX_PROVIDER_BATCH) return@withContext false
-        val ops = arrayListOf<ContentProviderOperation>()
+        if (!hasReadWritePermissions("purge") || cards.isEmpty()) return@withContext false
+
+        val parsedTokens = ArrayList<Pair<String, String>>(cards.size)
         for (card in cards) {
             val token = card.platform_uid?.split(':') ?: return@withContext false
-            if (token.size != 2) return@withContext false
-            ops += ContentProviderOperation.newAssertQuery(Raw.CONTENT_URI)
-                .withSelection("${Raw.CONTACT_ID}=? AND ${Raw.DELETED}=0", arrayOf(card.id.toString()))
-                .withExpectedCount(1).withValue(Raw._ID, token[0]).withValue(Raw.VERSION, token[1]).build()
+            if (token.size != 2 || token[0].isBlank() || token[1].isBlank()) return@withContext false
+            parsedTokens.add(token[0] to token[1])
         }
-        for (card in cards) {
-            ops += ContentProviderOperation.newDelete(Raw.CONTENT_URI)
-                .withSelection("${Raw._ID}=? AND ${Raw.VERSION}=?", card.platform_uid!!.split(':').toTypedArray())
-                .withExpectedCount(1).build()
-        }
+
+        // Each card emits 1 assert + 1 delete = 2 ContentProviderOperations.
+        // Keep each IPC transaction <= MAX_PROVIDER_BATCH (200 ops = 100 cards).
+        val cardsPerBatch = MAX_PROVIDER_BATCH / 2
         try {
-            contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+            var offset = 0
+            while (offset < cards.size) {
+                val end = minOf(offset + cardsPerBatch, cards.size)
+                val ops = ArrayList<ContentProviderOperation>((end - offset) * 2)
+                for (i in offset until end) {
+                    val card = cards[i]
+                    val (rawId, version) = parsedTokens[i]
+                    ops += ContentProviderOperation.newAssertQuery(Raw.CONTENT_URI)
+                        .withSelection("${Raw.CONTACT_ID}=? AND ${Raw.DELETED}=0", arrayOf(card.id.toString()))
+                        .withExpectedCount(1)
+                        .withValue(Raw._ID, rawId)
+                        .withValue(Raw.VERSION, version)
+                        .build()
+                }
+                for (i in offset until end) {
+                    val (rawId, version) = parsedTokens[i]
+                    ops += ContentProviderOperation.newDelete(Raw.CONTENT_URI)
+                        .withSelection("${Raw._ID}=? AND ${Raw.VERSION}=?", arrayOf(rawId, version))
+                        .withExpectedCount(1)
+                        .build()
+                }
+                contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+                offset = end
+            }
             true
         } catch (_: OperationApplicationException) {
             // A source changed between the review and the provider transaction.
+            false
+        } catch (e: RemoteException) {
+            Logger.e("ContactsProviderSource", "RemoteException during purge", e)
             false
         }
     }

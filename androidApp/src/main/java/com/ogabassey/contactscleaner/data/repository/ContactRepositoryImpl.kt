@@ -43,6 +43,8 @@ class ContactRepositoryImpl constructor(
 
     private companion object {
         private const val WHATSAPP_CACHE_VALIDITY_MILLIS = 24L * 60L * 60L * 1000L
+        private const val SQLITE_ID_QUERY_BATCH_SIZE = 500
+        private const val TRASH_SNAPSHOT_BATCH_SIZE = 1000
     }
 
     private suspend fun recordBackupSafely(
@@ -202,7 +204,12 @@ class ContactRepositoryImpl constructor(
         contact: LocalContact,
         cachedWhatsAppResults: Map<String, Boolean>
     ): LocalContact {
-        return WhatsAppAccuracyMatcher.applyResults(contact, cachedWhatsAppResults)
+        return WhatsAppAccuracyMatcher.applyResults(
+            contact = contact,
+            results = cachedWhatsAppResults,
+            normalizer = { formatDetector.normalizeToE164(it) },
+            preserveExistingWhatsAppOnUnnormalizedLocal = true
+        )
     }
 
     override fun getContactsFlow(type: ContactType): Flow<List<Contact>> {
@@ -335,7 +342,7 @@ class ContactRepositoryImpl constructor(
 
     override suspend fun deleteContactsByIds(contactIds: List<Long>): Boolean = UndoUseCase.mutationLock.withLock {
         if (contactIds.isEmpty() || contactIds.distinct().size != contactIds.size) return false
-        val cards = contactIds.chunked(200).flatMap { getContactsSnapshotByIds(it) }
+        val cards = contactIds.chunked(SQLITE_ID_QUERY_BATCH_SIZE).flatMap { getContactsSnapshotByIds(it) }
         if (cards.size != contactIds.size) return false
         val tokens = contactsProviderSource.trashTokens(contactIds)
         if (tokens.size != contactIds.size) return false
@@ -343,20 +350,51 @@ class ContactRepositoryImpl constructor(
         val selected = cards
         val existing = trash().map { it.platform_uid }.toSet()
         if (selected.any { it.platform_uid in existing }) return false
-        selected.chunked(200).forEach { batch ->
+        selected.chunked(TRASH_SNAPSHOT_BATCH_SIZE).forEach { batch ->
             backupRepository.performBackup(batch, "TRASH", "Trash • ${batch.size} cards still on device")
         }
-        contactIds.chunked(200).forEach { contactDao.deleteContacts(it) }
+        contactIds.chunked(SQLITE_ID_QUERY_BATCH_SIZE).forEach { contactDao.deleteContacts(it) }
         rebuildDuplicateMetadataFromLocalCache()
         return true
     }
 
     override suspend fun deleteContactsByType(type: ContactType): Flow<CleanupStatus> = flow {
         val contacts = getContactsSnapshotByType(type)
-        if (contacts.isEmpty()) emit(CleanupStatus.Error("No contacts to move"))
-        else if (deleteContactsByIds(contacts.map { it.id })) {
-            emit(CleanupStatus.Success("Moved ${contacts.size} to Trash. Review in History."))
-        } else emit(CleanupStatus.Error("Could not move these cards to Trash. Check for linked cards and scan again."))
+        if (contacts.isEmpty()) {
+            emit(CleanupStatus.Error("No contacts to move"))
+            return@flow
+        }
+
+        val candidatesWithUid = contacts.filter { !it.platform_uid.isNullOrBlank() }
+        val liveTokens = if (candidatesWithUid.isNotEmpty()) {
+            contactsProviderSource.trashTokens(candidatesWithUid.map { it.id })
+        } else {
+            emptyMap()
+        }
+        val existingTrashedUids = trash().mapNotNull { it.platform_uid }.toSet()
+        val selection = TrashCandidateFilter.filterAndroidCandidates(
+            contacts = contacts,
+            liveTokensById = liveTokens,
+            existingTrashedUids = existingTrashedUids
+        )
+        val eligibleIds = selection.eligibleIds
+        val skippedCount = selection.skippedCount
+        if (eligibleIds.isEmpty()) {
+            emit(CleanupStatus.Error("Could not move these cards to Trash. Check for linked multi-account cards and scan again."))
+            return@flow
+        }
+
+        emit(CleanupStatus.Progress(0.2f, "Moving ${eligibleIds.size} contacts to Trash..."))
+        if (deleteContactsByIds(eligibleIds)) {
+            val suffix = if (skippedCount > 0) {
+                " ($skippedCount linked multi-account ${if (skippedCount == 1) "card" else "cards"} skipped)"
+            } else {
+                ""
+            }
+            emit(CleanupStatus.Success("Moved ${eligibleIds.size} to Trash$suffix. Review in History."))
+        } else {
+            emit(CleanupStatus.Error("Could not move these cards to Trash. Check for linked cards and scan again."))
+        }
     }
 
     private fun LocalContact.toDomain() = Contact(
@@ -694,7 +732,7 @@ class ContactRepositoryImpl constructor(
             rawCount = usageRepository.rawScannedCount.first(),
             whatsAppCount = stats.whatsAppCount,
             telegramCount = stats.telegramCount,
-            nonWhatsAppCount = stats.total - stats.whatsAppCount,
+            nonWhatsAppCount = stats.nonWhatsAppCount,
             junkCount = stats.junkCount,
             duplicateCount = stats.duplicateCount,
             noNameCount = stats.noNameCount,
@@ -826,7 +864,11 @@ class ContactRepositoryImpl constructor(
         while (offset < totalContacts) {
             val batch = contactDao.getContactsBatch(batchSize, offset)
             if (batch.isEmpty()) break
-            numbers.addAll(WhatsAppAccuracyMatcher.extractUniquePhoneNumbers(batch))
+            numbers.addAll(
+                WhatsAppAccuracyMatcher.extractUniquePhoneNumbers(batch) { raw ->
+                    formatDetector.normalizeToE164(raw)
+                }
+            )
             offset += batchSize
         }
 
@@ -847,7 +889,12 @@ class ContactRepositoryImpl constructor(
             if (batch.isEmpty()) break
 
             val updatedBatch = WhatsAppAccuracyMatcher
-                .applyResults(batch, normalizedResults)
+                .applyResults(
+                    contacts = batch,
+                    results = normalizedResults,
+                    normalizer = { formatDetector.normalizeToE164(it) },
+                    preserveExistingWhatsAppOnUnnormalizedLocal = true
+                )
                 .filterIndexed { index, updated -> updated.isWhatsApp != batch[index].isWhatsApp }
 
             if (updatedBatch.isNotEmpty()) {

@@ -130,6 +130,18 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
             matches.map { it.normalizedNumber }.distinct().size, updates.size)
     }
 
+    private fun Contact.isEligibleNonWhatsApp(): Boolean {
+        if (isWhatsApp || isSensitive) return false
+        if (junkType == JunkType.NO_NUMBER || junkType == JunkType.SHORT_NUMBER) return false
+        val hasDialableNumber = numbers.any { num ->
+            val trimmed = num.trim()
+            trimmed.isNotEmpty() && !trimmed.startsWith("*") && !trimmed.startsWith("#")
+        }
+        if (!hasDialableNumber) return false
+        val acc = accountType?.lowercase().orEmpty()
+        return !acc.contains("whatsapp") && !acc.contains("telegram")
+    }
+
     private fun publish(): ScanResult {
         val cards = visible()
         val duplicates = groups(ContactType.DUPLICATE)
@@ -156,7 +168,7 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
             numberDuplicateCount = duplicates.count { it.duplicateType == DuplicateType.NUMBER_MATCH },
             formatIssueCount = cards.count { it.formatIssue != null },
             whatsAppCount = cards.count { it.isWhatsApp },
-            nonWhatsAppCount = cards.count { !it.isWhatsApp }
+            nonWhatsAppCount = cards.count { it.isEligibleNonWhatsApp() }
         ).also { results.scanResult = it }
     }
 
@@ -189,7 +201,7 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         ContactType.TELEGRAM -> visible().filter { it.isTelegram }
         ContactType.SENSITIVE -> visible().filter { it.isSensitive }
         ContactType.WHATSAPP -> visible().filter { it.isWhatsApp }
-        ContactType.NON_WHATSAPP -> visible().filterNot { it.isWhatsApp }
+        ContactType.NON_WHATSAPP -> visible().filter { it.isEligibleNonWhatsApp() }
         else -> groups(type).flatMap { it.contacts }.distinctBy { it.id }
     }
 

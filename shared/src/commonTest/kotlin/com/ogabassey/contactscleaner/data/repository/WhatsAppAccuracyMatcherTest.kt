@@ -59,6 +59,62 @@ class WhatsAppAccuracyMatcherTest {
         assertEquals(false, updated[1].isWhatsApp)
     }
 
+    @Test
+    fun normalizesLocalTrunkZeroNumbersBeforeCheckingAndApplyingResults() {
+        val ngNormalizer: (String) -> String = { raw ->
+            val digits = raw.filter { it.isDigit() }
+            when {
+                raw.trim().startsWith("+") -> "+$digits"
+                digits.startsWith("0") && digits.length == 11 -> "+234${digits.drop(1)}"
+                else -> digits
+            }
+        }
+        val contacts = listOf(
+            contact(id = 1, rawNumbers = "0802-222-2222", isWhatsApp = false),
+            contact(id = 2, rawNumbers = "+234 802 222 2222", isWhatsApp = false)
+        )
+
+        val extracted = WhatsAppAccuracyMatcher.extractUniquePhoneNumbers(contacts, ngNormalizer)
+        assertEquals(listOf("2348022222222"), extracted)
+
+        val updated = WhatsAppAccuracyMatcher.applyResults(
+            contacts = contacts,
+            results = mapOf("2348022222222" to true),
+            normalizer = ngNormalizer,
+            preserveExistingWhatsAppOnUnnormalizedLocal = true
+        )
+        assertEquals(true, updated[0].isWhatsApp)
+        assertEquals(true, updated[1].isWhatsApp)
+    }
+
+    @Test
+    fun preservesNativeWhatsAppFlagWhenOnlyUnnormalizedLeadingZeroNumberWasChecked() {
+        val nativeWhatsAppLocal = contact(
+            id = 1,
+            rawNumbers = "0803 123 4567",
+            isWhatsApp = true
+        )
+        val nativeWhatsAppIntl = contact(
+            id = 2,
+            rawNumbers = "+234 803 999 8888",
+            isWhatsApp = true
+        )
+
+        val results = mapOf(
+            "08031234567" to false,
+            "2348039998888" to false
+        )
+
+        val updated = WhatsAppAccuracyMatcher.applyResults(
+            contacts = listOf(nativeWhatsAppLocal, nativeWhatsAppIntl),
+            results = results,
+            preserveExistingWhatsAppOnUnnormalizedLocal = true
+        )
+
+        assertEquals(true, updated[0].isWhatsApp)
+        assertEquals(false, updated[1].isWhatsApp)
+    }
+
     private fun contact(
         id: Long,
         rawNumbers: String,

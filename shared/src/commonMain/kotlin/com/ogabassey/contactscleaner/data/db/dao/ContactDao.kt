@@ -33,6 +33,16 @@ interface ContactDao {
             COUNT(*) as total,
             SUM(CASE WHEN is_whatsapp = 1 THEN 1 ELSE 0 END) as whatsAppCount,
             SUM(CASE WHEN is_telegram = 1 THEN 1 ELSE 0 END) as telegramCount,
+            (SELECT COUNT(*) FROM contacts
+                WHERE is_whatsapp = 0
+                AND TRIM(raw_numbers) != ''
+                AND is_sensitive = 0
+                AND CAST(id AS TEXT) NOT IN (SELECT id FROM ignored_contacts)
+                AND TRIM(raw_numbers) NOT LIKE '*%'
+                AND TRIM(raw_numbers) NOT LIKE '#%'
+                AND (junk_type IS NULL OR junk_type NOT IN ('NO_NUMBER', 'SHORT_NUMBER'))
+                AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
+            ) as nonWhatsAppCount,
             SUM(CASE WHEN is_junk = 1 THEN 1 ELSE 0 END) as junkCount,
             (SELECT COUNT(*) FROM (
                 SELECT duplicate_type, matching_key FROM contacts
@@ -106,6 +116,19 @@ interface ContactDao {
 
     @Query("SELECT COUNT(*) FROM contacts WHERE is_whatsapp = 1")
     suspend fun countWhatsApp(): Int
+
+    @Query("""
+        SELECT COUNT(*) FROM contacts
+        WHERE is_whatsapp = 0
+        AND TRIM(raw_numbers) != ''
+        AND is_sensitive = 0
+        AND CAST(id AS TEXT) NOT IN (SELECT id FROM ignored_contacts)
+        AND TRIM(raw_numbers) NOT LIKE '*%'
+        AND TRIM(raw_numbers) NOT LIKE '#%'
+        AND (junk_type IS NULL OR junk_type NOT IN ('NO_NUMBER', 'SHORT_NUMBER'))
+        AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
+    """)
+    suspend fun countNonWhatsApp(): Int
 
     @Query("SELECT COUNT(*) FROM contacts WHERE is_telegram = 1")
     suspend fun countTelegram(): Int
@@ -314,7 +337,17 @@ interface ContactDao {
     suspend fun getContactsBySimilarNameKey(key: String): List<LocalContact>
 
     // --- ID Lists ---
-    @Query("SELECT id FROM contacts WHERE is_whatsapp = 0")
+    @Query("""
+        SELECT id FROM contacts
+        WHERE is_whatsapp = 0
+        AND TRIM(raw_numbers) != ''
+        AND is_sensitive = 0
+        AND CAST(id AS TEXT) NOT IN (SELECT id FROM ignored_contacts)
+        AND TRIM(raw_numbers) NOT LIKE '*%'
+        AND TRIM(raw_numbers) NOT LIKE '#%'
+        AND (junk_type IS NULL OR junk_type NOT IN ('NO_NUMBER', 'SHORT_NUMBER'))
+        AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
+    """)
     suspend fun getNonWhatsAppContactIds(): List<Long>
 
     @Query("SELECT id FROM contacts WHERE is_junk = 1")
@@ -371,7 +404,17 @@ interface ContactDao {
     @Query("SELECT * FROM contacts WHERE is_telegram = 1")
     suspend fun getTelegramContactsSnapshot(): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_whatsapp = 0")
+    @Query("""
+        SELECT * FROM contacts
+        WHERE is_whatsapp = 0
+        AND TRIM(raw_numbers) != ''
+        AND is_sensitive = 0
+        AND CAST(id AS TEXT) NOT IN (SELECT id FROM ignored_contacts)
+        AND TRIM(raw_numbers) NOT LIKE '*%'
+        AND TRIM(raw_numbers) NOT LIKE '#%'
+        AND (junk_type IS NULL OR junk_type NOT IN ('NO_NUMBER', 'SHORT_NUMBER'))
+        AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
+    """)
     suspend fun getNonWhatsAppContactsSnapshot(): List<LocalContact>
 
     @Query("SELECT * FROM contacts WHERE is_junk = 1")

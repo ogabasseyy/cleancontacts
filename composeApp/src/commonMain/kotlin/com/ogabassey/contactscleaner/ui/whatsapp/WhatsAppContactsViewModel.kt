@@ -161,9 +161,7 @@ class WhatsAppContactsViewModel private constructor(
                 // Fetch ALL pages instead of truncating at the first 500 contacts
                 val response = source.api.getAllContacts(deviceId)
                 if (response.success) {
-                    val totalPhoneContacts = source.dao.countTotal()
-                    val phoneWhatsAppCount = source.dao.countWhatsApp()
-                    val nonWhatsAppCount = (totalPhoneContacts - phoneWhatsAppCount).coerceAtLeast(0)
+                    val nonWhatsAppCount = source.dao.countNonWhatsApp()
                     val syncPlan = buildNameSyncPlan(source, response.contacts)
 
                     _state.update {
@@ -256,9 +254,7 @@ class WhatsAppContactsViewModel private constructor(
                 }
 
                 val refreshedPlan = buildNameSyncPlan(source, loaded.contacts)
-                val totalPhoneContacts = source.dao.countTotal()
-                val phoneWhatsAppCount = source.dao.countWhatsApp()
-                val nonWhatsAppCount = (totalPhoneContacts - phoneWhatsAppCount).coerceAtLeast(0)
+                val nonWhatsAppCount = source.dao.countNonWhatsApp()
 
                 _state.update { current ->
                     if (current is WhatsAppContactsState.Loaded) {

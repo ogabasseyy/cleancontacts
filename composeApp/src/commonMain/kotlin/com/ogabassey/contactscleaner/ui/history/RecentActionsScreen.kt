@@ -43,6 +43,38 @@ fun RecentActionsScreen(
     val actions by viewModel.actions.collectAsState()
     val undoState by viewModel.undoState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val trashSnapshots = remember(actions) { actions.filter { it.actionType == "TRASH" } }
+    val totalTrashContacts = remember(trashSnapshots) { trashSnapshots.sumOf { it.contacts.size } }
+
+    var showEmptyTrashDialog by remember { mutableStateOf(false) }
+    if (showEmptyTrashDialog && trashSnapshots.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showEmptyTrashDialog = false },
+            title = { Text("Empty Trash ($totalTrashContacts contacts)?") },
+            text = {
+                Text(
+                    "This permanently deletes $totalTrashContacts contacts across ${trashSnapshots.size} Trash " +
+                        "${if (trashSnapshots.size == 1) "batch" else "batches"} from your device and synced accounts. " +
+                        "Cleaner cannot undo this."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showEmptyTrashDialog = false
+                        viewModel.emptyAllTrash()
+                    }
+                ) {
+                    Text("Empty All Trash", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmptyTrashDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     var pending by remember { mutableStateOf<Snapshot?>(null) }
     pending?.let { batch ->
@@ -102,6 +134,20 @@ fun RecentActionsScreen(
                             contentDescription = "Back",
                             tint = Color.White
                         )
+                    }
+                },
+                actions = {
+                    if (trashSnapshots.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showEmptyTrashDialog = true },
+                            enabled = undoState !is UndoState.Loading
+                        ) {
+                            Text(
+                                "Empty Trash ($totalTrashContacts)",
+                                color = ErrorNeon,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -193,13 +239,13 @@ private fun ActionCard(
     isLoading: Boolean
 ) {
     val icon = when (snapshot.actionType) {
-        "DELETE" -> Icons.Default.Delete
+        "DELETE", "TRASH" -> Icons.Default.Delete
         "MERGE" -> Icons.Default.Refresh
         else -> Icons.Default.Refresh
     }
 
     val actionColor = when (snapshot.actionType) {
-        "DELETE" -> ErrorNeon
+        "DELETE", "TRASH" -> ErrorNeon
         "MERGE" -> PrimaryNeon
         else -> SecondaryNeon
     }

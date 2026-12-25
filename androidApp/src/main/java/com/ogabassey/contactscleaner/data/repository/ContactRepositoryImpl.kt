@@ -26,6 +26,7 @@ import com.ogabassey.contactscleaner.util.splitAndFilterNotBlank
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.withContext
 
 class ContactRepositoryImpl constructor(
     private val contactDao: ContactDao,
@@ -667,16 +668,16 @@ class ContactRepositoryImpl constructor(
         emit(finalStatus)
     }
 
-    override suspend fun getContactsAllSnapshot(): List<Contact> {
-        return contactDao.getAllContacts().map { it.toDomain() }
+    override suspend fun getContactsAllSnapshot(): List<Contact> = withContext(Dispatchers.IO) {
+        contactDao.getAllContacts().map { it.toDomain() }
     }
 
-    override suspend fun getContactsSnapshotByIds(ids: List<Long>): List<Contact> {
-        if (ids.isEmpty()) return emptyList()
-        return contactDao.getContactsByIds(ids).map { it.toDomain() }
+    override suspend fun getContactsSnapshotByIds(ids: List<Long>): List<Contact> = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext emptyList()
+        contactDao.getContactsByIds(ids).map { it.toDomain() }
     }
 
-    override suspend fun getContactsSnapshotByType(type: ContactType): List<Contact> {
+    override suspend fun getContactsSnapshotByType(type: ContactType): List<Contact> = withContext(Dispatchers.IO) {
         val entities = when (type) {
             ContactType.ALL -> contactDao.getAllContacts()
             ContactType.WHATSAPP -> contactDao.getWhatsAppContactsSnapshot()
@@ -713,10 +714,10 @@ class ContactRepositoryImpl constructor(
             domainContacts.add(entities[i].toDomain())
         }
         domainContacts.sortBy { it.name ?: "" }
-        return domainContacts
+        domainContacts
     }
 
-    override suspend fun updateScanResultSummary() {
+    override suspend fun updateScanResultSummary() = withContext(Dispatchers.IO) {
         Logger.d("ContactRepository", "Updating ScanResult Summary from DB (optimized single query)...")
 
         // 2026 Best Practice: Use consolidated getScanStats() query instead of 23 separate queries
@@ -724,7 +725,7 @@ class ContactRepositoryImpl constructor(
 
         if (stats.total == 0) {
             scanResultProvider.scanResult = null
-            return
+            return@withContext
         }
 
         val result = ScanResult(
@@ -822,14 +823,14 @@ class ContactRepositoryImpl constructor(
         }
     }
 
-    override suspend fun recalculateWhatsAppCounts() {
+    override suspend fun recalculateWhatsAppCounts() = withContext(Dispatchers.Default) {
         reapplyCachedWhatsAppFlags()
         updateScanResultSummary()
     }
 
-    private suspend fun reapplyCachedWhatsAppFlags(): Int {
+    private suspend fun reapplyCachedWhatsAppFlags(): Int = withContext(Dispatchers.Default) {
         val cachedWhatsAppResults = getValidCachedWhatsAppResults()
-        if (cachedWhatsAppResults.isEmpty()) return 0
+        if (cachedWhatsAppResults.isEmpty()) return@withContext 0
 
         var updatedCount = 0
         val batchSize = 500
@@ -852,10 +853,10 @@ class ContactRepositoryImpl constructor(
             offset += batchSize
         }
 
-        return updatedCount
+        updatedCount
     }
 
-    override suspend fun getUniquePhoneNumbersForWhatsAppAccuracy(): List<String> {
+    override suspend fun getUniquePhoneNumbersForWhatsAppAccuracy(): List<String> = withContext(Dispatchers.Default) {
         val numbers = LinkedHashSet<String>()
         val batchSize = 1000
         val totalContacts = contactDao.countTotal()
@@ -872,12 +873,12 @@ class ContactRepositoryImpl constructor(
             offset += batchSize
         }
 
-        return numbers.toList()
+        numbers.toList()
     }
 
-    override suspend fun applyWhatsAppAccuracyResults(results: Map<String, Boolean>): Int {
+    override suspend fun applyWhatsAppAccuracyResults(results: Map<String, Boolean>): Int = withContext(Dispatchers.Default) {
         val normalizedResults = WhatsAppAccuracyMatcher.normalizeResults(results)
-        if (normalizedResults.isEmpty()) return 0
+        if (normalizedResults.isEmpty()) return@withContext 0
 
         var updatedCount = 0
         val batchSize = 500
@@ -906,7 +907,7 @@ class ContactRepositoryImpl constructor(
         }
 
         updateScanResultSummary()
-        return updatedCount
+        updatedCount
     }
 
     override suspend fun clearWhatsAppFlags() {

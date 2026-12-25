@@ -125,11 +125,10 @@ fun ResultsScreen(
     // 2026 Best Practice: Track retry state for immediate UI feedback
     var isRetryingSync by remember { mutableStateOf(false) }
 
-    // Recalculate WhatsApp counts when sync completes, and clear retry state on any state change
+    // Clear retry state when sync state changes; WhatsAppLinkViewModel already recalculates counts on sync completion
     LaunchedEffect(syncState) {
-        // Clear retry flag when state changes (sync started, completed, or new error)
         isRetryingSync = false
-        if (syncState is SyncState.Complete) {
+        if (guest != null && syncState is SyncState.Complete) {
             viewModel.recalculateWhatsAppCounts()
         }
     }

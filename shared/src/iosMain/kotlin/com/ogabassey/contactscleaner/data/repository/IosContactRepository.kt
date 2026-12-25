@@ -889,10 +889,10 @@ class IosContactRepository(
      *
      * 2026 Best Practice: Process contacts in batches to prevent OOM on large datasets (50k+).
      */
-    override suspend fun recalculateWhatsAppCounts() {
+    override suspend fun recalculateWhatsAppCounts() = withContext(Dispatchers.Default) {
         if (whatsAppRepository == null) {
             Logger.e("Logger", "⚠️ WhatsApp repository not available for recalculation")
-            return
+            return@withContext
         }
 
         try {
@@ -900,7 +900,7 @@ class IosContactRepository(
             val cachedNumbers = whatsAppRepository.getCachedNumbers()
             if (cachedNumbers.isEmpty()) {
                 Logger.e("Logger", "⚠️ WhatsApp cache is empty, cannot recalculate")
-                return
+                return@withContext
             }
 
             Logger.d("Logger", "📱 Recalculating WhatsApp flags using ${cachedNumbers.size} cached numbers...")
@@ -976,11 +976,11 @@ class IosContactRepository(
         }
     }
 
-    override suspend fun applyWhatsAppAccuracyResults(results: Map<String, Boolean>): Int {
-        if (results.isEmpty()) return 0
+    override suspend fun applyWhatsAppAccuracyResults(results: Map<String, Boolean>): Int = withContext(Dispatchers.Default) {
+        if (results.isEmpty()) return@withContext 0
 
         val normalizedResults = WhatsAppAccuracyMatcher.normalizeResults(results)
-        if (normalizedResults.isEmpty()) return 0
+        if (normalizedResults.isEmpty()) return@withContext 0
 
         var updatedCount = 0
         val batchSize = 500
@@ -1009,7 +1009,7 @@ class IosContactRepository(
         }
 
         updateScanResultSummary()
-        return updatedCount
+        updatedCount
     }
 
     override suspend fun clearWhatsAppFlags() {

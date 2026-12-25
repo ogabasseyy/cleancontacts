@@ -106,6 +106,7 @@ class WhatsAppLinkViewModel(
     private var wsJob: Job? = null
     private var syncJob: Job? = null
     private var accuracyJob: Job? = null
+    private var lastAppliedCacheSyncMillis: Long = 0L
 
     /**
      * Unique device/session ID for multi-session support.
@@ -187,13 +188,16 @@ class WhatsAppLinkViewModel(
     private suspend fun restoreCacheStateOrSync() {
         val meta = whatsAppRepository.getCacheMeta()
         if (meta != null && whatsAppRepository.isCacheValid()) {
-            contactRepository.recalculateWhatsAppCounts()
+            if (lastAppliedCacheSyncMillis != meta.lastFullSync) {
+                lastAppliedCacheSyncMillis = meta.lastFullSync
+                contactRepository.recalculateWhatsAppCounts()
+            }
             _syncState.value = SyncState.Complete(
                 totalCount = meta.totalCount,
                 businessCount = meta.businessCount,
                 personalCount = meta.personalCount
             )
-        } else {
+        } else if (syncJob?.isActive != true) {
             startWhatsAppSync()
         }
     }
@@ -396,6 +400,10 @@ class WhatsAppLinkViewModel(
                             )
                         }
                         is WhatsAppSyncProgress.Complete -> {
+                            val meta = whatsAppRepository.getCacheMeta()
+                            if (meta != null) {
+                                lastAppliedCacheSyncMillis = meta.lastFullSync
+                            }
                             contactRepository.recalculateWhatsAppCounts()
                             _syncState.value = SyncState.Complete(
                                 totalCount = progress.totalCount,

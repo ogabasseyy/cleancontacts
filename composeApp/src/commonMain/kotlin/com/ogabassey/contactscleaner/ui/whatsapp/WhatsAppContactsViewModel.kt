@@ -14,6 +14,7 @@ import com.ogabassey.contactscleaner.util.ExportFormat
 import com.ogabassey.contactscleaner.util.ExportUtils
 import com.russhwolf.settings.Settings
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,10 +22,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * State for WhatsApp contacts screen.
@@ -129,7 +132,9 @@ class WhatsAppContactsViewModel private constructor(
                 ContactsTab.PERSONAL -> state.contacts.filter { !it.isBusiness }
             }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val deviceId: String
         get() = live?.settings?.getStringOrNull(KEY_DEVICE_ID) ?: ""
@@ -194,10 +199,10 @@ class WhatsAppContactsViewModel private constructor(
     private suspend fun buildNameSyncPlan(
         source: Live,
         whatsAppContacts: List<WhatsAppContact>
-    ): WhatsAppNameSyncPlan {
+    ): WhatsAppNameSyncPlan = withContext(Dispatchers.Default) {
         val localContacts = source.dao.getAllContacts()
         val accountGroups = source.dao.getAccountGroups()
-        return WhatsAppNameSyncPlanner.plan(
+        WhatsAppNameSyncPlanner.plan(
             whatsAppContacts = whatsAppContacts,
             existingPhoneContacts = localContacts,
             accountGroups = accountGroups

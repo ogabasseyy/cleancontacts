@@ -12,9 +12,12 @@ import com.ogabassey.contactscleaner.domain.repository.WhatsAppDetectorRepositor
 import com.ogabassey.contactscleaner.domain.repository.WhatsAppSyncProgress
 import com.ogabassey.contactscleaner.util.extractDigits
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 
 /**
@@ -113,7 +116,7 @@ class WhatsAppDetectorRepositoryImpl(
         }
 
         emit(WhatsAppCheckProgress.Complete(allResults, whatsappCount))
-    }
+    }.flowOn(Dispatchers.Default)
 
     /**
      * Get all WhatsApp contacts with business detection.
@@ -123,7 +126,7 @@ class WhatsAppDetectorRepositoryImpl(
         return api.getContacts(userId)
     }
 
-    override suspend fun getAllContacts(userId: String): WhatsAppContactsResponse {
+    override suspend fun getAllContacts(userId: String): WhatsAppContactsResponse = withContext(Dispatchers.Default) {
         var offset = 0
         var totalCount = 0
         var hasMore = true
@@ -133,8 +136,8 @@ class WhatsAppDetectorRepositoryImpl(
         while (hasMore) {
             val response = api.getContacts(userId, limit = PAGE_SIZE, offset = offset)
             if (!response.success) {
-                return if (allContacts.isEmpty()) {
-                    response
+                if (allContacts.isEmpty()) {
+                    return@withContext response
                 } else {
                     break
                 }
@@ -157,7 +160,7 @@ class WhatsAppDetectorRepositoryImpl(
 
         val businessCount = allContacts.count { it.isBusiness }
         val personalCount = allContacts.size - businessCount
-        return WhatsAppContactsResponse(
+        WhatsAppContactsResponse(
             success = true,
             userId = userId,
             total = allContacts.size,
@@ -265,7 +268,7 @@ class WhatsAppDetectorRepositoryImpl(
             cacheDao.setSyncInProgress(false)
             emit(WhatsAppSyncProgress.Error(e.message ?: "Sync failed"))
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
     override suspend fun getCachedNumbers(): Set<String> {
         return cacheDao?.getAllNumbers()?.toSet() ?: emptySet()
@@ -336,8 +339,8 @@ class WhatsAppDetectorRepositoryImpl(
         replaceCacheWithAccuracyResults(numbers.associateWith { true })
     }
 
-    override suspend fun replaceCacheWithAccuracyResults(results: Map<String, Boolean>) {
-        val dao = cacheDao ?: return
+    override suspend fun replaceCacheWithAccuracyResults(results: Map<String, Boolean>) = withContext(Dispatchers.Default) {
+        val dao = cacheDao ?: return@withContext
         val now = Clock.System.now().toEpochMilliseconds()
         val existingBusinessNumbers = dao.getBusinessNumbers().toSet()
         val normalizedResults = LinkedHashMap<String, Boolean>()

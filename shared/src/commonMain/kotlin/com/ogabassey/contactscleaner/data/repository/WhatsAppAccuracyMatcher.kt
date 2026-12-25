@@ -116,6 +116,21 @@ object WhatsAppAccuracyMatcher {
             val trimmed = part.trim()
             if (trimmed.isEmpty()) continue
 
+            // Fast path 1: Already explicit international E.164 (+...) -> skip libphonenumber parse
+            if (trimmed[0] == '+') {
+                val intlDigits = trimmed.extractDigits()
+                if (intlDigits.length in 8..15 && !intlDigits.startsWith('0')) {
+                    numbers.add(intlDigits)
+                    continue
+                }
+            }
+
+            // Fast path 2: Single number whose E.164 is already known on contact.normalizedNumber
+            if (parts.size == 1 && contactNormDigits != null) {
+                numbers.add(contactNormDigits)
+                continue
+            }
+
             val normalizedPartDigits = normalizer
                 ?.invoke(trimmed)
                 ?.extractDigits()
@@ -164,16 +179,29 @@ object WhatsAppAccuracyMatcher {
                 if (trimmed.isEmpty()) continue
 
                 val candidates = LinkedHashSet<String>(3)
-                val normalizedPartDigits = normalizer
-                    ?.invoke(trimmed)
-                    ?.extractDigits()
-                    ?.takeIf { it.length in 8..15 && !it.startsWith('0') }
-                if (normalizedPartDigits != null) {
-                    candidates.add(normalizedPartDigits)
-                    if (normalizedPartDigits == contactNormDigits) usedContactNorm = true
+                val rawDigits = trimmed.extractDigits()
+
+                if (trimmed[0] == '+') {
+                    // Explicit international format: rawDigits is already E.164 digits
+                    if (rawDigits.length in 8..15 && !rawDigits.startsWith('0')) {
+                        candidates.add(rawDigits)
+                        if (rawDigits == contactNormDigits) usedContactNorm = true
+                    }
+                } else if (parts.size == 1 && contactNormDigits != null) {
+                    // Single-number contact with pre-computed E.164 normalizedNumber
+                    candidates.add(contactNormDigits)
+                    usedContactNorm = true
+                } else {
+                    val normalizedPartDigits = normalizer
+                        ?.invoke(trimmed)
+                        ?.extractDigits()
+                        ?.takeIf { it.length in 8..15 && !it.startsWith('0') }
+                    if (normalizedPartDigits != null) {
+                        candidates.add(normalizedPartDigits)
+                        if (normalizedPartDigits == contactNormDigits) usedContactNorm = true
+                    }
                 }
 
-                val rawDigits = trimmed.extractDigits()
                 if (rawDigits.startsWith('0') && contactNormDigits != null && parts.size == 1) {
                     candidates.add(contactNormDigits)
                     usedContactNorm = true

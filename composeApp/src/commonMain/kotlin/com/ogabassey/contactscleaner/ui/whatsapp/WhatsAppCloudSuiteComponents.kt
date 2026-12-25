@@ -30,6 +30,16 @@ import com.ogabassey.contactscleaner.domain.model.NicknameUpgradeCandidate
 import com.ogabassey.contactscleaner.domain.model.WhatsAppCloudSuitePlan
 import com.ogabassey.contactscleaner.ui.theme.*
 import com.ogabassey.contactscleaner.util.formatWithCommas
+import com.ogabassey.contactscleaner.util.isIOS
+
+private fun ContactBusinessEnrichment.visibleFieldSummaryLabels(ios: Boolean = isIOS): List<String> =
+    fieldSummaryLabels.filterNot { label ->
+        ios && (
+            label.equals("Bio", ignoreCase = true) ||
+                label.equals("Description", ignoreCase = true) ||
+                label.equals("Note", ignoreCase = true)
+            )
+    }
 
 /**
  * Status banner + interactive action cards for the 4 WhatsApp Cloud Suite superpowers:
@@ -165,13 +175,16 @@ fun WhatsAppCloudSuiteToolbox(
             )
         }
 
-        if (plan.businessEnrichments.isNotEmpty()) {
+        val eligibleBusinessEnrichments = plan.businessEnrichments.filter {
+            it.visibleFieldSummaryLabels().isNotEmpty()
+        }
+        if (eligibleBusinessEnrichments.isNotEmpty()) {
             CloudSuiteToolRow(
                 icon = Icons.Default.Storefront,
                 accentColor = SecondaryNeon,
                 title = "Enrich Contacts with Business Profiles",
                 subtitle = "Auto-fill missing company, category, email, website & address",
-                badgeCount = plan.businessEnrichments.size,
+                badgeCount = eligibleBusinessEnrichments.size,
                 onClick = onOpenBusinessEnrichment
             )
         }
@@ -191,14 +204,14 @@ fun WhatsAppCloudSuiteToolbox(
 
         if (plan.deadSecondaryNumbers.isNotEmpty()) {
             val subtitle = if (plan.verifiedDeadSecondaryCount > 0) {
-                "${plan.verifiedDeadSecondaryCount.formatWithCommas()} confirmed dead secondary numbers ready to prune"
+                "${plan.verifiedDeadSecondaryCount.formatWithCommas()} secondary numbers not registered on WhatsApp (keep office landlines & voice-only SIMs)"
             } else {
-                "Review secondary numbers not seen in WhatsApp chats (keeps active number)"
+                "Review secondary numbers not registered on WhatsApp (keep office landlines & voice-only SIMs)"
             }
             CloudSuiteToolRow(
                 icon = Icons.AutoMirrored.Filled.PhoneMissed,
                 accentColor = WarningNeon,
-                title = "Clean Dead Secondary Numbers",
+                title = "Clean Secondary Numbers",
                 subtitle = subtitle,
                 badgeCount = plan.deadSecondaryNumbers.size,
                 onClick = onOpenDeadNumbers
@@ -288,8 +301,7 @@ fun NicknameUpgradeReviewDialog(
     onConfirm: (Set<Long>) -> Unit
 ) {
     val defaultSelection = remember(candidates) {
-        val placeholders = candidates.filter { it.isGenericPlaceholder }.map { it.contactId }.toSet()
-        if (placeholders.isNotEmpty()) placeholders else candidates.map { it.contactId }.toSet()
+        candidates.filter { it.isGenericPlaceholder }.map { it.contactId }.toSet()
     }
     var selectedIds by remember(candidates) { mutableStateOf(defaultSelection) }
 
@@ -406,8 +418,11 @@ fun BusinessEnrichmentReviewDialog(
     onDismiss: () -> Unit,
     onConfirm: (Set<Long>) -> Unit
 ) {
-    var selectedIds by remember(enrichments) {
-        mutableStateOf(enrichments.map { it.contactId }.toSet())
+    val visibleEnrichments = remember(enrichments) {
+        enrichments.filter { it.visibleFieldSummaryLabels().isNotEmpty() }
+    }
+    var selectedIds by remember(visibleEnrichments) {
+        mutableStateOf(visibleEnrichments.map { it.contactId }.toSet())
     }
 
     AlertDialog(
@@ -422,20 +437,24 @@ fun BusinessEnrichmentReviewDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Adds missing company, category, email, website, address, and bio from WhatsApp Business without overwriting existing fields.",
+                    if (isIOS) {
+                        "Adds missing company, category, email, website, and address from WhatsApp Business without overwriting existing fields."
+                    } else {
+                        "Adds missing company, category, email, website, address, and bio from WhatsApp Business without overwriting existing fields."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMedium
                 )
                 Row {
                     TextButton(
                         onClick = {
-                            selectedIds = if (selectedIds.size == enrichments.size) emptySet()
-                            else enrichments.map { it.contactId }.toSet()
+                            selectedIds = if (selectedIds.size == visibleEnrichments.size) emptySet()
+                            else visibleEnrichments.map { it.contactId }.toSet()
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            if (selectedIds.size == enrichments.size) "Clear All" else "Select All",
+                            if (selectedIds.size == visibleEnrichments.size) "Clear All" else "Select All",
                             color = SecondaryNeon,
                             style = MaterialTheme.typography.labelMedium
                         )
@@ -445,8 +464,9 @@ fun BusinessEnrichmentReviewDialog(
                     modifier = Modifier.heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(enrichments, key = { it.contactId }) { item ->
+                    items(visibleEnrichments, key = { it.contactId }) { item ->
                         val checked = item.contactId in selectedIds
+                        val visibleLabels = item.visibleFieldSummaryLabels()
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = SpaceBlack.copy(alpha = 0.65f),
@@ -476,7 +496,7 @@ fun BusinessEnrichmentReviewDialog(
                                         fontWeight = FontWeight.Medium
                                     )
                                     Text(
-                                        text = "+ " + item.fieldSummaryLabels.joinToString(", "),
+                                        text = "+ " + visibleLabels.joinToString(", "),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = SecondaryNeon
                                     )
@@ -610,13 +630,13 @@ fun DeadSecondaryNumbersReviewDialog(
     onDismiss: () -> Unit,
     onConfirm: (Set<Long>) -> Unit
 ) {
-    // Safety-first: only pre-select secondary numbers explicitly verified inactive by Improve Accuracy
+    // Safety-first: never pre-select secondary numbers for deletion by default
     var selectedIds by remember(candidates) {
-        mutableStateOf(
-            candidates.filter { it.verifiedInactiveByCloudCheck }.map { it.contactId }.toSet()
-        )
+        mutableStateOf(emptySet<Long>())
     }
-    val hasUnverified = remember(candidates) { candidates.any { !it.verifiedInactiveByCloudCheck } }
+    val verifiedIds = remember(candidates) {
+        candidates.filter { it.verifiedInactiveByCloudCheck }.map { it.contactId }.toSet()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -630,40 +650,43 @@ fun DeadSecondaryNumbersReviewDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Keeps every active WhatsApp number untouched and removes dead secondary numbers. Undo anytime in History.",
+                    "Keeps every active WhatsApp number untouched and removes selected secondary numbers not registered on WhatsApp. Undo anytime in History.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMedium
                 )
-                if (hasUnverified) {
-                    Text(
-                        "Tip: Only numbers confirmed inactive by Improve Accuracy are pre-selected.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = WarningNeon
-                    )
-                }
+                Text(
+                    "Note: Keep office landlines, home lines, and voice-only SIMs unchecked.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = WarningNeon
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (candidates.any { it.verifiedInactiveByCloudCheck }) {
+                    if (verifiedIds.isNotEmpty()) {
                         TextButton(
                             onClick = {
-                                selectedIds = candidates.filter { it.verifiedInactiveByCloudCheck }.map { it.contactId }.toSet()
+                                selectedIds = verifiedIds
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                         ) {
-                            Text("Verified Dead Only", color = PrimaryNeon, style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                "Select Verified Non-WhatsApp",
+                                color = PrimaryNeon,
+                                style = MaterialTheme.typography.labelMedium
+                            )
                         }
                     }
-                    TextButton(
-                        onClick = {
-                            selectedIds = if (selectedIds.size == candidates.size) emptySet()
-                            else candidates.map { it.contactId }.toSet()
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            if (selectedIds.size == candidates.size) "Clear All" else "Select All",
-                            color = SecondaryNeon,
-                            style = MaterialTheme.typography.labelMedium
-                        )
+                    if (selectedIds.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                selectedIds = emptySet()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                "Clear All",
+                                color = SecondaryNeon,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
                     }
                 }
                 LazyColumn(

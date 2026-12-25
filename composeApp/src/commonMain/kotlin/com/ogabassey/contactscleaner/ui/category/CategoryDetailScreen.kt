@@ -40,7 +40,6 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import com.ogabassey.contactscleaner.domain.model.Contact
 import com.ogabassey.contactscleaner.domain.model.ContactType
 import com.ogabassey.contactscleaner.domain.model.DuplicateGroupSummary
-import com.ogabassey.contactscleaner.ui.components.BackgroundOperationOverlay
 import com.ogabassey.contactscleaner.ui.components.VerticalScrollBar
 import com.ogabassey.contactscleaner.ui.components.glassy
 import com.ogabassey.contactscleaner.ui.theme.*
@@ -232,7 +231,17 @@ fun CategoryDetailScreen(
         }
     }
 
-    val displayCount = if (isPagedMode) categoryCount else contacts.size
+    val refreshState = lazyPagingItems.loadState.refresh
+    val appendFinishedEmpty = refreshState is LoadState.NotLoading &&
+        lazyPagingItems.loadState.append.endOfPaginationReached &&
+        lazyPagingItems.itemCount == 0
+    val awaitingInitialPage = categoryCount > 0 &&
+        lazyPagingItems.itemCount == 0 &&
+        !appendFinishedEmpty &&
+        (refreshState is LoadState.Loading || refreshState is LoadState.NotLoading)
+    val effectivePagedCount = if (appendFinishedEmpty) 0 else categoryCount
+
+    val displayCount = if (isPagedMode) effectivePagedCount else contacts.size
     val countLabel = if (isDuplicateType) {
         "${duplicateGroups.size} Groups"
     } else {
@@ -323,7 +332,7 @@ fun CategoryDetailScreen(
                     hasActionItems = if (isDuplicateType) {
                         duplicateGroups.isNotEmpty()
                     } else if (isPagedMode) {
-                        categoryCount > 0
+                        effectivePagedCount > 0
                     } else {
                         contacts.isNotEmpty()
                     },
@@ -368,14 +377,8 @@ fun CategoryDetailScreen(
                             }
                         }
                         isPagedMode -> {
-                            val refreshState = lazyPagingItems.loadState.refresh
-                            val awaitingInitialPage = categoryCount > 0 &&
-                                lazyPagingItems.itemCount == 0 &&
-                                (refreshState is LoadState.Loading ||
-                                    (refreshState is LoadState.NotLoading &&
-                                        !refreshState.endOfPaginationReached))
                             when {
-                                categoryCount == 0 && refreshState !is LoadState.Error -> {
+                                effectivePagedCount == 0 && refreshState !is LoadState.Error -> {
                                     EmptyCategoryState(type = type, accentColor = accentColor)
                                 }
                                 awaitingInitialPage -> {
@@ -1110,13 +1113,6 @@ fun CategoryDetailScreen(
             }
         )
     }
-
-    // 2026 Best Practice: Background operation overlay with minimize-to-bubble support
-    // Shows streaming progress for bulk operations (fix all, merge all, delete all)
-    BackgroundOperationOverlay(
-        operations = viewModel.operations,
-        onRescan = onNavigateToResultsWithRescan
-    )
 }
 
 @Composable

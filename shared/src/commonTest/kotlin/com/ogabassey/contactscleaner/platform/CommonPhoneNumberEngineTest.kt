@@ -1,5 +1,8 @@
 package com.ogabassey.contactscleaner.platform
 
+import com.ogabassey.contactscleaner.util.decodeRawContactList
+import com.ogabassey.contactscleaner.util.encodeRawContactList
+import com.ogabassey.contactscleaner.util.hasDialPauseOrExtension
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -313,5 +316,131 @@ class CommonPhoneNumberEngineTest {
             countryNameProvider = { "" }
         )
         assertEquals("Germany (+49)", fallbackName)
+    }
+
+    @Test
+    fun `handles dial pauses and extensions safely without overwriting extensions in format issues`() {
+        assertTrue("+1 (202) 555-0146,102#".hasDialPauseOrExtension())
+        assertTrue("(202) 555-0146;102".hasDialPauseOrExtension())
+        assertTrue("202-555-0146 ext. 102".hasDialPauseOrExtension())
+        assertTrue("202-555-0146 x102".hasDialPauseOrExtension())
+        assertTrue("202-555-0146#102".hasDialPauseOrExtension())
+        assertFalse("+1 (202) 555-0146".hasDialPauseOrExtension())
+
+        // Format standardization MUST return null so extensions are never stripped from contacts
+        assertNull(CommonPhoneNumberEngine.analyzeFormatIssue("202-555-0146,102#", "US"))
+        assertNull(CommonPhoneNumberEngine.analyzeFormatIssue("2348031234567,102", "NG"))
+        assertNull(CommonPhoneNumberEngine.analyzeFormatIssue("0803 123 4567;99", "NG"))
+        assertNull(CommonPhoneNumberEngine.analyzeFormatIssue("202-555-0146 ext 102", "US"))
+        assertNull(CommonPhoneNumberEngine.analyzeFormatIssue("202-555-0146 x102", "US"))
+
+        // E.164 normalization and validation strip post-dial suffix cleanly for duplicate/WhatsApp matching
+        assertEquals("+12025550146", CommonPhoneNumberEngine.normalizeToE164("+1 (202) 555-0146,102#", "US"))
+        assertEquals("+12025550146", CommonPhoneNumberEngine.normalizeToE164("(202) 555-0146 ext. 102", "US"))
+        assertEquals("+12025550146", CommonPhoneNumberEngine.normalizeToE164("202-555-0146;102", "US"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("+1 (202) 555-0146,102#", "ZZ"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("(202) 555-0146 ext 102", "US"))
+    }
+
+    @Test
+    fun `encodes and decodes raw contact lists safely across dial pauses and legacy comma strings`() {
+        val singleWithPause = listOf("+1 (202) 555-0146,102#")
+        val encodedSingle = encodeRawContactList(singleWithPause)
+        assertTrue(encodedSingle.contains('\n'))
+        assertEquals(singleWithPause, encodedSingle.decodeRawContactList())
+
+        val multiWithPause = listOf("+1 (202) 555-0146,102#", "+1 202 555 0199")
+        val encodedMulti = encodeRawContactList(multiWithPause)
+        assertEquals(multiWithPause, encodedMulti.decodeRawContactList())
+
+        // Legacy comma-encoded strings
+        assertEquals(
+            listOf("+1 (202) 555-0146,102#"),
+            "+1 (202) 555-0146,102#".decodeRawContactList()
+        )
+        assertEquals(
+            listOf("+1 (202) 555-0146,,102#"),
+            "+1 (202) 555-0146,,102#".decodeRawContactList()
+        )
+        assertEquals(
+            listOf("+2348031112222", "+2348093334444"),
+            "+2348031112222,+2348093334444".decodeRawContactList()
+        )
+        assertEquals(
+            listOf("ada@example.com", "work@example.com"),
+            "ada@example.com, work@example.com".decodeRawContactList()
+        )
+    }
+
+    @Test
+    fun `supports Gabon, Slovakia, Lithuania dual trunk, Vatican City, Monaco, fixed lines, and +590 or new CA NPAs`() {
+        // Gabon (GA): keeps mandatory leading '0' (8 digits)
+        assertEquals("+24106031234", CommonPhoneNumberEngine.normalizeToE164("06 03 12 34", "GA"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("06 03 12 34", "GA"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("+24106031234", "ZZ"))
+        assertEquals("+24106031234", CommonPhoneNumberEngine.analyzeFormatIssue("06 03 12 34", "GA")?.normalizedNumber)
+
+        // Slovakia (SK): trunk prefix "0"
+        assertEquals("+421905123456", CommonPhoneNumberEngine.normalizeToE164("0905 123 456", "SK"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("0905 123 456", "SK"))
+        assertEquals("+421905123456", CommonPhoneNumberEngine.analyzeFormatIssue("0905 123 456", "SK")?.normalizedNumber)
+
+        // Lithuania (LT): accepts both "0" and legacy "8" trunk prefixes
+        assertEquals("+37061234567", CommonPhoneNumberEngine.normalizeToE164("0 612 34567", "LT"))
+        assertEquals("+37061234567", CommonPhoneNumberEngine.normalizeToE164("8 612 34567", "LT"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("061234567", "LT"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("861234567", "LT"))
+        assertEquals("+37061234567", CommonPhoneNumberEngine.analyzeFormatIssue("061234567", "LT")?.normalizedNumber)
+        assertEquals("+37061234567", CommonPhoneNumberEngine.analyzeFormatIssue("861234567", "LT")?.normalizedNumber)
+
+        // Vatican City (VA) under +39 06698...
+        assertEquals("VA", CommonPhoneNumberEngine.getRegionCode("+390669812345", "ZZ"))
+        assertEquals("IT", CommonPhoneNumberEngine.getRegionCode("+390612345678", "ZZ"))
+        assertEquals("+390669812345", CommonPhoneNumberEngine.normalizeToE164("06 698 12345", "VA"))
+        assertEquals("VA", CommonPhoneNumberEngine.analyzeFormatIssue("0669812345", "IT")?.regionCode)
+
+        // Monaco (MC): 8..9 digits + optional '0' trunk on 10-digit 06... mobile
+        assertEquals("+37793152600", CommonPhoneNumberEngine.normalizeToE164("93 15 26 00", "MC"))
+        assertEquals("+377612345678", CommonPhoneNumberEngine.normalizeToE164("06 12 34 56 78", "MC"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("06 12 34 56 78", "MC"))
+        assertEquals("+377612345678", CommonPhoneNumberEngine.analyzeFormatIssue("06 12 34 56 78", "MC")?.normalizedNumber)
+
+        // Fixed-line ranges: DZ (8..9), PE (8..9), BG (7..9), ZW (7..9), BD (8..10)
+        assertEquals("+21321123456", CommonPhoneNumberEngine.normalizeToE164("021 12 34 56", "DZ"))
+        assertEquals("+5112345678", CommonPhoneNumberEngine.normalizeToE164("01 234 5678", "PE"))
+        assertEquals("+3592123456", CommonPhoneNumberEngine.normalizeToE164("02 123 456", "BG"))
+        assertEquals("+2632421234", CommonPhoneNumberEngine.normalizeToE164("024 21234", "ZW"))
+        assertEquals("+88029123456", CommonPhoneNumberEngine.normalizeToE164("02 9123456", "BD"))
+
+        // New Canadian NPAs (257, 942, 600, 622, 633)
+        for (npa in listOf("257", "942", "600", "622", "633")) {
+            assertEquals("CA", CommonPhoneNumberEngine.getRegionCode("+1${npa}5550123", "ZZ"))
+        }
+
+        // +590 disambiguation (GP, BL, MF)
+        assertEquals("GP", CommonPhoneNumberEngine.getRegionCode("+590590201234", "ZZ"))
+        assertEquals("BL", CommonPhoneNumberEngine.getRegionCode("+590590271234", "ZZ"))
+        assertEquals("MF", CommonPhoneNumberEngine.getRegionCode("+590590771234", "ZZ"))
+    }
+
+    @Test
+    fun `prevents Italian 39x WindTre mobile self-cannibalization and strips redundant trunk zero after plus`() {
+        // 10-digit Italian 392 mobile is local, NOT +39 + 8 digits
+        assertEquals("+393921234567", CommonPhoneNumberEngine.normalizeToE164("392 123 4567", "IT"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("392 123 4567", "IT"))
+        assertNull(CommonPhoneNumberEngine.analyzeFormatIssue("392 123 4567", "IT"))
+        assertNull(CommonPhoneNumberEngine.analyzeFormatIssue("390 123 4567", "IT"))
+
+        // Genuine bare +39 international numbers on IT still normalize & detect missing '+'
+        assertEquals("+393921234567", CommonPhoneNumberEngine.analyzeFormatIssue("39 392 123 4567", "IT")?.normalizedNumber)
+        assertEquals("+390212345678", CommonPhoneNumberEngine.analyzeFormatIssue("39 02 1234 5678", "IT")?.normalizedNumber)
+
+        // Explicit '+' handling: reject +0... or invalid lengths, and strip redundant trunk '0' after calling code
+        assertEquals("08031234567", CommonPhoneNumberEngine.normalizeToE164("+08031234567", "NG"))
+        assertEquals("123", CommonPhoneNumberEngine.normalizeToE164("+123", "US"))
+        assertEquals("1234567890123456", CommonPhoneNumberEngine.normalizeToE164("+1234567890123456", "US"))
+        assertEquals("+2348031234567", CommonPhoneNumberEngine.normalizeToE164("+234 0803 123 4567", "NG"))
+        assertEquals("+447700900123", CommonPhoneNumberEngine.normalizeToE164("+44 (0) 7700 900123", "GB"))
+        assertEquals("+491701234567", CommonPhoneNumberEngine.normalizeToE164("+49 (0) 170 1234567", "DE"))
     }
 }

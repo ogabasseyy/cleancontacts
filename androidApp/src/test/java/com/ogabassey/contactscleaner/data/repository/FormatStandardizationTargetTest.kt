@@ -54,4 +54,27 @@ class FormatStandardizationTargetTest {
         assertNull(hashTarget)
         assertNull(starTarget)
     }
+
+    @Test
+    fun `skips numbers with dial pauses or post-dial extensions`() {
+        val dialPauseCases = listOf(
+            "08079182146,123",
+            "08079182146,,123#",
+            "08079182146;456",
+            "08079182146#102",
+            "(202) 555-0118 ext 102",
+            "(202) 555-0118 ext. 45",
+            "2348079182146 x99",
+            "2348079182146x99"
+        )
+
+        for (rawNumber in dialPauseCases) {
+            val target = FormatStandardizationTarget.resolve(
+                rawNumber = rawNumber,
+                providerNormalizedNumber = "+2348079182146",
+                detectMissingPlus = { error("detector should not be called for $rawNumber") }
+            )
+            assertNull("Expected null target for $rawNumber", target)
+        }
+    }
 }

@@ -28,6 +28,19 @@ import platform.Foundation.NSString
 import platform.Foundation.create
 
 /**
+ * Deterministic 63-bit positive FNV-1a contact ID derived from an iOS CNContact identifier.
+ * Eliminates 31-bit String.hashCode() birthday collisions across 50k+ contacts.
+ */
+internal fun stableContactId(identifier: String): Long {
+    var hash = -3750763034362895579L // FNV-1a 64-bit offset basis (0xcbf29ce484222325)
+    for (i in identifier.indices) {
+        hash = hash xor identifier[i].code.toLong()
+        hash *= 1099511628211L // FNV-1a 64-bit prime
+    }
+    return (hash ushr 1).coerceAtLeast(1L)
+}
+
+/**
  * iOS contacts data source using CNContactStore.
  *
  * 2026 KMP Best Practice: Platform-specific data source for iOS.
@@ -35,6 +48,29 @@ import platform.Foundation.create
 @OptIn(ExperimentalForeignApi::class, kotlinx.cinterop.BetaInteropApi::class)
 class IosContactsSource {
     private val contactStore = CNContactStore()
+
+    private companion object {
+        const val MAX_IOS_BATCH_SIZE = 200
+    }
+
+    private data class PendingContactMutation(
+        val original: CNContact,
+        val applyMutation: (CNMutableContact) -> Unit
+    )
+
+    private val contactKeysToFetch = listOf(
+        CNContactIdentifierKey,
+        CNContactNamePrefixKey,
+        CNContactGivenNameKey,
+        CNContactMiddleNameKey,
+        CNContactFamilyNameKey,
+        CNContactNameSuffixKey,
+        CNContactNicknameKey,
+        CNContactOrganizationNameKey,
+        CNContactPhoneNumbersKey,
+        CNContactEmailAddressesKey,
+        CNContactInstantMessageAddressesKey
+    )
 
     private fun sanitizePlatformUid(platformUid: String): String {
         return when {
@@ -108,19 +144,9 @@ class IosContactsSource {
                 }
             }
 
-            // Keys we need for the contacts (keep minimal set that works reliably)
-            val keysToFetch = listOf(
-                CNContactIdentifierKey,
-                CNContactGivenNameKey,
-                CNContactFamilyNameKey,
-                CNContactMiddleNameKey,
-                CNContactPhoneNumbersKey,
-                CNContactEmailAddressesKey,
-                CNContactInstantMessageAddressesKey,
-                CNContactOrganizationNameKey
-            )
+            val seenIdentifiers = HashSet<String>()
 
-            // Iterate each container and fetch its contacts
+            // Iterate each container and fetch its raw non-unified contacts
             for (container in containers) {
                 // Determine Account Name & Type from Container (handle nulls)
                 val safeAccountName = container.name
@@ -141,9 +167,9 @@ class IosContactsSource {
                 }
 
                 val predicate = CNContact.predicateForContactsInContainerWithIdentifier(container.identifier)
-                val request = CNContactFetchRequest(keysToFetch = keysToFetch)
+                val request = CNContactFetchRequest(keysToFetch = contactKeysToFetch)
                 request.predicate = predicate
-                request.unifyResults = true // We still want unified view within the container context
+                request.unifyResults = false
 
                 memScoped {
                     val errorPtr = alloc<ObjCObjectVar<NSError?>>()
@@ -152,8 +178,10 @@ class IosContactsSource {
                         error = errorPtr.ptr
                     ) { cnContact, _ ->
                         cnContact?.let {
-                            val contact = cnContactToContact(it, refinedAccountType, safeAccountName)
-                            contacts.add(contact)
+                            if (seenIdentifiers.add(it.identifier)) {
+                                val contact = cnContactToContact(it, refinedAccountType, safeAccountName)
+                                contacts.add(contact)
+                            }
                         }
                     }
 
@@ -178,14 +206,27 @@ class IosContactsSource {
      * Convert a CNContact to our domain Contact model.
      */
     private fun cnContactToContact(
-        cnContact: CNContact, 
-        accountType: String, 
+        cnContact: CNContact,
+        accountType: String,
         accountName: String
     ): Contact {
         val identifier = cnContact.identifier
+        val namePrefix = cnContact.namePrefix
         val givenName = cnContact.givenName
+        val middleName = cnContact.middleName
         val familyName = cnContact.familyName
-        val displayName = buildDisplayName(givenName, familyName)
+        val nameSuffix = cnContact.nameSuffix
+        val organizationName = cnContact.organizationName
+        val nickname = cnContact.nickname
+        val displayName = buildDisplayName(
+            namePrefix = namePrefix,
+            givenName = givenName,
+            middleName = middleName,
+            familyName = familyName,
+            nameSuffix = nameSuffix,
+            organizationName = organizationName,
+            nickname = nickname
+        )
 
         // WhatsApp/Telegram Detection - check multiple sources
         var isWhatsApp = false
@@ -236,12 +277,12 @@ class IosContactsSource {
         }
 
         // 4. Check organization name (some synced contacts have app name as org)
-        val orgName = cnContact.organizationName.lowercase()
+        val orgName = organizationName.lowercase()
         if (orgName.contains("whatsapp")) isWhatsApp = true
         if (orgName.contains("telegram")) isTelegram = true
 
-        // Generate a numeric ID from the identifier string
-        val numericId = identifier.hashCode().toLong().let { if (it < 0) -it else it }
+        // Deterministic 63-bit positive ID from the CNContact identifier
+        val numericId = stableContactId(identifier)
 
         return Contact(
             id = numericId,
@@ -263,17 +304,139 @@ class IosContactsSource {
         )
     }
 
-    private fun buildDisplayName(givenName: String, familyName: String): String {
-        val rawName = when {
-            givenName.isNotBlank() && familyName.isNotBlank() -> "$givenName $familyName"
-            givenName.isNotBlank() -> givenName
-            familyName.isNotBlank() -> familyName
-            else -> ""
-        }.trim()
+    private fun buildDisplayName(
+        namePrefix: String,
+        givenName: String,
+        middleName: String,
+        familyName: String,
+        nameSuffix: String,
+        organizationName: String,
+        nickname: String
+    ): String {
+        val personalName = listOf(namePrefix, givenName, middleName, familyName, nameSuffix)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+            .trimStart('/')
+            .trim()
+        if (personalName.isNotEmpty()) return personalName
 
-        // 2026 Fix: Sanitize names starting with slashes (e.g., from certain sync sources or SIM imports)
-        // Use trimStart('/') to handle multiple leading slashes (e.g., "///John" -> "John")
-        return rawName.trimStart('/').trim()
+        val org = organizationName.trim().trimStart('/').trim()
+        if (org.isNotEmpty()) return org
+
+        return nickname.trim().trimStart('/').trim()
+    }
+
+    private fun fetchContactsForWriteChunked(
+        uids: Collection<String>,
+        keysToFetch: List<*>,
+        allowUnifiedFallback: Boolean = true
+    ): List<CNContact>? {
+        if (uids.isEmpty()) return emptyList()
+        val results = ArrayList<CNContact>(uids.size)
+        val seen = HashSet<String>(uids.size)
+
+        for (chunk in uids.distinct().chunked(MAX_IOS_BATCH_SIZE)) {
+            val chunkOk = memScoped {
+                val errorPtr = alloc<ObjCObjectVar<NSError?>>()
+                val request = CNContactFetchRequest(keysToFetch = keysToFetch)
+                request.predicate = CNContact.predicateForContactsWithIdentifiers(chunk)
+                request.unifyResults = false
+
+                contactStore.enumerateContactsWithFetchRequest(request, error = errorPtr.ptr) { card, _ ->
+                    if (card != null && seen.add(card.identifier)) {
+                        results.add(card)
+                    }
+                }
+                if (errorPtr.value != null) {
+                    Logger.e("IosContactsSource", "Error fetching contacts chunk: ${errorPtr.value?.localizedDescription}")
+                    return@memScoped false
+                }
+
+                if (allowUnifiedFallback) {
+                    val missing = chunk.filterNot { it in seen }
+                    if (missing.isNotEmpty()) {
+                        val fallbackErrPtr = alloc<ObjCObjectVar<NSError?>>()
+                        val unifiedFetched = contactStore.unifiedContactsMatchingPredicate(
+                            CNContact.predicateForContactsWithIdentifiers(missing),
+                            keysToFetch = keysToFetch,
+                            error = fallbackErrPtr.ptr
+                        )
+                        if (fallbackErrPtr.value == null) {
+                            unifiedFetched?.forEach { obj ->
+                                val cn = obj as? CNContact ?: return@forEach
+                                if (seen.add(cn.identifier)) {
+                                    results.add(cn)
+                                }
+                            }
+                        }
+                    }
+                }
+                true
+            }
+            if (!chunkOk) return null
+        }
+        return results
+    }
+
+    private fun fetchSingleContactForWrite(
+        platformUid: String,
+        keysToFetch: List<*>
+    ): CNContact? {
+        return fetchContactsForWriteChunked(
+            uids = listOf(platformUid),
+            keysToFetch = keysToFetch,
+            allowUnifiedFallback = true
+        )?.firstOrNull()
+    }
+
+    private fun executeBatchedMutations(mutations: List<PendingContactMutation>): Int {
+        if (mutations.isEmpty()) return 0
+        var savedCount = 0
+
+        for (chunk in mutations.chunked(MAX_IOS_BATCH_SIZE)) {
+            val batchSaved = memScoped {
+                val saveRequest = CNSaveRequest()
+                var addedInChunk = 0
+                for (mutation in chunk) {
+                    val mutable = mutation.original.mutableCopy() as? CNMutableContact ?: continue
+                    mutation.applyMutation(mutable)
+                    saveRequest.updateContact(mutable)
+                    addedInChunk++
+                }
+                if (addedInChunk == 0) return@memScoped false
+                val errorPtr = alloc<ObjCObjectVar<NSError?>>()
+                val ok = contactStore.executeSaveRequest(saveRequest, error = errorPtr.ptr)
+                ok && errorPtr.value == null
+            }
+
+            if (batchSaved) {
+                savedCount += chunk.size
+            } else {
+                // Per-contact fallback so a single read-only container contact does not abort the batch
+                for (mutation in chunk) {
+                    val singleSaved = memScoped {
+                        val mutable = mutation.original.mutableCopy() as? CNMutableContact ?: return@memScoped false
+                        mutation.applyMutation(mutable)
+                        val singleReq = CNSaveRequest()
+                        singleReq.updateContact(mutable)
+                        val errPtr = alloc<ObjCObjectVar<NSError?>>()
+                        val ok = contactStore.executeSaveRequest(singleReq, error = errPtr.ptr)
+                        if (!ok || errPtr.value != null) {
+                            Logger.w(
+                                "IosContactsSource",
+                                "Per-contact save skipped (likely read-only container): ${errPtr.value?.localizedDescription}"
+                            )
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    if (singleSaved) savedCount++
+                }
+            }
+        }
+        return savedCount
     }
 
     /**
@@ -287,43 +450,42 @@ class IosContactsSource {
         if (!ensureWritePermission()) return@withContext false
 
         try {
-            val saveRequest = CNSaveRequest()
-            
-            // 2026 Optimization: Fetch ONLY the contacts we want to delete using a predicate
-            val predicate = CNContact.predicateForContactsWithIdentifiers(uids)
-            val keysToFetch = listOf(CNContactIdentifierKey, CNContactGivenNameKey, CNContactFamilyNameKey,
-                CNContactMiddleNameKey, CNContactPhoneNumbersKey, CNContactEmailAddressesKey,
-                CNContactInstantMessageAddressesKey, CNContactOrganizationNameKey)
             val byUid = cards.associateBy { it.platform_uid }
-            memScoped {
-                val errorPtr = alloc<ObjCObjectVar<NSError?>>()
-                val contactsToDelete = mutableListOf<CNContact>()
-                val request = CNContactFetchRequest(keysToFetch = keysToFetch)
-                request.predicate = predicate
-                request.unifyResults = false
-                contactStore.enumerateContactsWithFetchRequest(request, error = errorPtr.ptr) { card, _ ->
-                    if (card != null) contactsToDelete.add(card)
-                }
-                if (errorPtr.value != null) {
-                    Logger.e("Logger", "Error fetching contacts for deletion: ${errorPtr.value?.localizedDescription}")
+            val originals = fetchContactsForWriteChunked(
+                uids = uids,
+                keysToFetch = contactKeysToFetch,
+                allowUnifiedFallback = false
+            ) ?: return@withContext false
+
+            if (originals.size != uids.size || originals.map { it.identifier }.toSet() != uids.toSet()) {
+                return@withContext false
+            }
+
+            for (cnContact in originals) {
+                val old = byUid[cnContact.identifier] ?: return@withContext false
+                val live = cnContactToContact(cnContact, "Local", "Device")
+                if (old.name != live.name || old.numbers != live.numbers || old.emails != live.emails) {
                     return@withContext false
                 }
-                
-                val originals = contactsToDelete
-                if (originals.size != uids.size || originals.map { it.identifier }.toSet() != uids.toSet()) return@withContext false
-                originals.forEach {
-                    val old = byUid[it.identifier] ?: return@withContext false
-                    val live = cnContactToContact(it, "Local", "Device")
-                    if (old.name != live.name || old.numbers != live.numbers || old.emails != live.emails) return@withContext false
-                    val mutable = it.mutableCopy() as? CNMutableContact ?: return@withContext false
-                    saveRequest.deleteContact(mutable)
+            }
+
+            for (chunk in originals.chunked(MAX_IOS_BATCH_SIZE)) {
+                val chunkDeleted = memScoped {
+                    val saveRequest = CNSaveRequest()
+                    for (cnContact in chunk) {
+                        val mutable = cnContact.mutableCopy() as? CNMutableContact ?: return@memScoped false
+                        saveRequest.deleteContact(mutable)
+                    }
+                    val saveErrorPtr = alloc<ObjCObjectVar<NSError?>>()
+                    val ok = contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)
+                    if (!ok || saveErrorPtr.value != null) {
+                        Logger.e("Logger", "Error saving delete request: ${saveErrorPtr.value?.localizedDescription}")
+                        false
+                    } else {
+                        true
+                    }
                 }
-                val saveErrorPtr = alloc<ObjCObjectVar<NSError?>>()
-                if (!contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)) return@withContext false
-                saveErrorPtr.value?.let { error ->
-                    Logger.e("Logger", "Error saving delete request: ${error.localizedDescription}")
-                    return@withContext false
-                }
+                if (!chunkDeleted) return@withContext false
             }
             true
         } catch (e: CancellationException) {
@@ -365,53 +527,72 @@ class IosContactsSource {
      * Restore contacts (add new contacts).
      */
     suspend fun restoreContacts(contacts: List<Contact>): Boolean = withContext(Dispatchers.IO) {
+        if (contacts.isEmpty()) return@withContext true
         // 2026 Best Practice: Check permission before write operations
         if (!ensureWritePermission()) return@withContext false
 
-        try {
-            val saveRequest = CNSaveRequest()
-
-            for (contact in contacts) {
-                val newContact = CNMutableContact()
-
-                // Set name
-                contact.name?.let { name ->
-                    val parts = name.split(" ", limit = 2)
-                    newContact.setGivenName(parts.getOrNull(0) ?: "")
-                    newContact.setFamilyName(parts.getOrNull(1) ?: "")
+        fun buildNewMutableContact(contact: Contact): CNMutableContact {
+            return CNMutableContact().apply {
+                contact.name?.trim()?.takeIf { it.isNotEmpty() }?.let { name ->
+                    val parts = name.split(Regex("\\s+"), limit = 2)
+                    setGivenName(parts.getOrNull(0) ?: "")
+                    setFamilyName(parts.getOrNull(1) ?: "")
                 }
 
-                // Set phone numbers
                 val phoneNumbers = contact.numbers.mapNotNull { number ->
-                    val phoneNumber = CNPhoneNumber.phoneNumberWithStringValue(stringValue = number)
+                    val trimmed = number.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                    val phoneNumber = CNPhoneNumber.phoneNumberWithStringValue(stringValue = trimmed)
                     CNLabeledValue.labeledValueWithLabel(
                         label = CNLabelPhoneNumberMobile,
                         value = phoneNumber
                     )
                 }
-                newContact.setPhoneNumbers(phoneNumbers)
+                setPhoneNumbers(phoneNumbers)
 
-                // Set emails
                 val emailAddresses = contact.emails.mapNotNull { email ->
+                    val trimmed = email.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
                     CNLabeledValue.labeledValueWithLabel(
                         label = CNLabelHome,
-                        value = NSString.create(string = email)
+                        value = NSString.create(string = trimmed)
                     )
                 }
-                newContact.setEmailAddresses(emailAddresses)
-
-                saveRequest.addContact(newContact, toContainerWithIdentifier = null)
+                setEmailAddresses(emailAddresses)
             }
+        }
 
-            memScoped {
-                val errorPtr = alloc<ObjCObjectVar<NSError?>>()
-                val saved = contactStore.executeSaveRequest(saveRequest, error = errorPtr.ptr)
-                if (!saved || errorPtr.value != null) {
-                    Logger.e("Logger", "Error saving contacts: ${errorPtr.value?.localizedDescription}")
-                    return@withContext false
+        try {
+            var savedCount = 0
+            for (chunk in contacts.chunked(MAX_IOS_BATCH_SIZE)) {
+                val batchSaved = memScoped {
+                    val saveRequest = CNSaveRequest()
+                    for (contact in chunk) {
+                        saveRequest.addContact(buildNewMutableContact(contact), toContainerWithIdentifier = null)
+                    }
+                    val errorPtr = alloc<ObjCObjectVar<NSError?>>()
+                    val saved = contactStore.executeSaveRequest(saveRequest, error = errorPtr.ptr)
+                    saved && errorPtr.value == null
+                }
+                if (batchSaved) {
+                    savedCount += chunk.size
+                } else {
+                    for (contact in chunk) {
+                        val singleSaved = memScoped {
+                            val singleReq = CNSaveRequest()
+                            singleReq.addContact(buildNewMutableContact(contact), toContainerWithIdentifier = null)
+                            val errPtr = alloc<ObjCObjectVar<NSError?>>()
+                            val saved = contactStore.executeSaveRequest(singleReq, error = errPtr.ptr)
+                            if (!saved || errPtr.value != null) {
+                                Logger.e("Logger", "Error saving single contact: ${errPtr.value?.localizedDescription}")
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                        if (singleSaved) savedCount++
+                    }
                 }
             }
-            true
+            savedCount > 0
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -436,16 +617,14 @@ class IosContactsSource {
                 CNContactPhoneNumbersKey
             )
 
+            val cnContact = fetchSingleContactForWrite(platformUid, keysToFetch)
+            if (cnContact == null) {
+                Logger.d("IosContactsSource", "Contact not found for update request: ${sanitizePlatformUid(platformUid)}")
+                return@withContext false
+            }
+
             // 2026 Fix: Extract result from memScoped to ensure proper propagation
             val success = memScoped {
-                val errorPtr = alloc<ObjCObjectVar<NSError?>>()
-                val cnContact = contactStore.unifiedContactWithIdentifier(platformUid, keysToFetch, errorPtr.ptr)
-
-                if (cnContact == null || errorPtr.value != null) {
-                    Logger.d("IosContactsSource", "Contact not found for update request: ${sanitizePlatformUid(platformUid)}")
-                    return@memScoped false
-                }
-
                 val mutableContact = cnContact.mutableCopy() as? CNMutableContact
                     ?: return@memScoped false
 
@@ -505,15 +684,13 @@ class IosContactsSource {
                 CNContactPhoneNumbersKey
             )
 
+            val cnContact = fetchSingleContactForWrite(platformUid, keysToFetch)
+            if (cnContact == null) {
+                Logger.d("IosContactsSource", "Contact not found for normalization request: ${sanitizePlatformUid(platformUid)}")
+                return@withContext false
+            }
+
             val success = memScoped {
-                val errorPtr = alloc<ObjCObjectVar<NSError?>>()
-                val cnContact = contactStore.unifiedContactWithIdentifier(platformUid, keysToFetch, errorPtr.ptr)
-
-                if (cnContact == null || errorPtr.value != null) {
-                    Logger.d("IosContactsSource", "Contact not found for normalization request: ${sanitizePlatformUid(platformUid)}")
-                    return@memScoped false
-                }
-
                 val mutableContact = cnContact.mutableCopy() as? CNMutableContact
                     ?: return@memScoped false
 
@@ -603,46 +780,33 @@ class IosContactsSource {
 
         val contacts = mutableListOf<Contact>()
         try {
-            val predicate = CNContact.predicateForContactsWithIdentifiers(uids)
-            // Include all keys needed by cnContactToContact to avoid runtime crashes
-            val keysToFetch = listOf(
-                CNContactIdentifierKey,
-                CNContactGivenNameKey,
-                CNContactFamilyNameKey,
-                CNContactMiddleNameKey,
-                CNContactPhoneNumbersKey,
-                CNContactEmailAddressesKey,
-                CNContactInstantMessageAddressesKey,
-                CNContactOrganizationNameKey
-            )
+            val seenIdentifiers = HashSet<String>(uids.size)
+            for (chunk in uids.distinct().chunked(MAX_IOS_BATCH_SIZE)) {
+                memScoped {
+                    val errorPtr = alloc<ObjCObjectVar<NSError?>>()
+                    val request = CNContactFetchRequest(keysToFetch = contactKeysToFetch)
+                    request.predicate = CNContact.predicateForContactsWithIdentifiers(chunk)
+                    request.unifyResults = false
 
-            memScoped {
-                val errorPtr = alloc<ObjCObjectVar<NSError?>>()
-                val fetchedContacts = contactStore.unifiedContactsMatchingPredicate(
-                    predicate,
-                    keysToFetch = keysToFetch,
-                    error = errorPtr.ptr
-                )
+                    contactStore.enumerateContactsWithFetchRequest(request, error = errorPtr.ptr) { cnContact, _ ->
+                        if (cnContact == null || !seenIdentifiers.add(cnContact.identifier)) return@enumerateContactsWithFetchRequest
+                        val uid = cnContact.identifier
 
-                if (errorPtr.value != null) {
-                    Logger.e("Logger", "Error fetching contacts by UIDs: ${errorPtr.value?.localizedDescription}")
-                    return@memScoped
-                }
+                        // 2026 Fix: Preserve existing account metadata if available
+                        val (accountType, accountName) = existingAccountInfo[uid]
+                            ?: Pair("Local", "Device")
 
-                fetchedContacts?.forEach { obj ->
-                    val cnContact = obj as? CNContact ?: return@forEach
-                    val uid = cnContact.identifier
+                        val contact = cnContactToContact(
+                            cnContact,
+                            accountType ?: "Local",
+                            accountName ?: "Device"
+                        )
+                        contacts.add(contact)
+                    }
 
-                    // 2026 Fix: Preserve existing account metadata if available
-                    val (accountType, accountName) = existingAccountInfo[uid]
-                        ?: Pair("Local", "Device")
-
-                    val contact = cnContactToContact(
-                        cnContact,
-                        accountType ?: "Local",
-                        accountName ?: "Device"
-                    )
-                    contacts.add(contact)
+                    if (errorPtr.value != null) {
+                        Logger.e("Logger", "Error fetching contacts by UIDs: ${errorPtr.value?.localizedDescription}")
+                    }
                 }
             }
         } catch (e: CancellationException) {
@@ -672,57 +836,71 @@ class IosContactsSource {
         if (!ensureWritePermission()) return@withContext false
 
         try {
-            val predicate = CNContact.predicateForContactsWithIdentifiers(uidToName.keys.toList())
             val keysToFetch = listOf(
                 CNContactIdentifierKey,
+                CNContactNamePrefixKey,
                 CNContactGivenNameKey,
+                CNContactMiddleNameKey,
                 CNContactFamilyNameKey,
-                CNContactMiddleNameKey
+                CNContactNameSuffixKey,
+                CNContactNicknameKey,
+                CNContactOrganizationNameKey
             )
 
-            memScoped {
-                val fetchErrorPtr = alloc<ObjCObjectVar<NSError?>>()
-                val fetched = contactStore.unifiedContactsMatchingPredicate(
-                    predicate,
-                    keysToFetch = keysToFetch,
-                    error = fetchErrorPtr.ptr
-                )
-                if (fetchErrorPtr.value != null) {
-                    Logger.e("Logger", "Error fetching contacts for rename: ${fetchErrorPtr.value?.localizedDescription}")
-                    return@withContext false
-                }
+            val fetched = fetchContactsForWriteChunked(uidToName.keys, keysToFetch)
+                ?: return@withContext false
 
-                val saveRequest = CNSaveRequest()
-                var queued = 0
-                fetched?.forEach { obj ->
-                    val cnContact = obj as? CNContact ?: return@forEach
-                    if (!uidToName.containsKey(cnContact.identifier)) return@forEach
-                    val newName = uidToName[cnContact.identifier]?.trim()?.takeIf { it.isNotEmpty() }
-                    val mutable = cnContact.mutableCopy() as? CNMutableContact ?: return@forEach
-                    if (newName == null) {
-                        mutable.setGivenName("")
-                        mutable.setFamilyName("")
-                        mutable.setMiddleName("")
-                    } else {
-                        val parts = newName.split(" ", limit = 2)
-                        mutable.setGivenName(parts.getOrNull(0) ?: newName)
-                        mutable.setFamilyName(parts.getOrNull(1) ?: "")
-                        mutable.setMiddleName("")
+            val mutations = ArrayList<PendingContactMutation>(fetched.size)
+            for (cnContact in fetched) {
+                if (!uidToName.containsKey(cnContact.identifier)) continue
+                val newName = uidToName[cnContact.identifier]?.trim()?.takeIf { it.isNotEmpty() }
+                val existingPrefix = cnContact.namePrefix.trim()
+                val existingSuffix = cnContact.nameSuffix.trim()
+                val existingOrg = cnContact.organizationName.trim()
+                val hadPersonalName = cnContact.givenName.isNotBlank() ||
+                    cnContact.middleName.isNotBlank() ||
+                    cnContact.familyName.isNotBlank()
+
+                mutations.add(
+                    PendingContactMutation(cnContact) { mutable ->
+                        // Preserve namePrefix, nameSuffix, and organizationName; only update personal name fields.
+                        if (newName == null) {
+                            mutable.setGivenName("")
+                            mutable.setMiddleName("")
+                            mutable.setFamilyName("")
+                        } else {
+                            var cleanTarget = newName
+                            if (existingPrefix.isNotEmpty() &&
+                                cleanTarget.startsWith("$existingPrefix ", ignoreCase = true)
+                            ) {
+                                cleanTarget = cleanTarget.substring(existingPrefix.length).trim()
+                            }
+                            if (existingSuffix.isNotEmpty() &&
+                                cleanTarget.endsWith(" $existingSuffix", ignoreCase = true)
+                            ) {
+                                cleanTarget = cleanTarget.substring(0, cleanTarget.length - existingSuffix.length).trim()
+                            }
+
+                            if (!hadPersonalName && existingOrg.isNotEmpty() &&
+                                cleanTarget.equals(existingOrg, ignoreCase = true)
+                            ) {
+                                // Keep pure Company-only contacts as organization-only without duplicating into given/family name
+                                mutable.setGivenName("")
+                                mutable.setMiddleName("")
+                                mutable.setFamilyName("")
+                            } else {
+                                val parts = cleanTarget.split(Regex("\\s+"), limit = 2)
+                                mutable.setGivenName(parts.getOrNull(0) ?: cleanTarget)
+                                mutable.setFamilyName(parts.getOrNull(1) ?: "")
+                                mutable.setMiddleName("")
+                            }
+                        }
                     }
-                    saveRequest.updateContact(mutable)
-                    queued++
-                }
-
-                if (queued == 0) return@withContext false
-
-                val saveErrorPtr = alloc<ObjCObjectVar<NSError?>>()
-                val saved = contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)
-                if (!saved || saveErrorPtr.value != null) {
-                    Logger.e("Logger", "Error updating contact names: ${saveErrorPtr.value?.localizedDescription}")
-                    return@withContext false
-                }
+                )
             }
-            true
+
+            if (mutations.isEmpty()) return@withContext false
+            executeBatchedMutations(mutations) > 0
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -739,11 +917,10 @@ class IosContactsSource {
     suspend fun enrichContactsWithBusinessProfiles(
         enrichmentsByUid: Map<String, ContactBusinessEnrichment>
     ): Boolean = withContext(Dispatchers.IO) {
-        if (enrichmentsByUid.isEmpty()) return@withContext true
+        if (enrichmentsByUid.isEmpty()) return@withContext false
         if (!ensureWritePermission()) return@withContext false
 
         try {
-            val predicate = CNContact.predicateForContactsWithIdentifiers(enrichmentsByUid.keys.toList())
             val keysToFetch = listOf(
                 CNContactIdentifierKey,
                 CNContactOrganizationNameKey,
@@ -753,109 +930,99 @@ class IosContactsSource {
                 CNContactPostalAddressesKey
             )
 
-            memScoped {
-                val fetchErrorPtr = alloc<ObjCObjectVar<NSError?>>()
-                val fetched = contactStore.unifiedContactsMatchingPredicate(
-                    predicate,
-                    keysToFetch = keysToFetch,
-                    error = fetchErrorPtr.ptr
-                )
-                if (fetchErrorPtr.value != null) {
-                    Logger.e("Logger", "Error fetching contacts for enrichment: ${fetchErrorPtr.value?.localizedDescription}")
-                    return@withContext false
+            val fetched = fetchContactsForWriteChunked(enrichmentsByUid.keys, keysToFetch)
+                ?: return@withContext false
+
+            val mutations = ArrayList<PendingContactMutation>()
+            for (cnContact in fetched) {
+                val enrichment = enrichmentsByUid[cnContact.identifier] ?: continue
+
+                val newOrg = if (cnContact.organizationName.isBlank() && !enrichment.organization.isNullOrBlank()) {
+                    enrichment.organization
+                } else null
+
+                val newJobTitle = if (cnContact.jobTitle.isBlank() && !enrichment.categoryTitle.isNullOrBlank()) {
+                    enrichment.categoryTitle
+                } else null
+
+                @Suppress("UNCHECKED_CAST")
+                val existingEmails = (cnContact.emailAddresses as? List<CNLabeledValue>).orEmpty()
+                val existingEmailSet = existingEmails
+                    .mapNotNull { it.value?.toString()?.trim()?.lowercase()?.takeIf { s -> s.isNotEmpty() } }
+                    .toMutableSet()
+                val emailToAdd = enrichment.emailToAdd?.trim()?.takeIf { it.isNotEmpty() }
+                    ?.takeIf { existingEmailSet.add(it.lowercase()) }
+
+                @Suppress("UNCHECKED_CAST")
+                val existingUrls = (cnContact.urlAddresses as? List<CNLabeledValue>).orEmpty()
+                val existingUrlSet = existingUrls
+                    .mapNotNull { it.value?.toString()?.trim()?.lowercase()?.takeIf { s -> s.isNotEmpty() } }
+                    .toMutableSet()
+                val urlsToAdd = ArrayList<String>()
+                for (rawUrl in enrichment.websitesToAdd) {
+                    val url = rawUrl.trim().takeIf { it.isNotEmpty() } ?: continue
+                    if (existingUrlSet.add(url.lowercase())) {
+                        urlsToAdd.add(url)
+                    }
                 }
 
-                val saveRequest = CNSaveRequest()
-                var queued = 0
+                @Suppress("UNCHECKED_CAST")
+                val existingAddresses = (cnContact.postalAddresses as? List<CNLabeledValue>).orEmpty()
+                val addressToAdd = if (existingAddresses.isEmpty()) {
+                    enrichment.addressToAdd?.trim()?.takeIf { it.isNotEmpty() }
+                } else null
 
-                fetched?.forEach { obj ->
-                    val cnContact = obj as? CNContact ?: return@forEach
-                    val enrichment = enrichmentsByUid[cnContact.identifier] ?: return@forEach
-                    val mutable = cnContact.mutableCopy() as? CNMutableContact ?: return@forEach
-                    var modified = false
+                val hasAnyModification = newOrg != null ||
+                    newJobTitle != null ||
+                    emailToAdd != null ||
+                    urlsToAdd.isNotEmpty() ||
+                    addressToAdd != null
 
-                    if (cnContact.organizationName.isBlank() && !enrichment.organization.isNullOrBlank()) {
-                        mutable.setOrganizationName(enrichment.organization)
-                        modified = true
-                    }
-                    if (cnContact.jobTitle.isBlank() && !enrichment.categoryTitle.isNullOrBlank()) {
-                        mutable.setJobTitle(enrichment.categoryTitle)
-                        modified = true
-                    }
+                if (!hasAnyModification) continue
 
-                    @Suppress("UNCHECKED_CAST")
-                    val existingEmails = (cnContact.emailAddresses as? List<CNLabeledValue>).orEmpty()
-                    val existingEmailSet = existingEmails
-                        .mapNotNull { it.value?.toString()?.trim()?.lowercase()?.takeIf { s -> s.isNotEmpty() } }
-                        .toMutableSet()
-
-                    val emailToAdd = enrichment.emailToAdd?.trim()?.takeIf { it.isNotEmpty() }
-                    if (emailToAdd != null && existingEmailSet.add(emailToAdd.lowercase())) {
-                        val newLabeledEmail = CNLabeledValue.labeledValueWithLabel(
-                            label = CNLabelWork,
-                            value = NSString.create(string = emailToAdd)
-                        )
-                        mutable.setEmailAddresses(existingEmails + newLabeledEmail)
-                        modified = true
-                    }
-
-                    @Suppress("UNCHECKED_CAST")
-                    val existingUrls = (cnContact.urlAddresses as? List<CNLabeledValue>).orEmpty()
-                    val existingUrlSet = existingUrls
-                        .mapNotNull { it.value?.toString()?.trim()?.lowercase()?.takeIf { s -> s.isNotEmpty() } }
-                        .toMutableSet()
-
-                    val addedUrls = ArrayList<CNLabeledValue>()
-                    for (rawUrl in enrichment.websitesToAdd) {
-                        val url = rawUrl.trim().takeIf { it.isNotEmpty() } ?: continue
-                        if (existingUrlSet.add(url.lowercase())) {
-                            addedUrls.add(
+                mutations.add(
+                    PendingContactMutation(cnContact) { mutable ->
+                        if (newOrg != null) {
+                            mutable.setOrganizationName(newOrg)
+                        }
+                        if (newJobTitle != null) {
+                            mutable.setJobTitle(newJobTitle)
+                        }
+                        if (emailToAdd != null) {
+                            val newLabeledEmail = CNLabeledValue.labeledValueWithLabel(
+                                label = CNLabelWork,
+                                value = NSString.create(string = emailToAdd)
+                            )
+                            mutable.setEmailAddresses(existingEmails + newLabeledEmail)
+                        }
+                        if (urlsToAdd.isNotEmpty()) {
+                            val addedLabeledUrls = urlsToAdd.map { url ->
                                 CNLabeledValue.labeledValueWithLabel(
                                     label = CNLabelURLAddressHomePage,
                                     value = NSString.create(string = url)
                                 )
-                            )
+                            }
+                            mutable.setUrlAddresses(existingUrls + addedLabeledUrls)
                         }
-                    }
-                    if (addedUrls.isNotEmpty()) {
-                        mutable.setUrlAddresses(existingUrls + addedUrls)
-                        modified = true
-                    }
-
-                    @Suppress("UNCHECKED_CAST")
-                    val existingAddresses = (cnContact.postalAddresses as? List<CNLabeledValue>).orEmpty()
-                    val addressToAdd = enrichment.addressToAdd?.trim()?.takeIf { it.isNotEmpty() }
-                    if (existingAddresses.isEmpty() && addressToAdd != null) {
-                        val postal = CNMutablePostalAddress().apply {
-                            setStreet(addressToAdd)
-                        }
-                        mutable.setPostalAddresses(
-                            listOf(
-                                CNLabeledValue.labeledValueWithLabel(
-                                    label = CNLabelWork,
-                                    value = postal
+                        if (addressToAdd != null) {
+                            val postal = CNMutablePostalAddress().apply {
+                                setStreet(addressToAdd)
+                            }
+                            mutable.setPostalAddresses(
+                                listOf(
+                                    CNLabeledValue.labeledValueWithLabel(
+                                        label = CNLabelWork,
+                                        value = postal
+                                    )
                                 )
                             )
-                        )
-                        modified = true
+                        }
                     }
-
-                    if (modified) {
-                        saveRequest.updateContact(mutable)
-                        queued++
-                    }
-                }
-
-                if (queued > 0) {
-                    val saveErrorPtr = alloc<ObjCObjectVar<NSError?>>()
-                    val saved = contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)
-                    if (!saved || saveErrorPtr.value != null) {
-                        Logger.e("Logger", "Error saving business enrichments: ${saveErrorPtr.value?.localizedDescription}")
-                        return@withContext false
-                    }
-                }
+                )
             }
-            true
+
+            if (mutations.isEmpty()) return@withContext false
+            executeBatchedMutations(mutations) > 0
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -891,13 +1058,15 @@ class IosContactsSource {
 
                     val containerContactPred = CNContact.predicateForContactsInContainerWithIdentifier(container.identifier)
                     val containerContactsErr = alloc<ObjCObjectVar<NSError?>>()
-                    val containerContacts = contactStore.unifiedContactsMatchingPredicate(
-                        containerContactPred,
-                        keysToFetch = listOf(CNContactIdentifierKey),
-                        error = containerContactsErr.ptr
-                    )?.mapNotNull { it as? CNContact }
-                        ?.filter { it.identifier in labelsByUid }
-                        .orEmpty()
+                    val containerContacts = ArrayList<CNContact>()
+                    val containerReq = CNContactFetchRequest(keysToFetch = listOf(CNContactIdentifierKey))
+                    containerReq.predicate = containerContactPred
+                    containerReq.unifyResults = false
+                    contactStore.enumerateContactsWithFetchRequest(containerReq, error = containerContactsErr.ptr) { cn, _ ->
+                        if (cn != null && cn.identifier in labelsByUid) {
+                            containerContacts.add(cn)
+                        }
+                    }
 
                     if (containerContactsErr.value != null || containerContacts.isEmpty()) continue
 
@@ -980,52 +1149,38 @@ class IosContactsSource {
         if (!ensureWritePermission()) return@withContext false
 
         try {
-            val predicate = CNContact.predicateForContactsWithIdentifiers(removalsByUid.keys.toList())
             val keysToFetch = listOf(CNContactIdentifierKey, CNContactPhoneNumbersKey)
+            val fetched = fetchContactsForWriteChunked(removalsByUid.keys, keysToFetch)
+                ?: return@withContext false
 
-            memScoped {
-                val fetchErrPtr = alloc<ObjCObjectVar<NSError?>>()
-                val fetched = contactStore.unifiedContactsMatchingPredicate(
-                    predicate,
-                    keysToFetch = keysToFetch,
-                    error = fetchErrPtr.ptr
-                )
-                if (fetchErrPtr.value != null) return@withContext false
+            val mutations = ArrayList<PendingContactMutation>()
+            for (cnContact in fetched) {
+                val removals = removalsByUid[cnContact.identifier] ?: continue
+                @Suppress("UNCHECKED_CAST")
+                val existing = (cnContact.phoneNumbers as? List<CNLabeledValue>).orEmpty()
+                if (existing.size < 2) continue
 
-                val saveRequest = CNSaveRequest()
-                var queued = 0
+                val targetRawSet = removals.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                val targetDigitSet = targetRawSet.map { it.extractDigits() }.filter { it.isNotEmpty() }.toSet()
 
-                fetched?.forEach { obj ->
-                    val cnContact = obj as? CNContact ?: return@forEach
-                    val removals = removalsByUid[cnContact.identifier] ?: return@forEach
-                    @Suppress("UNCHECKED_CAST")
-                    val existing = (cnContact.phoneNumbers as? List<CNLabeledValue>).orEmpty()
-                    if (existing.size < 2) return@forEach
-
-                    val targetRawSet = removals.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-                    val targetDigitSet = targetRawSet.map { it.extractDigits() }.filter { it.isNotEmpty() }.toSet()
-
-                    val kept = existing.filterNot { labeled ->
-                        val raw = (labeled.value as? CNPhoneNumber)?.stringValue?.trim().orEmpty()
-                        val digits = raw.extractDigits()
-                        raw in targetRawSet || (digits.isNotEmpty() && digits in targetDigitSet)
-                    }
-
-                    // Safety invariant: keep at least 1 phone number
-                    if (kept.isNotEmpty() && kept.size < existing.size) {
-                        val mutable = cnContact.mutableCopy() as? CNMutableContact ?: return@forEach
-                        mutable.setPhoneNumbers(kept)
-                        saveRequest.updateContact(mutable)
-                        queued++
-                    }
+                val kept = existing.filterNot { labeled ->
+                    val raw = (labeled.value as? CNPhoneNumber)?.stringValue?.trim().orEmpty()
+                    val digits = raw.extractDigits()
+                    raw in targetRawSet || (digits.isNotEmpty() && digits in targetDigitSet)
                 }
 
-                if (queued == 0) return@withContext false
-
-                val saveErrPtr = alloc<ObjCObjectVar<NSError?>>()
-                val saved = contactStore.executeSaveRequest(saveRequest, error = saveErrPtr.ptr)
-                saved && saveErrPtr.value == null
+                // Safety invariant: keep at least 1 phone number
+                if (kept.isNotEmpty() && kept.size < existing.size) {
+                    mutations.add(
+                        PendingContactMutation(cnContact) { mutable ->
+                            mutable.setPhoneNumbers(kept)
+                        }
+                    )
+                }
             }
+
+            if (mutations.isEmpty()) return@withContext false
+            executeBatchedMutations(mutations) > 0
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1044,60 +1199,46 @@ class IosContactsSource {
         if (!ensureWritePermission()) return@withContext false
 
         try {
-            val predicate = CNContact.predicateForContactsWithIdentifiers(numbersByUid.keys.toList())
             val keysToFetch = listOf(CNContactIdentifierKey, CNContactPhoneNumbersKey)
+            val fetched = fetchContactsForWriteChunked(numbersByUid.keys, keysToFetch)
+                ?: return@withContext false
+            if (fetched.isEmpty()) return@withContext false
 
-            memScoped {
-                val fetchErrPtr = alloc<ObjCObjectVar<NSError?>>()
-                val fetched = contactStore.unifiedContactsMatchingPredicate(
-                    predicate,
-                    keysToFetch = keysToFetch,
-                    error = fetchErrPtr.ptr
-                )
-                if (fetchErrPtr.value != null) return@withContext false
+            val mutations = ArrayList<PendingContactMutation>()
+            for (cnContact in fetched) {
+                val desiredNumbers = numbersByUid[cnContact.identifier] ?: continue
+                @Suppress("UNCHECKED_CAST")
+                val existing = (cnContact.phoneNumbers as? List<CNLabeledValue>).orEmpty()
+                val existingDigits = existing
+                    .mapNotNull { (it.value as? CNPhoneNumber)?.stringValue?.extractDigits()?.takeIf { d -> d.isNotEmpty() } }
+                    .toMutableSet()
 
-                val saveRequest = CNSaveRequest()
-                var queued = 0
-
-                fetched?.forEach { obj ->
-                    val cnContact = obj as? CNContact ?: return@forEach
-                    val desiredNumbers = numbersByUid[cnContact.identifier] ?: return@forEach
-                    @Suppress("UNCHECKED_CAST")
-                    val existing = (cnContact.phoneNumbers as? List<CNLabeledValue>).orEmpty()
-                    val existingDigits = existing
-                        .mapNotNull { (it.value as? CNPhoneNumber)?.stringValue?.extractDigits()?.takeIf { d -> d.isNotEmpty() } }
-                        .toMutableSet()
-
-                    val additions = ArrayList<CNLabeledValue>()
-                    for (num in desiredNumbers) {
-                        val trimmed = num.trim()
-                        val digits = trimmed.extractDigits()
-                        if (trimmed.isEmpty() || digits.isEmpty()) continue
-                        if (existingDigits.add(digits)) {
-                            additions.add(
-                                CNLabeledValue.labeledValueWithLabel(
-                                    label = CNLabelPhoneNumberMobile,
-                                    value = CNPhoneNumber.phoneNumberWithStringValue(stringValue = trimmed)
-                                )
+                val additions = ArrayList<CNLabeledValue>()
+                for (num in desiredNumbers) {
+                    val trimmed = num.trim()
+                    val digits = trimmed.extractDigits()
+                    if (trimmed.isEmpty() || digits.isEmpty()) continue
+                    if (existingDigits.add(digits)) {
+                        additions.add(
+                            CNLabeledValue.labeledValueWithLabel(
+                                label = CNLabelPhoneNumberMobile,
+                                value = CNPhoneNumber.phoneNumberWithStringValue(stringValue = trimmed)
                             )
+                        )
+                    }
+                }
+
+                if (additions.isNotEmpty()) {
+                    mutations.add(
+                        PendingContactMutation(cnContact) { mutable ->
+                            mutable.setPhoneNumbers(existing + additions)
                         }
-                    }
-
-                    if (additions.isNotEmpty()) {
-                        val mutable = cnContact.mutableCopy() as? CNMutableContact ?: return@forEach
-                        mutable.setPhoneNumbers(existing + additions)
-                        saveRequest.updateContact(mutable)
-                        queued++
-                    }
+                    )
                 }
-
-                if (queued > 0) {
-                    val saveErrPtr = alloc<ObjCObjectVar<NSError?>>()
-                    val saved = contactStore.executeSaveRequest(saveRequest, error = saveErrPtr.ptr)
-                    if (!saved || saveErrPtr.value != null) return@withContext false
-                }
-                true
             }
+
+            if (mutations.isEmpty()) return@withContext true
+            executeBatchedMutations(mutations) > 0
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

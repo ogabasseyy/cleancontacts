@@ -25,12 +25,12 @@ export const SupportCard: React.FC = () => {
           
           <li className="p-6 rounded-2xl bg-white/5 border border-white/5 hover:border-brand/30 transition-colors">
              <h3 className="text-lg font-bold text-white mb-2">Is my data safe?</h3>
-             <p className="text-gray-400 leading-relaxed">Absolutely. Contacts Cleaner processes your contacts locally on your device. We do not upload your address book to any external servers for processing.</p>
+             <p className="text-gray-400 leading-relaxed">Yes. Standard contact scanning, duplicate detection, and junk/format cleaning run 100% on-device without uploading your contacts. If you opt in to WhatsApp Cloud linking or number verification, linked WhatsApp session metadata and phone numbers (for USync registration checks) are transmitted over encrypted HTTPS to api.contactscleaner.tech with no contact-list resale or third-party sharing, and sessions/caches are deleted when you unlink.</p>
           </li>
 
           <li className="p-6 rounded-2xl bg-white/5 border border-white/5 hover:border-brand/30 transition-colors">
              <h3 className="text-lg font-bold text-white mb-2">Can I undo changes?</h3>
-             <p className="text-gray-400 leading-relaxed">Yes! Every merge or delete action creates a snapshot. You can go to the "History" tab in the app to roll back any changes made in the last 30 days.</p>
+             <p className="text-gray-400 leading-relaxed">Every write uses preview-first confirmation, and destructive or rename actions — Trash, Name Upgrades, Secondary Number Pruning, and Duplicate Linking — create local snapshots you can undo in 1 tap from the History tab within 30 days.</p>
           </li>
        </ul>
 

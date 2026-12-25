@@ -12,10 +12,13 @@ import com.ogabassey.contactscleaner.domain.repository.WhatsAppSyncProgress
 import com.ogabassey.contactscleaner.util.extractDigits
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 
@@ -31,8 +34,11 @@ class WhatsAppDetectorRepositoryImpl(
     private val cacheDao: WhatsAppCacheDao? = null
 ) : WhatsAppDetectorRepository {
 
+    private val syncMutex = Mutex()
+
     companion object {
         private const val CACHE_VALIDITY_HOURS = 24
+        private const val CACHE_VALIDITY_MILLIS = CACHE_VALIDITY_HOURS * 60L * 60L * 1000L
         // Keep sync pages within WhatsAppDetectorApi pagination validation.
         private const val PAGE_SIZE = 1000
     }
@@ -126,16 +132,13 @@ class WhatsAppDetectorRepositoryImpl(
         var totalCount = 0
         var hasMore = true
         val allContacts = ArrayList<com.ogabassey.contactscleaner.data.api.WhatsAppContact>()
-        val seenNumbers = HashSet<String>()
+        val seenPhoneDigits = HashSet<String>()
+        val seenJids = HashSet<String>()
 
         while (hasMore) {
             val response = api.getContacts(userId, limit = PAGE_SIZE, offset = offset)
             if (!response.success) {
-                if (allContacts.isEmpty()) {
-                    return@withContext response
-                } else {
-                    break
-                }
+                return@withContext response
             }
 
             if (offset == 0) {
@@ -143,8 +146,14 @@ class WhatsAppDetectorRepositoryImpl(
             }
 
             for (contact in response.contacts) {
-                val dedupeKey = contact.phoneNumber.extractDigits().ifEmpty { contact.jid }
-                if (seenNumbers.add(dedupeKey)) {
+                val digits = contact.phoneNumber.extractDigits()
+                val jid = contact.jid.trim()
+                val isDuplicate = (digits.isNotEmpty() && digits in seenPhoneDigits) ||
+                    (jid.isNotEmpty() && jid in seenJids) ||
+                    (digits.isEmpty() && jid.isEmpty())
+                if (!isDuplicate) {
+                    if (digits.isNotEmpty()) seenPhoneDigits.add(digits)
+                    if (jid.isNotEmpty()) seenJids.add(jid)
                     allContacts.add(contact)
                 }
             }
@@ -171,7 +180,8 @@ class WhatsAppDetectorRepositoryImpl(
 
     /**
      * Sync all WhatsApp contacts to local cache.
-     * Fetches contacts in pages of 500 until all are retrieved.
+     * Fetches contacts in pages of 1,000 until all are retrieved, serialized via [syncMutex]
+     * and preserving non-expired USync accuracy verifications.
      */
     override fun syncAllContactsToCache(userId: String): Flow<WhatsAppSyncProgress> = flow {
         if (cacheDao == null) {
@@ -179,89 +189,113 @@ class WhatsAppDetectorRepositoryImpl(
             return@flow
         }
 
-        try {
-            // Mark sync as in progress
-            cacheDao.setSyncInProgress(true)
+        syncMutex.withLock {
+            try {
+                // Mark sync as in progress
+                cacheDao.setSyncInProgress(true)
 
-            // 2026 Best Practice: Don't delete early - use atomic replace at end
-            var offset = 0
-            var totalCount = 0
-            var businessCount = 0
-            var personalCount = 0
-            var hasMore = true
-            val allEntries = mutableListOf<WhatsAppCacheEntry>()
+                // 2026 Best Practice: Don't delete early - use atomic replace at end
+                var offset = 0
+                var totalCount = 0
+                var hasMore = true
+                val freshEntriesByDigits = LinkedHashMap<String, WhatsAppCacheEntry>()
 
-            // Fetch all contacts paginated
-            while (hasMore) {
-                val response = api.getContacts(userId, limit = PAGE_SIZE, offset = offset)
+                // Fetch all contacts paginated
+                while (hasMore) {
+                    val response = api.getContacts(userId, limit = PAGE_SIZE, offset = offset)
 
-                if (!response.success) {
-                    emit(WhatsAppSyncProgress.Error(response.error ?: "Failed to fetch contacts"))
-                    cacheDao.setSyncInProgress(false)
-                    return@flow
-                }
+                    if (!response.success) {
+                        emit(WhatsAppSyncProgress.Error(response.error ?: "Failed to fetch contacts"))
+                        return@withLock
+                    }
 
-                // Update total from first response
-                if (offset == 0) {
-                    totalCount = response.total
-                }
+                    // Update total from first response
+                    if (offset == 0) {
+                        totalCount = response.total
+                    }
 
-                // Convert contacts to cache entries
-                val now = Clock.System.now().toEpochMilliseconds()
-                for (i in response.contacts.indices) {
-                    val contact = response.contacts[i]
-                    allEntries.add(
-                        WhatsAppCacheEntry(
-                            normalizedNumber = contact.phoneNumber.extractDigits(),
-                            isBusiness = contact.isBusiness,
-                            lastSynced = now
+                    // Convert contacts to cache entries
+                    val pageNow = Clock.System.now().toEpochMilliseconds()
+                    for (i in response.contacts.indices) {
+                        val contact = response.contacts[i]
+                        val digits = contact.phoneNumber.extractDigits()
+                        if (digits.isEmpty()) continue
+                        val existingFresh = freshEntriesByDigits[digits]
+                        freshEntriesByDigits[digits] = WhatsAppCacheEntry(
+                            normalizedNumber = digits,
+                            hasWhatsApp = true,
+                            isBusiness = contact.isBusiness || (existingFresh?.isBusiness == true),
+                            lastSynced = pageNow
                         )
-                    )
-                    if (contact.isBusiness) businessCount++ else personalCount++
+                    }
+
+                    val pageBusinessCount = freshEntriesByDigits.values.count { it.isBusiness }
+                    val pagePersonalCount = freshEntriesByDigits.size - pageBusinessCount
+
+                    // Emit progress
+                    emit(WhatsAppSyncProgress.InProgress(
+                        synced = freshEntriesByDigits.size,
+                        total = totalCount,
+                        businessCount = pageBusinessCount,
+                        personalCount = pagePersonalCount
+                    ))
+
+                    // Check if we have more pages
+                    offset += PAGE_SIZE
+                    hasMore = response.contacts.size == PAGE_SIZE && (totalCount <= 0 || offset < totalCount)
+
+                    // Small delay between pages to avoid overwhelming the server
+                    if (hasMore) {
+                        delay(100)
+                    }
                 }
 
-                // Emit progress
-                emit(WhatsAppSyncProgress.InProgress(
-                    synced = allEntries.size,
-                    total = totalCount,
+                val now = Clock.System.now().toEpochMilliseconds()
+
+                // Merge non-expired USync accuracy entries not already in fresh session chat numbers
+                // so a 24h background chat sync does not wipe USync hasWhatsApp verifications.
+                for (existing in cacheDao.getAllEntries()) {
+                    val digits = existing.normalizedNumber
+                    if (digits.isNotEmpty() &&
+                        digits !in freshEntriesByDigits &&
+                        existing.lastSynced > 0L &&
+                        now - existing.lastSynced < CACHE_VALIDITY_MILLIS
+                    ) {
+                        freshEntriesByDigits[digits] = existing
+                    }
+                }
+
+                val allEntries = freshEntriesByDigits.values.toList()
+                val businessCount = allEntries.count { it.hasWhatsApp && it.isBusiness }
+                val personalCount = allEntries.count { it.hasWhatsApp && !it.isBusiness }
+                val totalPositiveCount = businessCount + personalCount
+
+                // 2026 Best Practice: Atomic replace - delete old + insert new in single transaction
+                // Prevents cache loss if operation fails partway through
+                val meta = WhatsAppCacheMeta(
+                    key = "sync_status",
+                    lastFullSync = now,
+                    totalCount = totalPositiveCount,
+                    businessCount = businessCount,
+                    personalCount = personalCount,
+                    syncInProgress = false
+                )
+                cacheDao.replaceAllEntries(allEntries, meta)
+
+                emit(WhatsAppSyncProgress.Complete(
+                    totalCount = totalPositiveCount,
                     businessCount = businessCount,
                     personalCount = personalCount
                 ))
-
-                // Check if we have more pages
-                offset += PAGE_SIZE
-                hasMore = response.contacts.size == PAGE_SIZE && offset < totalCount
-
-                // Small delay between pages to avoid overwhelming the server
-                if (hasMore) {
-                    delay(100)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emit(WhatsAppSyncProgress.Error(e.message ?: "Sync failed"))
+            } finally {
+                withContext(NonCancellable) {
+                    cacheDao.setSyncInProgress(false)
                 }
             }
-
-            // 2026 Best Practice: Atomic replace - delete old + insert new in single transaction
-            // Prevents cache loss if operation fails partway through
-            val meta = WhatsAppCacheMeta(
-                key = "sync_status",
-                lastFullSync = Clock.System.now().toEpochMilliseconds(),
-                totalCount = allEntries.size,
-                businessCount = businessCount,
-                personalCount = personalCount,
-                syncInProgress = false
-            )
-            cacheDao.replaceAllEntries(allEntries, meta)
-
-            emit(WhatsAppSyncProgress.Complete(
-                totalCount = allEntries.size,
-                businessCount = businessCount,
-                personalCount = personalCount
-            ))
-        } catch (e: CancellationException) {
-            // 2026 Best Practice: Always re-throw CancellationException
-            cacheDao.setSyncInProgress(false)
-            throw e
-        } catch (e: Exception) {
-            cacheDao.setSyncInProgress(false)
-            emit(WhatsAppSyncProgress.Error(e.message ?: "Sync failed"))
         }
     }.flowOn(Dispatchers.Default)
 
@@ -270,7 +304,15 @@ class WhatsAppDetectorRepositoryImpl(
     }
 
     override suspend fun getCachedAccuracyResults(): Map<String, Boolean> {
-        return cacheDao?.getAllEntries()?.associate { it.normalizedNumber to it.hasWhatsApp } ?: emptyMap()
+        val entries = cacheDao?.getAllEntries() ?: return emptyMap()
+        val now = Clock.System.now().toEpochMilliseconds()
+        val freshResults = LinkedHashMap<String, Boolean>(entries.size)
+        for (entry in entries) {
+            if (entry.lastSynced > 0L && now - entry.lastSynced < CACHE_VALIDITY_MILLIS) {
+                freshResults[entry.normalizedNumber] = entry.hasWhatsApp
+            }
+        }
+        return freshResults
     }
 
     override suspend fun getCachedBusinessNumbers(): Set<String> {
@@ -330,8 +372,10 @@ class WhatsAppDetectorRepositoryImpl(
     }
 
     override suspend fun clearCache() {
-        // 2026 Fix: Clear both cache entries AND metadata for complete reset
-        cacheDao?.clearAllWithMeta()
+        syncMutex.withLock {
+            // 2026 Fix: Clear both cache entries AND metadata for complete reset
+            cacheDao?.clearAllWithMeta()
+        }
     }
 
     override suspend fun replaceCacheWithDetectedNumbers(numbers: Set<String>) {
@@ -340,70 +384,79 @@ class WhatsAppDetectorRepositoryImpl(
 
     override suspend fun replaceCacheWithAccuracyResults(results: Map<String, Boolean>) = withContext(Dispatchers.Default) {
         val dao = cacheDao ?: return@withContext
-        val now = Clock.System.now().toEpochMilliseconds()
-        val existingBusinessNumbers = dao.getBusinessNumbers().toSet()
-        val normalizedResults = LinkedHashMap<String, Boolean>()
-        for ((number, hasWhatsApp) in results) {
-            val normalizedNumber = number.extractDigits()
-            if (normalizedNumber.length in 8..15) {
-                normalizedResults[normalizedNumber] = hasWhatsApp
+        syncMutex.withLock {
+            val now = Clock.System.now().toEpochMilliseconds()
+            val existingBusinessNumbers = dao.getBusinessNumbers().toSet()
+            val normalizedResults = LinkedHashMap<String, Boolean>()
+            for ((number, hasWhatsApp) in results) {
+                val normalizedNumber = number.extractDigits()
+                if (normalizedNumber.length in 8..15) {
+                    normalizedResults[normalizedNumber] = hasWhatsApp
+                }
             }
-        }
-        val entries = normalizedResults.map { (number, hasWhatsApp) ->
-            WhatsAppCacheEntry(
-                normalizedNumber = number,
-                hasWhatsApp = hasWhatsApp,
-                isBusiness = hasWhatsApp && number in existingBusinessNumbers,
-                lastSynced = now
+            val entries = normalizedResults.map { (number, hasWhatsApp) ->
+                WhatsAppCacheEntry(
+                    normalizedNumber = number,
+                    hasWhatsApp = hasWhatsApp,
+                    isBusiness = hasWhatsApp && number in existingBusinessNumbers,
+                    lastSynced = now
+                )
+            }
+            val businessCount = entries.count { it.hasWhatsApp && it.isBusiness }
+            val personalCount = entries.count { it.hasWhatsApp && !it.isBusiness }
+            val meta = WhatsAppCacheMeta(
+                key = "sync_status",
+                lastFullSync = now,
+                totalCount = businessCount + personalCount,
+                businessCount = businessCount,
+                personalCount = personalCount,
+                syncInProgress = false
             )
+            dao.replaceAllEntries(entries, meta)
         }
-        val businessCount = entries.count { it.hasWhatsApp && it.isBusiness }
-        val personalCount = entries.count { it.hasWhatsApp && !it.isBusiness }
-        val meta = WhatsAppCacheMeta(
-            key = "sync_status",
-            lastFullSync = now,
-            totalCount = businessCount + personalCount,
-            businessCount = businessCount,
-            personalCount = personalCount,
-            syncInProgress = false
-        )
-        dao.replaceAllEntries(entries, meta)
     }
 
     override suspend fun mergeCacheWithAccuracyResults(results: Map<String, Boolean>) = withContext(Dispatchers.Default) {
         val dao = cacheDao ?: return@withContext
         if (results.isEmpty()) return@withContext
-        val now = Clock.System.now().toEpochMilliseconds()
+        syncMutex.withLock {
+            val now = Clock.System.now().toEpochMilliseconds()
+            val existingMeta = dao.getMeta()
+            val existingBusinessNumbers = dao.getBusinessNumbers().toSet()
 
-        val mergedByDigits = LinkedHashMap<String, WhatsAppCacheEntry>()
-        for (existing in dao.getAllEntries()) {
-            mergedByDigits[existing.normalizedNumber] = existing
-        }
-
-        for ((number, hasWhatsApp) in results) {
-            val normalizedNumber = number.extractDigits()
-            if (normalizedNumber.length in 8..15) {
-                val existing = mergedByDigits[normalizedNumber]
-                mergedByDigits[normalizedNumber] = WhatsAppCacheEntry(
-                    normalizedNumber = normalizedNumber,
-                    hasWhatsApp = hasWhatsApp,
-                    isBusiness = hasWhatsApp && (existing?.isBusiness == true),
-                    lastSynced = now
-                )
+            val mergedByDigits = LinkedHashMap<String, WhatsAppCacheEntry>()
+            for (existing in dao.getAllEntries()) {
+                if (existing.lastSynced > 0L && now - existing.lastSynced < CACHE_VALIDITY_MILLIS) {
+                    mergedByDigits[existing.normalizedNumber] = existing
+                }
             }
-        }
 
-        val entries = mergedByDigits.values.toList()
-        val businessCount = entries.count { it.hasWhatsApp && it.isBusiness }
-        val personalCount = entries.count { it.hasWhatsApp && !it.isBusiness }
-        val meta = WhatsAppCacheMeta(
-            key = "sync_status",
-            lastFullSync = now,
-            totalCount = businessCount + personalCount,
-            businessCount = businessCount,
-            personalCount = personalCount,
-            syncInProgress = false
-        )
-        dao.replaceAllEntries(entries, meta)
+            for ((number, hasWhatsApp) in results) {
+                val normalizedNumber = number.extractDigits()
+                if (normalizedNumber.length in 8..15) {
+                    val existing = mergedByDigits[normalizedNumber]
+                    mergedByDigits[normalizedNumber] = WhatsAppCacheEntry(
+                        normalizedNumber = normalizedNumber,
+                        hasWhatsApp = hasWhatsApp,
+                        isBusiness = hasWhatsApp && (existing?.isBusiness == true || normalizedNumber in existingBusinessNumbers),
+                        lastSynced = now
+                    )
+                }
+            }
+
+            val entries = mergedByDigits.values.toList()
+            val businessCount = entries.count { it.hasWhatsApp && it.isBusiness }
+            val personalCount = entries.count { it.hasWhatsApp && !it.isBusiness }
+            val preservedLastFullSync = existingMeta?.lastFullSync?.takeIf { it > 0L } ?: now
+            val meta = WhatsAppCacheMeta(
+                key = "sync_status",
+                lastFullSync = preservedLastFullSync,
+                totalCount = businessCount + personalCount,
+                businessCount = businessCount,
+                personalCount = personalCount,
+                syncInProgress = false
+            )
+            dao.replaceAllEntries(entries, meta)
+        }
     }
 }

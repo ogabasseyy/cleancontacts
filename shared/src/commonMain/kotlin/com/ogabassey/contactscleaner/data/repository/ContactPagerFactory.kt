@@ -83,6 +83,10 @@ object ContactPagerFactory {
 
     /**
      * Fast SQL count matching [type] without loading rows into memory.
+     *
+     * Note: [ContactType.ACCOUNT] uses [ContactDao.countTotal] so its count matches the rows
+     * emitted by [pagingSourceFor] ([ContactDao.getAllContactsPagingSource]), whereas distinct
+     * `(account_type, account_name)` group counts come from [ContactDao.countAccounts].
      */
     suspend fun countByType(contactDao: ContactDao, type: ContactType): Int = when (type) {
         ContactType.ALL,

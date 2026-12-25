@@ -8,8 +8,10 @@ import io.ktor.client.plugins.contentnegotiation.*
 import io.ktor.client.request.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 
 /**
@@ -22,7 +24,7 @@ import kotlinx.serialization.json.Json
  * identified by userId. This allows multiple users to link their WhatsApp
  * accounts independently without conflicts.
  */
-class WhatsAppDetectorApi(
+open class WhatsAppDetectorApi(
     private val baseUrl: String,
     private val apiKey: String
 ) {
@@ -31,23 +33,27 @@ class WhatsAppDetectorApi(
         isLenient = true
     }
 
-    private val client = HttpClient {
-        install(ContentNegotiation) {
-            json(json)
-        }
-        // 2026 Security: Enforce timeouts to prevent DoS/hanging connections
-        install(HttpTimeout) {
-            requestTimeoutMillis = 30_000
-            connectTimeoutMillis = 10_000
-            socketTimeoutMillis = 30_000
-        }
-        // 2026 Security: API Key Authentication
-        defaultRequest {
-            if (apiKey.isNotBlank()) {
-                header(API_KEY_HEADER, apiKey)
+    private val clientDelegate = lazy {
+        HttpClient {
+            install(ContentNegotiation) {
+                json(json)
+            }
+            // 2026 Security: Enforce timeouts to prevent DoS/hanging connections
+            install(HttpTimeout) {
+                requestTimeoutMillis = 30_000
+                connectTimeoutMillis = 10_000
+                socketTimeoutMillis = 30_000
+            }
+            // 2026 Security: API Key Authentication
+            defaultRequest {
+                if (apiKey.isNotBlank()) {
+                    header(API_KEY_HEADER, apiKey)
+                }
             }
         }
     }
+
+    private val client: HttpClient by clientDelegate
 
     private companion object {
         const val API_KEY_HEADER = "X-API-Key"
@@ -67,15 +73,21 @@ class WhatsAppDetectorApi(
         return userId.length <= MAX_USER_ID_LENGTH && USER_ID_REGEX.matches(userId)
     }
 
+    private fun fallbackErrorMessage(e: Exception): String {
+        return e.message?.takeIf { it.isNotBlank() } ?: e::class.simpleName ?: "Network error"
+    }
+
     /**
      * Check if the service is healthy and reachable.
      */
-    suspend fun checkHealth(): HealthResponse {
+    open suspend fun checkHealth(): HealthResponse {
         return try {
             client.get {
                 url(baseUrl)
                 url.appendPathSegments("health")
             }.body()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             HealthResponse(status = "error", timestamp = 0L)
         }
@@ -86,7 +98,7 @@ class WhatsAppDetectorApi(
      *
      * @param userId Unique identifier for the user's session
      */
-    suspend fun getSessionStatus(userId: String): SessionStatus {
+    open suspend fun getSessionStatus(userId: String): SessionStatus {
         // 2026 Security: Validate input format
         if (!isValidUserId(userId)) {
             return SessionStatus(connected = false, error = "Invalid user ID format")
@@ -96,8 +108,14 @@ class WhatsAppDetectorApi(
                 url(baseUrl)
                 url.appendPathSegments("session", userId, "status")
             }.body()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            SessionStatus(connected = false, error = e.message)
+            SessionStatus(
+                connected = false,
+                error = fallbackErrorMessage(e),
+                isTransportError = true
+            )
         }
     }
 
@@ -109,7 +127,7 @@ class WhatsAppDetectorApi(
      * @param phoneNumber Phone number in international format (e.g., "+1234567890")
      * @return PairingResponse with the 8-digit code or error
      */
-    suspend fun requestPairingCode(userId: String, phoneNumber: String): PairingResponse {
+    open suspend fun requestPairingCode(userId: String, phoneNumber: String): PairingResponse {
         // 2026 Security: Validate inputs
         if (!isValidUserId(userId)) {
             return PairingResponse(success = false, error = "Invalid user ID format")
@@ -124,8 +142,10 @@ class WhatsAppDetectorApi(
                 contentType(ContentType.Application.Json)
                 setBody(PairingRequest(phoneNumber = phoneNumber))
             }.body()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            PairingResponse(success = false, error = e.message)
+            PairingResponse(success = false, error = fallbackErrorMessage(e))
         }
     }
 
@@ -134,7 +154,7 @@ class WhatsAppDetectorApi(
      *
      * @param userId Unique identifier for the user's session
      */
-    suspend fun disconnect(userId: String): DisconnectResponse {
+    open suspend fun disconnect(userId: String): DisconnectResponse {
         // 2026 Security: Validate input
         if (!isValidUserId(userId)) {
             return DisconnectResponse(success = false, error = "Invalid user ID format")
@@ -144,8 +164,10 @@ class WhatsAppDetectorApi(
                 url(baseUrl)
                 url.appendPathSegments("session", userId)
             }.body()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            DisconnectResponse(success = false, error = e.message)
+            DisconnectResponse(success = false, error = fallbackErrorMessage(e))
         }
     }
 
@@ -156,7 +178,7 @@ class WhatsAppDetectorApi(
      * @param numbers List of phone numbers to check
      * @return CheckNumbersResponse with results for each number
      */
-    suspend fun checkNumbers(userId: String, numbers: List<String>): CheckNumbersResponse {
+    open suspend fun checkNumbers(userId: String, numbers: List<String>): CheckNumbersResponse {
         // 2026 Security: Validate inputs and batch size
         if (!isValidUserId(userId)) {
             return CheckNumbersResponse(success = false, results = emptyList(), error = "Invalid user ID format")
@@ -171,11 +193,13 @@ class WhatsAppDetectorApi(
                 contentType(ContentType.Application.Json)
                 setBody(CheckNumbersRequest(numbers = numbers))
             }.body()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             CheckNumbersResponse(
                 success = false,
                 results = emptyList(),
-                error = e.message
+                error = fallbackErrorMessage(e)
             )
         }
     }
@@ -188,7 +212,7 @@ class WhatsAppDetectorApi(
      * @param numbers List of phone numbers to check
      * @param batchSize Number of contacts per batch (default 50)
      */
-    suspend fun checkNumbersBatch(
+    open suspend fun checkNumbersBatch(
         userId: String,
         numbers: List<String>,
         batchSize: Int = 50
@@ -218,6 +242,8 @@ class WhatsAppDetectorApi(
                     error = response.error
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             BatchCheckResponse(
                 success = false,
@@ -225,7 +251,7 @@ class WhatsAppDetectorApi(
                 checked = 0,
                 whatsappCount = 0,
                 results = emptyList(),
-                error = e.message
+                error = fallbackErrorMessage(e)
             )
         }
     }
@@ -242,7 +268,7 @@ class WhatsAppDetectorApi(
      * @param offset Number of contacts to skip (for pagination)
      * @return WhatsAppContactsResponse with contacts and business detection
      */
-    suspend fun getContacts(
+    open suspend fun getContacts(
         userId: String,
         limit: Int = 500,
         offset: Int = 0
@@ -264,16 +290,20 @@ class WhatsAppDetectorApi(
                 parameter("limit", limit)
                 parameter("offset", offset)
             }.body()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             WhatsAppContactsResponse(
                 success = false,
-                error = e.message
+                error = fallbackErrorMessage(e)
             )
         }
     }
 
-    fun close() {
-        client.close()
+    open fun close() {
+        if (clientDelegate.isInitialized()) {
+            client.close()
+        }
     }
 }
 
@@ -303,11 +333,13 @@ data class SessionStatus(
     val createdAt: Long? = null,
     val contactsCount: Int? = null,
     val businessDetectionProgress: BusinessDetectionProgress? = null,
-    val error: String? = null
+    val error: String? = null,
+    @Transient
+    val isTransportError: Boolean = false
 ) {
     // 2026 Security Fix: Override toString to prevent accidental logging of PII (CWE-532)
     override fun toString(): String {
-        return "SessionStatus(connected=$connected, userId=***REDACTED***, lastActivity=$lastActivity, createdAt=$createdAt, contactsCount=$contactsCount, businessDetectionProgress=$businessDetectionProgress, error=$error, phoneNumber=***REDACTED***)"
+        return "SessionStatus(connected=$connected, isTransportError=$isTransportError, userId=***REDACTED***, lastActivity=$lastActivity, createdAt=$createdAt, contactsCount=$contactsCount, businessDetectionProgress=$businessDetectionProgress, error=***REDACTED***, phoneNumber=***REDACTED***)"
     }
 }
 
@@ -417,7 +449,7 @@ data class WhatsAppContactsResponse(
 ) {
     // 2026 Security Fix: Override toString to prevent accidental logging of PII (CWE-532)
     override fun toString(): String {
-        return "WhatsAppContactsResponse(success=$success, total=$total, businessCount=$businessCount, personalCount=$personalCount, contacts=[***REDACTED (size=${contacts.size})***], error=$error, userId=***REDACTED***)"
+        return "WhatsAppContactsResponse(success=$success, total=$total, businessCount=$businessCount, personalCount=$personalCount, contacts=[***REDACTED (size=${contacts.size})***], error=***REDACTED***, userId=***REDACTED***)"
     }
 }
 
@@ -494,6 +526,6 @@ data class BusinessProfile(
 ) {
     // 2026 Security Fix: Override toString to prevent accidental logging of PII (CWE-532)
     override fun toString(): String {
-        return "BusinessProfile(category=$category, website=$website, description=***REDACTED***, email=***REDACTED***, address=***REDACTED***)"
+        return "BusinessProfile(category=$category, website=[***REDACTED (size=${website?.size ?: 0})***], description=***REDACTED***, email=***REDACTED***, address=***REDACTED***)"
     }
 }

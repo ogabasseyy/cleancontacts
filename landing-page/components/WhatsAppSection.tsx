@@ -5,8 +5,8 @@ const cloudSuiteHighlights: string[] = [
   "Replace generic nicknames ('Customer 2', 'IG Tailor', 'Dispatch') with official WhatsApp names",
   "Enrich contacts with verified WhatsApp Business company, category, email, website & address",
   "Auto-create searchable Google & Device Contact Groups (e.g. 'WhatsApp • Logistics')",
-  "Prune dead secondary phone numbers on multi-number cards & bulk-clean non-WhatsApp contacts",
-  "Live Improve Accuracy verification, 1-tap Undo snapshots & .vcf / .csv preview exports"
+  "Opt-in cleanup for secondary phone numbers not registered on WhatsApp (keep landlines & active SIMs)",
+  "Preview-first confirmation, .vcf / .csv exports & 1-tap Undo for Trash, Name Upgrades, Secondary Number Pruning & Duplicate Linking"
 ];
 
 export const WhatsAppSection: React.FC = () => {
@@ -27,7 +27,7 @@ export const WhatsAppSection: React.FC = () => {
                 WhatsApp <span className="text-brand">Cloud Suite</span> &amp; Intelligence
               </h2>
               <p className="text-gray-400 text-lg">
-                Connect WhatsApp Cloud once to unlock contact name recovery, verified business profile enrichment, searchable industry labels, and dead secondary number cleanup — all reversible in one tap.
+                Connect WhatsApp Cloud when you want to recover contact names, enrich verified business profiles, organize searchable industry labels, and review secondary numbers not registered on WhatsApp — with preview-first confirmation and 1-tap Undo for destructive and rename actions.
               </p>
 
               <ul className="space-y-4 list-none p-0 m-0">
@@ -77,24 +77,24 @@ export const WhatsAppSection: React.FC = () => {
               <div className="relative bg-black/50 p-6 rounded-2xl border border-brand/20 backdrop-blur-xl">
                 <div className="flex items-center justify-between mb-4">
                   <span className="text-brand text-xs font-bold uppercase tracking-wider">Cloud Suite Actions Ready</span>
-                  <span className="text-gray-400 text-xs">1-Tap Undo</span>
+                  <span className="text-gray-400 text-xs">Preview + Undo</span>
                 </div>
                 <ul className="space-y-2.5 text-xs list-none p-0 m-0">
                   <li className="p-2.5 rounded-lg bg-white/5 border border-white/5 flex items-center justify-between gap-2">
                     <span className="text-gray-300">Nickname Upgrade: <strong className="text-white">Customer 2 → Amina Bello</strong></span>
-                    <span className="text-brand font-semibold shrink-0">Ready</span>
+                    <span className="text-brand font-semibold shrink-0">1-Tap Undo</span>
                   </li>
                   <li className="p-2.5 rounded-lg bg-white/5 border border-white/5 flex items-center justify-between gap-2">
                     <span className="text-gray-300">Biz Profile: <strong className="text-white">+ Company, Email &amp; Website</strong></span>
-                    <span className="text-blue-400 font-semibold shrink-0">588</span>
+                    <span className="text-blue-400 font-semibold shrink-0">Preview</span>
                   </li>
                   <li className="p-2.5 rounded-lg bg-white/5 border border-white/5 flex items-center justify-between gap-2">
                     <span className="text-gray-300">Smart Group: <strong className="text-white">WhatsApp • Logistics</strong></span>
-                    <span className="text-blue-400 font-semibold shrink-0">Auto-Label</span>
+                    <span className="text-blue-400 font-semibold shrink-0">Preview</span>
                   </li>
                   <li className="p-2.5 rounded-lg bg-white/5 border border-white/5 flex items-center justify-between gap-2">
-                    <span className="text-gray-300">Multi-Number Card: <strong className="text-white">Prune dead secondary line</strong></span>
-                    <span className="text-amber-400 font-semibold shrink-0">Safe</span>
+                    <span className="text-gray-300">Multi-Number Card: <strong className="text-white">Review non-WhatsApp secondary line</strong></span>
+                    <span className="text-amber-400 font-semibold shrink-0">Opt-In + Undo</span>
                   </li>
                 </ul>
               </div>

@@ -6,6 +6,7 @@ import com.ogabassey.contactscleaner.util.extractDigitsAndPlus
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.ogabassey.contactscleaner.data.api.SessionStatus
 import com.ogabassey.contactscleaner.domain.repository.ContactRepository
 import com.ogabassey.contactscleaner.domain.repository.WhatsAppCheckProgress
 import com.ogabassey.contactscleaner.domain.repository.WhatsAppDetectorRepository
@@ -36,8 +37,14 @@ import kotlin.uuid.Uuid
 sealed interface WhatsAppLinkState {
     data object NotLinked : WhatsAppLinkState
     data object Checking : WhatsAppLinkState
-    @Immutable data class RequestingCode(val phoneNumber: String) : WhatsAppLinkState
-    @Immutable data class WaitingForPairing(val code: String, val phoneNumber: String) : WhatsAppLinkState
+    @Immutable data class RequestingCode(val phoneNumber: String) : WhatsAppLinkState {
+        // 2026 Security Fix: Override toString to prevent accidental logging of PII (CWE-532)
+        override fun toString(): String = "RequestingCode(phoneNumber=***REDACTED***)"
+    }
+    @Immutable data class WaitingForPairing(val code: String, val phoneNumber: String) : WhatsAppLinkState {
+        // 2026 Security Fix: Override toString to prevent accidental logging of PII & auth code (CWE-532)
+        override fun toString(): String = "WaitingForPairing(code=***REDACTED***, phoneNumber=***REDACTED***)"
+    }
     data object Connected : WhatsAppLinkState
     @Immutable data class Error(val message: String) : WhatsAppLinkState
 }
@@ -157,18 +164,8 @@ class WhatsAppLinkViewModel(
             try {
                 val status = whatsAppRepository.getSessionStatus(deviceId)
                 if (status.connected) {
-                    timerJob?.cancel()
-                    timerJob = null
-                    pollingJob?.cancel()
-                    pollingJob = null
-                    _pairingCodeExpiration.value = null
-                    wasConnected = true
-                    val alreadyConnected = _state.value is WhatsAppLinkState.Connected
-                    _state.update { WhatsAppLinkState.Connected }
-                    if (!alreadyConnected || _syncState.value is SyncState.Idle || _syncState.value is SyncState.Error) {
-                        restoreCacheStateOrSync()
-                    }
-                } else if (status.error == null && shouldClearDisconnectedState()) {
+                    handleVerifiedConnection(status)
+                } else if (!status.connected && !status.isTransportError && shouldClearDisconnectedState()) {
                     clearStaleConnectedState()
                 }
             } catch (e: CancellationException) {
@@ -179,6 +176,59 @@ class WhatsAppLinkViewModel(
         }
     }
 
+    private fun canonicalPhoneDigits(phone: String?): String? {
+        return phone?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }
+    }
+
+    private suspend fun handleVerifiedConnection(
+        status: SessionStatus,
+        fallbackPairingPhone: String? = null,
+        forceFreshSync: Boolean = false
+    ) {
+        val previousState = _state.value
+        val alreadyConnected = previousState is WhatsAppLinkState.Connected
+        val wasWaitingForPairing = previousState is WhatsAppLinkState.WaitingForPairing
+        val pendingPhone = fallbackPairingPhone
+            ?: (previousState as? WhatsAppLinkState.WaitingForPairing)?.phoneNumber
+            ?: (previousState as? WhatsAppLinkState.RequestingCode)?.phoneNumber
+
+        timerJob?.cancel()
+        timerJob = null
+        pollingJob?.cancel()
+        pollingJob = null
+        _pairingCodeExpiration.value = null
+        wasConnected = true
+
+        val statusPhoneDigits = canonicalPhoneDigits(status.phoneNumber)
+        val previousLinkedDigits = canonicalPhoneDigits(settings.getStringOrNull(KEY_LINKED_PHONE))
+        val phoneChanged = statusPhoneDigits != null &&
+            previousLinkedDigits != null &&
+            statusPhoneDigits != previousLinkedDigits
+
+        val effectiveLinkedDigits = statusPhoneDigits ?: canonicalPhoneDigits(pendingPhone)
+        if (effectiveLinkedDigits != null) {
+            settings.putString(KEY_LINKED_PHONE, effectiveLinkedDigits)
+        }
+
+        _state.update { WhatsAppLinkState.Connected }
+
+        if (phoneChanged) {
+            syncJob?.cancelAndJoin()
+            syncJob = null
+            accuracyJob?.cancelAndJoin()
+            accuracyJob = null
+            whatsAppRepository.clearCache()
+            contactRepository.clearWhatsAppFlags()
+            lastAppliedCacheSyncMillis = 0L
+            _accuracyState.value = AccuracyState.Idle
+            startWhatsAppSync()
+        } else if (forceFreshSync || wasWaitingForPairing) {
+            startWhatsAppSync()
+        } else if (!alreadyConnected || _syncState.value is SyncState.Idle || _syncState.value is SyncState.Error) {
+            restoreCacheStateOrSync()
+        }
+    }
+
     private suspend fun clearStaleConnectedState() {
         syncJob?.cancelAndJoin()
         accuracyJob?.cancelAndJoin()
@@ -186,7 +236,9 @@ class WhatsAppLinkViewModel(
         accuracyJob = null
         whatsAppRepository.clearCache()
         contactRepository.clearWhatsAppFlags()
+        settings.remove(KEY_LINKED_PHONE)
         wasConnected = false
+        lastAppliedCacheSyncMillis = 0L
         _syncState.value = SyncState.Idle
         _accuracyState.value = AccuracyState.Idle
         _state.update { WhatsAppLinkState.NotLinked }
@@ -233,11 +285,23 @@ class WhatsAppLinkViewModel(
         wsJob?.cancel()
         pollingJob?.cancel()
         timerJob?.cancel()
+        val previousSyncJob = syncJob
+        val previousAccuracyJob = accuracyJob
+        syncJob = null
+        accuracyJob = null
 
         _state.update { WhatsAppLinkState.RequestingCode(normalizedNumber) }
 
         wsJob = viewModelScope.launch {
             try {
+                previousSyncJob?.cancelAndJoin()
+                previousAccuracyJob?.cancelAndJoin()
+                // Clear any stale cache from a previously linked WhatsApp session before pairing starts
+                whatsAppRepository.clearCache()
+                lastAppliedCacheSyncMillis = 0L
+                _syncState.value = SyncState.Idle
+                _accuracyState.value = AccuracyState.Idle
+
                 // Network check
                 if (!whatsAppRepository.isServiceAvailable()) {
                     _state.update { WhatsAppLinkState.Error("WhatsApp service is currently unavailable. Please check your internet connection.") }
@@ -263,7 +327,7 @@ class WhatsAppLinkViewModel(
             if (code != null) {
                 _state.update { WhatsAppLinkState.WaitingForPairing(code, normalizedNumber) }
                 startPairingTimer()
-                startPollingForConnection()
+                startPollingForConnection(normalizedNumber)
             } else {
                 _state.update { WhatsAppLinkState.Error("Failed to get pairing code. Please try again.") }
             }
@@ -326,7 +390,7 @@ class WhatsAppLinkViewModel(
      * Uses exponential backoff starting at 2s, max 8s.
      * 2026 Best Practice: Use isActive and ensureActive for cooperative cancellation.
      */
-    private fun startPollingForConnection() {
+    private fun startPollingForConnection(pairingPhoneNumber: String) {
         // Cancel any existing polling job
         pollingJob?.cancel()
 
@@ -343,14 +407,11 @@ class WhatsAppLinkViewModel(
                 try {
                     val status = whatsAppRepository.getSessionStatus(deviceId)
                     if (status.connected) {
-                        // Cancel timer when connected - job cleanup is cooperative
-                        timerJob?.cancel()
-                        timerJob = null
-                        _pairingCodeExpiration.value = null
-                        wasConnected = true
-                        _state.update { WhatsAppLinkState.Connected }
-                        // Auto-start sync after successful connection
-                        startWhatsAppSync()
+                        handleVerifiedConnection(
+                            status = status,
+                            fallbackPairingPhone = pairingPhoneNumber,
+                            forceFreshSync = true
+                        )
                         return@launch
                     }
                 } catch (e: CancellationException) {
@@ -366,14 +427,13 @@ class WhatsAppLinkViewModel(
 
             // Final check before reporting timeout in case pairing finished while backgrounded
             if (isActive) {
-                val finalConnected = runCatching { whatsAppRepository.getSessionStatus(deviceId).connected }.getOrDefault(false)
-                if (finalConnected) {
-                    timerJob?.cancel()
-                    timerJob = null
-                    _pairingCodeExpiration.value = null
-                    wasConnected = true
-                    _state.update { WhatsAppLinkState.Connected }
-                    startWhatsAppSync()
+                val finalStatus = runCatching { whatsAppRepository.getSessionStatus(deviceId) }.getOrNull()
+                if (finalStatus?.connected == true) {
+                    handleVerifiedConnection(
+                        status = finalStatus,
+                        fallbackPairingPhone = pairingPhoneNumber,
+                        forceFreshSync = true
+                    )
                 } else {
                     _state.update {
                         WhatsAppLinkState.Error(
@@ -387,11 +447,19 @@ class WhatsAppLinkViewModel(
 
     /**
      * Start syncing WhatsApp contacts to local cache.
-     * 2026 Best Practice: Cache all 51k+ contacts locally for instant lookup during scan.
+     * 2026 Best Practice: Cache all 51k+ contacts locally for instant lookup during scan,
+     * serialized against [accuracyJob] and prior [syncJob] via cancelAndJoin().
      */
     fun startWhatsAppSync() {
-        syncJob?.cancel()
+        val previousSyncJob = syncJob
+        val previousAccuracyJob = accuracyJob
+        accuracyJob = null
         syncJob = viewModelScope.launch {
+            previousAccuracyJob?.cancelAndJoin()
+            previousSyncJob?.cancelAndJoin()
+            if (_accuracyState.value is AccuracyState.Checking) {
+                _accuracyState.value = AccuracyState.Idle
+            }
             _syncState.value = SyncState.Syncing(0, 0, 0)
 
             whatsAppRepository.syncAllContactsToCache(deviceId)
@@ -434,9 +502,13 @@ class WhatsAppLinkViewModel(
 
     fun improveAccuracy(mode: AccuracyCheckMode = AccuracyCheckMode.FAST_DELTA) {
         if (syncJob?.isActive == true || _syncState.value is SyncState.Syncing) return
-        accuracyJob?.cancel()
+        val previousAccuracyJob = accuracyJob
+        val finishingSyncJob = syncJob
         accuracyJob = viewModelScope.launch {
             try {
+                previousAccuracyJob?.cancelAndJoin()
+                finishingSyncJob?.join()
+                if (syncJob?.isActive == true || _syncState.value is SyncState.Syncing) return@launch
                 val status = whatsAppRepository.getSessionStatus(deviceId)
                 if (!status.connected) {
                     _accuracyState.value = AccuracyState.Error("WhatsApp is not connected")
@@ -606,7 +678,9 @@ class WhatsAppLinkViewModel(
 
                 whatsAppRepository.clearCache()
                 contactRepository.clearWhatsAppFlags()
+                settings.remove(KEY_LINKED_PHONE)
                 wasConnected = false
+                lastAppliedCacheSyncMillis = 0L
                 _state.update { WhatsAppLinkState.NotLinked }
                 _syncState.value = SyncState.Idle
                 _accuracyState.value = AccuracyState.Idle
@@ -623,13 +697,21 @@ class WhatsAppLinkViewModel(
      */
     fun clearError() {
         viewModelScope.launch {
+            val previousState = _state.value
+            val pendingPhone = (previousState as? WhatsAppLinkState.WaitingForPairing)?.phoneNumber
+                ?: (previousState as? WhatsAppLinkState.RequestingCode)?.phoneNumber
             _state.update { WhatsAppLinkState.Checking }
             try {
                 val status = whatsAppRepository.getSessionStatus(deviceId)
                 if (status.connected) {
-                    wasConnected = true
-                    _state.update { WhatsAppLinkState.Connected }
-                    restoreCacheStateOrSync()
+                    handleVerifiedConnection(
+                        status = status,
+                        fallbackPairingPhone = pendingPhone,
+                        forceFreshSync = previousState is WhatsAppLinkState.WaitingForPairing
+                    )
+                    return@launch
+                } else if (!status.isTransportError && shouldClearDisconnectedState()) {
+                    clearStaleConnectedState()
                     return@launch
                 }
             } catch (e: CancellationException) {
@@ -666,5 +748,6 @@ class WhatsAppLinkViewModel(
     companion object {
         private const val KEY_DEVICE_ID = "whatsapp_device_id"
         private const val KEY_WAS_CONNECTED = "whatsapp_was_connected"
+        internal const val KEY_LINKED_PHONE = "whatsapp_linked_phone"
     }
 }

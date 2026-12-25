@@ -10,9 +10,13 @@ import platform.Foundation.NSBundle
  */
 actual object RevenueCatConfig {
     actual val apiKey: String = run {
-        // Try to read from Info.plist first, fall back to default
-        val plistKey = NSBundle.mainBundle.objectForInfoDictionaryKey("REVENUECAT_API_KEY") as? String
-        plistKey?.takeIf { it.isNotEmpty() } ?: "appl_vmizWISapAnNocTguqHShpbggNq"
+        // Try to read from Info.plist first, then compile-time Secrets, fall back to default
+        val plistKey = (NSBundle.mainBundle.objectForInfoDictionaryKey("REVENUECAT_API_KEY") as? String)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.startsWith("$(") }
+        plistKey
+            ?: com.ogabassey.contactscleaner.platform.Secrets.REVENUECAT_API_KEY.takeIf { it.isNotBlank() }
+            ?: "appl_vmizWISapAnNocTguqHShpbggNq"
     }
 
     // Must match entitlement ID in RevenueCat dashboard

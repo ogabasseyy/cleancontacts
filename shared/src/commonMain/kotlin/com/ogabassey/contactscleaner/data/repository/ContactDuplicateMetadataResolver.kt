@@ -5,8 +5,7 @@ import com.ogabassey.contactscleaner.data.detector.DuplicateDetector
 import com.ogabassey.contactscleaner.domain.model.Contact
 import com.ogabassey.contactscleaner.domain.model.DuplicateGroup
 import com.ogabassey.contactscleaner.domain.model.DuplicateType
-import com.ogabassey.contactscleaner.util.firstNonBlankSegment
-import com.ogabassey.contactscleaner.util.splitAndFilterNotBlank
+import com.ogabassey.contactscleaner.util.decodeRawContactList
 
 object ContactDuplicateMetadataResolver {
 
@@ -65,13 +64,21 @@ object ContactDuplicateMetadataResolver {
         return assignments
     }
 
+    /**
+     * Resolves a fallback phone/email identity key for cross-account matching when a contact has
+     * no duplicate-group assignment. Never falls back to [LocalContact.displayName] so name-only
+     * contacts with different or missing numbers never collide across accounts.
+     */
     internal fun defaultMatchingKey(contact: LocalContact): String? {
-        return contact.normalizedNumber?.takeIf { it.isNotBlank() }
-            ?: contact.rawEmails
-                .firstNonBlankSegment(',')
+        return contact.normalizedNumber?.trim()?.takeIf { it.isNotEmpty() }
+            ?: contact.rawNumbers
+                .decodeRawContactList()
+                .firstOrNull()
                 ?.trim()
-                ?.lowercase()
-            ?: contact.displayName
+                ?.takeIf { it.isNotEmpty() }
+            ?: contact.rawEmails
+                .decodeRawContactList()
+                .firstOrNull()
                 ?.trim()
                 ?.lowercase()
                 ?.takeIf { it.isNotEmpty() }
@@ -88,8 +95,8 @@ object ContactDuplicateMetadataResolver {
         return Contact(
             id = id,
             name = displayName,
-            numbers = rawNumbers.splitAndFilterNotBlank(','),
-            emails = rawEmails.splitAndFilterNotBlank(','),
+            numbers = rawNumbers.decodeRawContactList(),
+            emails = rawEmails.decodeRawContactList(),
             normalizedNumber = normalizedNumber,
             isWhatsApp = isWhatsApp,
             isTelegram = isTelegram,

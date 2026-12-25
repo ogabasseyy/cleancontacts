@@ -145,6 +145,63 @@ class WhatsAppAccuracyMatcherTest {
         )
     }
 
+    @Test
+    fun rejectsNonPlusNormalizerFallbackAndNeverDowngradesExistingWhatsAppOnUnnormalizedLocalDigits() {
+        val nonPlusFallbackNormalizer: (String) -> String = { raw ->
+            // Simulates FormatDetector.normalizeToE164 returning bare digits without '+' when region fails
+            raw.filter { it.isDigit() }
+        }
+        val russianTrunkEight = contact(
+            id = 10,
+            rawNumbers = "8 (916) 123-45-67",
+            isWhatsApp = true
+        )
+        val brazilNational = contact(
+            id = 11,
+            rawNumbers = "11 98765-4321",
+            isWhatsApp = true
+        )
+
+        val updated = WhatsAppAccuracyMatcher.applyResults(
+            contacts = listOf(russianTrunkEight, brazilNational),
+            results = mapOf(
+                "89161234567" to false,
+                "11987654321" to false
+            ),
+            normalizer = nonPlusFallbackNormalizer,
+            preserveExistingWhatsAppOnUnnormalizedLocal = true
+        )
+
+        assertEquals(true, updated[0].isWhatsApp)
+        assertEquals(true, updated[1].isWhatsApp)
+    }
+
+    @Test
+    fun supportsNewlineRawNumbersDialPauseSuffixesAndPrimaryNormalizedNumberOnMultiNumberContact() {
+        val multiNumberWithPrimaryNormalized = contact(
+            id = 20,
+            rawNumbers = "07400 123456\n+1 (202) 555-0146,8887777",
+            isWhatsApp = true
+        ).copy(normalizedNumber = "+447400123456")
+
+        val singleNumberWithDialPause = contact(
+            id = 21,
+            rawNumbers = "+1 (202) 555-0146,8887777",
+            isWhatsApp = true
+        )
+
+        assertEquals(
+            listOf("447400123456", "12025550146"),
+            WhatsAppAccuracyMatcher.extractUniquePhoneNumbers(listOf(multiNumberWithPrimaryNormalized))
+        )
+
+        // Single-number confirmed WhatsApp contact with dial-pause PIN is NOT misclassified as multi-number
+        assertEquals(
+            emptyList(),
+            WhatsAppAccuracyMatcher.extractDeltaPhoneNumbersForFastCheck(listOf(singleNumberWithDialPause))
+        )
+    }
+
     private fun contact(
         id: Long,
         rawNumbers: String,

@@ -40,17 +40,31 @@ val generateSecrets = tasks.register("generateSecrets") {
     outputs.dir(outputDir)
 
     doLast {
+        fun escapeKotlinStringLiteral(value: String): String =
+            value
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("$", "\\$")
+                .replace("\r", "\\r")
+                .replace("\n", "\\n")
+
+        val escapedApiKey = escapeKotlinStringLiteral(apiKey)
+        val escapedBaseUrl = escapeKotlinStringLiteral(baseUrl)
+        val escapedRevenueCatKey = escapeKotlinStringLiteral(revenueCatKey)
         val file = File(outputDir, "com/ogabassey/contactscleaner/platform/Secrets.kt")
         file.parentFile.mkdirs()
-        file.writeText("""
-            package com.ogabassey.contactscleaner.platform
-
-            internal object Secrets {
-                const val WHATSAPP_DETECTOR_API_KEY = "$apiKey"
-                const val WHATSAPP_DETECTOR_BASE_URL = "$baseUrl"
-                const val REVENUECAT_API_KEY = "$revenueCatKey"
-            }
-        """.trimIndent())
+        file.writeText(
+            listOf(
+                "package com.ogabassey.contactscleaner.platform",
+                "",
+                "internal object Secrets {",
+                "    const val WHATSAPP_DETECTOR_API_KEY = \"$escapedApiKey\"",
+                "    const val WHATSAPP_DETECTOR_BASE_URL = \"$escapedBaseUrl\"",
+                "    const val REVENUECAT_API_KEY = \"$escapedRevenueCatKey\"",
+                "}",
+                ""
+            ).joinToString("\n")
+        )
     }
 }
 
@@ -143,12 +157,15 @@ kotlin {
     iosSimulatorArm64()
 }
 
-// 2026 AGP 9.0: Configure JVM target for all Kotlin compilations
-
+// 2026 AGP 9.0: Configure JVM target for all JVM/Android Kotlin compilations
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
+}
+
+// Ensure all Kotlin compilations (JVM/Android, Native, Common metadata) depend on generated secrets
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask<*>>().configureEach {
     dependsOn(generateSecrets)
 }
 

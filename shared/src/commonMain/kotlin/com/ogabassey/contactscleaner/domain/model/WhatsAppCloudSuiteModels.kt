@@ -118,4 +118,9 @@ data class WhatsAppCloudSuitePlan(
             businessEnrichments.size +
             categoryLabels.size +
             deadSecondaryNumbers.size
+
+    // 2026 Security Fix: Override toString to prevent accidental logging of PII (CWE-532)
+    override fun toString(): String {
+        return "WhatsAppCloudSuitePlan(nicknameUpgrades=${nicknameUpgrades.size}, businessEnrichments=${businessEnrichments.size}, categoryLabels=${categoryLabels.size}, deadSecondaryNumbers=${deadSecondaryNumbers.size})"
+    }
 }

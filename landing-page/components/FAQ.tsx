@@ -7,15 +7,15 @@ const faqs = [
   },
   {
     question: "Can Contacts Cleaner save unsaved WhatsApp chats and replace placeholder names?",
-    answer: "Yes. When you link WhatsApp Cloud, Contacts Cleaner recovers real WhatsApp profile and verified business names for unsaved chat threads and raw number-only contacts (+234 / +1). You can also review side-by-side diffs to replace generic nicknames like 'Customer 2', 'IG Tailor', or 'Dispatch' with official WhatsApp names — with .vcf/.csv preview and 1-tap Undo."
+    answer: "Yes. When you link WhatsApp Cloud, Contacts Cleaner previews unsaved chat threads and raw number-only contacts (+234 / +1) before saving real WhatsApp profile or verified business names (with optional .vcf/.csv preview export). For existing contacts, you can review side-by-side diffs to upgrade generic placeholders like 'Customer 2', 'IG Tailor', or 'Dispatch' — with 1-tap Undo for name upgrades."
   },
   {
-    question: "How do WhatsApp Business enrichment, Smart Labels, and Dead Number Cleanup work?",
-    answer: "The WhatsApp Cloud Suite populates missing Company, Category, Business Email, Website URL, Street Address, and Description fields from verified WhatsApp Business profiles without overwriting existing user data. It can also organize business contacts into searchable Google or Device Contact Groups (such as 'WhatsApp • Retail' or 'WhatsApp • Logistics') and prune confirmed inactive secondary numbers on multi-number contacts while keeping active WhatsApp numbers intact."
+    question: "How do WhatsApp Business enrichment, Smart Labels, and Secondary Number Cleanup work?",
+    answer: "With preview-first confirmation, the WhatsApp Cloud Suite populates missing Company, Category, Business Email, Website URL, and Street Address fields (plus Bio on Android) from verified WhatsApp Business profiles without overwriting existing user data, and organizes business contacts into searchable Google or Device Contact Groups (such as 'WhatsApp • Retail' or 'WhatsApp • Logistics'). You can also opt in to prune secondary numbers not registered on WhatsApp (while keeping office landlines and active SIMs) with 1-tap Undo."
   },
   {
     question: "Is Contacts Cleaner safe for my contacts?",
-    answer: "Yes. Core contact scanning happens locally on your device, sensitive IDs (SSNs, BVNs, PINs), shortcodes, and email-only contacts are automatically shielded from bulk purges, deletions stage in Trash first, and every action can be undone instantly from History."
+    answer: "Yes. Standard contact scanning, duplicate detection, and junk/format cleaning run 100% on-device without uploading your contacts. Optional, user-initiated WhatsApp Cloud linking and number verification transmit your linked WhatsApp session metadata and phone numbers (for USync registration checks) over encrypted HTTPS to api.contactscleaner.tech with no permanent contact-list resale or third-party sharing, and sessions/caches are deleted when you unlink. Sensitive IDs (SSNs, BVNs, PINs), shortcodes, and email-only contacts are shielded from bulk purges."
   },
   {
     question: "Does it work with iCloud and Google Contacts?",
@@ -31,7 +31,7 @@ const faqs = [
   },
   {
     question: "Can I undo changes made by Contacts Cleaner?",
-    answer: "Yes. Every delete, duplicate merge, WhatsApp nickname upgrade, and secondary number cleanup records an automatic local snapshot so you can restore your original contacts in one tap."
+    answer: "Contacts Cleaner combines preview-first confirmation for every write (including additive actions like saving new WhatsApp contacts, Business Profile Enrichment, and Smart Category Labels) with 1-tap Undo snapshots in History for destructive and rename actions: Trash, Name Upgrades, Secondary Number Pruning, and Duplicate Linking."
   }
 ];
 

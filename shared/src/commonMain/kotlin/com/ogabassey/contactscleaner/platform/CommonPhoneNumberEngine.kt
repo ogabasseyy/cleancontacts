@@ -2,6 +2,8 @@ package com.ogabassey.contactscleaner.platform
 
 import com.ogabassey.contactscleaner.util.extractDigits
 import com.ogabassey.contactscleaner.util.extractDigitsAndPlus
+import com.ogabassey.contactscleaner.util.hasDialPauseOrExtension
+import com.ogabassey.contactscleaner.util.stripPostDialOrExtension
 
 /**
  * Per-country ITU-T E.164 numbering plan specification.
@@ -30,12 +32,12 @@ object CommonPhoneNumberEngine {
 
     // Canadian NANP area codes (distinct from US under shared calling code +1)
     private val CANADIAN_AREA_CODES: Set<String> = setOf(
-        "204", "226", "236", "249", "250", "263", "289", "306", "343", "354",
+        "204", "226", "236", "249", "250", "257", "263", "289", "306", "343", "354",
         "365", "367", "368", "382", "387", "403", "416", "418", "428", "431",
         "437", "438", "450", "468", "474", "506", "514", "519", "548", "579",
-        "581", "584", "587", "604", "613", "639", "647", "672", "683", "705",
-        "709", "742", "753", "778", "780", "782", "807", "819", "825", "867",
-        "873", "879", "902", "905"
+        "581", "584", "587", "600", "604", "613", "622", "633", "639", "647",
+        "672", "683", "705", "709", "742", "753", "778", "780", "782", "807",
+        "819", "825", "867", "873", "879", "902", "905", "942"
     )
 
     // Caribbean and Pacific NANP territory area codes under shared calling code +1
@@ -71,7 +73,7 @@ object CommonPhoneNumberEngine {
 
     val allSpecs: List<CountryPhoneSpec> = listOf(
         // --- Africa (58 entries + IO/AC) ---
-        CountryPhoneSpec("DZ", "213", 9..9, "0", "Algeria"),
+        CountryPhoneSpec("DZ", "213", 8..9, "0", "Algeria"),
         CountryPhoneSpec("AO", "244", 9..9, null, "Angola"),
         CountryPhoneSpec("AC", "247", 4..5, null, "Ascension Island"),
         CountryPhoneSpec("BJ", "229", 8..10, null, "Benin"),
@@ -93,7 +95,7 @@ object CommonPhoneNumberEngine {
         CountryPhoneSpec("ER", "291", 7..7, "0", "Eritrea"),
         CountryPhoneSpec("SZ", "268", 8..8, null, "Eswatini"),
         CountryPhoneSpec("ET", "251", 9..9, "0", "Ethiopia"),
-        CountryPhoneSpec("GA", "241", 7..8, "0", "Gabon"),
+        CountryPhoneSpec("GA", "241", 8..8, null, "Gabon"),
         CountryPhoneSpec("GM", "220", 7..7, null, "Gambia"),
         CountryPhoneSpec("GH", "233", 9..9, "0", "Ghana"),
         CountryPhoneSpec("GN", "224", 8..9, null, "Guinea"),
@@ -130,7 +132,7 @@ object CommonPhoneNumberEngine {
         CountryPhoneSpec("UG", "256", 9..9, "0", "Uganda"),
         CountryPhoneSpec("EH", "212", 9..9, "0", "Western Sahara"),
         CountryPhoneSpec("ZM", "260", 9..9, "0", "Zambia"),
-        CountryPhoneSpec("ZW", "263", 9..9, "0", "Zimbabwe"),
+        CountryPhoneSpec("ZW", "263", 7..9, "0", "Zimbabwe"),
 
         // --- Europe (53 entries) ---
         CountryPhoneSpec("AX", "358", 5..12, "0", "Åland Islands"),
@@ -140,7 +142,7 @@ object CommonPhoneNumberEngine {
         CountryPhoneSpec("BY", "375", 9..10, "80", "Belarus"),
         CountryPhoneSpec("BE", "32", 8..9, "0", "Belgium"),
         CountryPhoneSpec("BA", "387", 8..9, "0", "Bosnia and Herzegovina"),
-        CountryPhoneSpec("BG", "359", 8..9, "0", "Bulgaria"),
+        CountryPhoneSpec("BG", "359", 7..9, "0", "Bulgaria"),
         CountryPhoneSpec("HR", "385", 8..9, "0", "Croatia"),
         CountryPhoneSpec("CY", "357", 8..8, null, "Cyprus"),
         CountryPhoneSpec("CZ", "420", 9..9, null, "Czechia"),
@@ -163,7 +165,7 @@ object CommonPhoneNumberEngine {
         CountryPhoneSpec("XK", "383", 8..9, "0", "Kosovo"),
         CountryPhoneSpec("LV", "371", 8..8, null, "Latvia"),
         CountryPhoneSpec("LI", "423", 7..9, null, "Liechtenstein"),
-        CountryPhoneSpec("LT", "370", 8..8, "8", "Lithuania"),
+        CountryPhoneSpec("LT", "370", 8..8, "0", "Lithuania"),
         CountryPhoneSpec("LU", "352", 6..11, null, "Luxembourg"),
         CountryPhoneSpec("MT", "356", 8..8, null, "Malta"),
         CountryPhoneSpec("MD", "373", 8..8, "0", "Moldova"),
@@ -178,7 +180,7 @@ object CommonPhoneNumberEngine {
         CountryPhoneSpec("RU", "7", 10..10, "8", "Russia"),
         CountryPhoneSpec("SM", "378", 6..10, null, "San Marino"),
         CountryPhoneSpec("RS", "381", 8..9, "0", "Serbia"),
-        CountryPhoneSpec("SK", "421", 9..9, null, "Slovakia"),
+        CountryPhoneSpec("SK", "421", 9..9, "0", "Slovakia"),
         CountryPhoneSpec("SI", "386", 8..8, "0", "Slovenia"),
         CountryPhoneSpec("ES", "34", 9..9, null, "Spain"),
         CountryPhoneSpec("SJ", "47", 8..8, null, "Svalbard and Jan Mayen"),
@@ -186,7 +188,7 @@ object CommonPhoneNumberEngine {
         CountryPhoneSpec("CH", "41", 9..9, "0", "Switzerland"),
         CountryPhoneSpec("UA", "380", 9..9, "0", "Ukraine"),
         CountryPhoneSpec("GB", "44", 9..10, "0", "United Kingdom"),
-        CountryPhoneSpec("VA", "379", 8..11, null, "Vatican City"),
+        CountryPhoneSpec("VA", "39", 8..11, null, "Vatican City"),
 
         // --- Americas: NANP (+1, 25 entries) ---
         CountryPhoneSpec("US", "1", 10..10, "1", "United States"),
@@ -242,7 +244,7 @@ object CommonPhoneNumberEngine {
         CountryPhoneSpec("NI", "505", 8..8, null, "Nicaragua"),
         CountryPhoneSpec("PA", "507", 7..8, null, "Panama"),
         CountryPhoneSpec("PY", "595", 9..9, "0", "Paraguay"),
-        CountryPhoneSpec("PE", "51", 9..9, "0", "Peru"),
+        CountryPhoneSpec("PE", "51", 8..9, "0", "Peru"),
         CountryPhoneSpec("BL", "590", 9..9, "0", "Saint Barthélemy"),
         CountryPhoneSpec("MF", "590", 9..9, "0", "Saint Martin"),
         CountryPhoneSpec("PM", "508", 6..6, "0", "Saint Pierre and Miquelon"),
@@ -271,7 +273,7 @@ object CommonPhoneNumberEngine {
         CountryPhoneSpec("AF", "93", 9..9, "0", "Afghanistan"),
         CountryPhoneSpec("AM", "374", 8..8, "0", "Armenia"),
         CountryPhoneSpec("AZ", "994", 9..9, "0", "Azerbaijan"),
-        CountryPhoneSpec("BD", "880", 9..10, "0", "Bangladesh"),
+        CountryPhoneSpec("BD", "880", 8..10, "0", "Bangladesh"),
         CountryPhoneSpec("BT", "975", 7..8, null, "Bhutan"),
         CountryPhoneSpec("BN", "673", 7..7, null, "Brunei"),
         CountryPhoneSpec("KH", "855", 8..9, "0", "Cambodia"),
@@ -372,14 +374,23 @@ object CommonPhoneNumberEngine {
             return number.extractDigits()
         }
 
-        val cleaned = number.extractDigitsAndPlus()
+        val baseNumber = number.stripPostDialOrExtension()
+        val cleaned = baseNumber.extractDigitsAndPlus()
         if (cleaned.isEmpty()) return ""
         val digits = cleaned.extractDigits()
         if (digits.isEmpty()) return ""
 
         // 1. Explicit '+' international number
         if (firstChar == '+') {
-            return "+$digits"
+            if (digits.startsWith("0") || digits.length < 4) return digits
+            if (digits.length <= MAX_E164_DIGITS && resolveInternational(digits) != null) {
+                return "+$digits"
+            }
+            val stripped = stripRedundantTrunkAfterCallingCode(digits)
+            if (stripped != null) {
+                return "+$stripped"
+            }
+            return if (digits.length in 4..MAX_E164_DIGITS) "+$digits" else digits
         }
 
         val region = normalizeRegionIso(defaultRegion)
@@ -428,7 +439,8 @@ object CommonPhoneNumberEngine {
         val firstChar = firstNonWhitespaceChar(number) ?: return false
         if (firstChar == '*' || firstChar == '#') return false
 
-        val digits = number.extractDigits()
+        val baseNumber = number.stripPostDialOrExtension()
+        val digits = baseNumber.extractDigits()
         if (digits.length !in 4..MAX_E164_DIGITS) return false
 
         // 1. Explicit '+' international validation (works for any region including "ZZ")
@@ -468,8 +480,10 @@ object CommonPhoneNumberEngine {
         if (rawNumber.isBlank()) return null
         val firstChar = firstNonWhitespaceChar(rawNumber) ?: return null
 
-        // Already international or USSD/service code
-        if (firstChar == '+' || firstChar == '*' || firstChar == '#') return null
+        // Already international, USSD/service code, or has dial-pause / extension suffix
+        if (firstChar == '+' || firstChar == '*' || firstChar == '#' || rawNumber.hasDialPauseOrExtension()) {
+            return null
+        }
 
         val digits = rawNumber.extractDigits()
         if (digits.length !in MIN_E164_DIGITS..MAX_E164_DIGITS) return null
@@ -540,12 +554,16 @@ object CommonPhoneNumberEngine {
         val firstChar = firstNonWhitespaceChar(number) ?: return normalizeDefaultOrUnknown(defaultRegion)
         if (firstChar == '*' || firstChar == '#') return normalizeDefaultOrUnknown(defaultRegion)
 
-        val digits = number.extractDigits()
+        val digits = number.stripPostDialOrExtension().extractDigits()
         if (digits.isEmpty()) return normalizeDefaultOrUnknown(defaultRegion)
 
         // 1. Explicit '+' international number
         if (firstChar == '+') {
-            return resolveInternational(digits)?.regionIso ?: UNKNOWN_REGION
+            resolveInternational(digits)?.let { return it.regionIso }
+            stripRedundantTrunkAfterCallingCode(digits)?.let { stripped ->
+                resolveInternational(stripped)?.let { return it.regionIso }
+            }
+            return UNKNOWN_REGION
         }
 
         val region = normalizeRegionIso(defaultRegion)
@@ -559,14 +577,21 @@ object CommonPhoneNumberEngine {
         // 3. Check primary local rules for defaultRegion FIRST (protects NANP 220/231/234/242 and IN/CN/BR)
         val spec = byRegionIso[region]
         if (spec != null && isPrimaryLocalForSpec(digits, spec)) {
-            return if (spec.countryCode == "1") {
-                val national = if (digits.length == 11 && digits[0] == '1') digits.substring(1) else digits
-                resolveNanpRegion(national)
-            } else if (spec.countryCode == "7") {
-                val national = if (digits.length == 11 && digits[0] == '8') digits.substring(1) else digits
-                resolvePlus7Region(national)
-            } else {
-                spec.regionIso
+            return when (spec.countryCode) {
+                "1" -> {
+                    val national = if (digits.length == 11 && digits[0] == '1') digits.substring(1) else digits
+                    resolveNanpRegion(national)
+                }
+                "7" -> {
+                    val national = if (digits.length == 11 && digits[0] == '8') digits.substring(1) else digits
+                    resolvePlus7Region(national)
+                }
+                "39" -> resolvePlus39Region(digits)
+                "590" -> {
+                    val national = if (digits.length == 10 && digits[0] == '0') digits.substring(1) else digits
+                    resolvePlus590Region(national)
+                }
+                else -> spec.regionIso
             }
         }
 
@@ -622,18 +647,22 @@ object CommonPhoneNumberEngine {
                 if (national.length != 10) return null
                 byRegionIso[resolvePlus7Region(national)]
             }
+            "39" -> {
+                if (national.length !in 8..11) return null
+                byRegionIso[resolvePlus39Region(national)]
+            }
             "44" -> {
-                if (national.length !in 9..10) return null
+                if (national.startsWith("0") || national.length !in 9..10) return null
                 val iso = resolvePlus44Region(national)
                 val resolved = byRegionIso[iso] ?: byRegionIso["GB"]
                 if (resolved != null && national.length in resolved.nationalLengths) resolved else null
             }
             "61" -> {
-                if (national.length != 9) return null
+                if (national.startsWith("0") || national.length != 9) return null
                 byRegionIso[resolvePlus61Region(national)]
             }
             "212" -> {
-                if (national.length != 9) return null
+                if (national.startsWith("0") || national.length != 9) return null
                 byRegionIso[resolvePlus212Region(national)]
             }
             "234" -> {
@@ -641,23 +670,55 @@ object CommonPhoneNumberEngine {
                 byRegionIso["NG"]
             }
             "262" -> {
-                if (national.length != 9) return null
+                if (national.startsWith("0") || national.length != 9) return null
                 byRegionIso[resolvePlus262Region(national)]
             }
             "358" -> {
-                if (national.length !in 5..12) return null
+                if (national.startsWith("0") || national.length !in 5..12) return null
                 byRegionIso[resolvePlus358Region(national)]
             }
             "47" -> {
                 if (national.length != 8) return null
                 byRegionIso[resolvePlus47Region(national)]
             }
+            "590" -> {
+                if (national.startsWith("0") || national.length != 9) return null
+                byRegionIso[resolvePlus590Region(national)]
+            }
             "599" -> {
                 val iso = if (national.startsWith("3") || national.startsWith("4") || national.startsWith("7")) "BQ" else "CW"
                 val resolved = byRegionIso[iso]
                 if (resolved != null && national.length in resolved.nationalLengths) resolved else null
             }
-            else -> specs.firstOrNull { national.length in it.nationalLengths }
+            else -> specs.firstOrNull {
+                national.length in it.nationalLengths && !(it.trunkPrefix == "0" && national.startsWith("0"))
+            }
+        }
+    }
+
+    private fun stripRedundantTrunkAfterCallingCode(digits: String): String? {
+        val len = digits.length
+        if (len < 5 || len > MAX_E164_DIGITS + 1) return null
+
+        val codeLen = when {
+            len >= 5 && byCallingCode.containsKey(digits.substring(0, 3)) -> 3
+            len >= 4 && byCallingCode.containsKey(digits.substring(0, 2)) -> 2
+            byCallingCode.containsKey(digits.substring(0, 1)) -> 1
+            else -> return null
+        }
+
+        if (digits[codeLen] != '0') return null
+        val specs = byCallingCode.getValue(digits.substring(0, codeLen))
+        val allowsRedundantZero = specs.any {
+            it.trunkPrefix == "0" || (it.regionIso == "MC" && digits.startsWith("37706") && len == 13)
+        }
+        if (!allowsRedundantZero) return null
+
+        val stripped = digits.substring(0, codeLen) + digits.substring(codeLen + 1)
+        return if (stripped.length in 4..MAX_E164_DIGITS && resolveInternational(stripped) != null) {
+            stripped
+        } else {
+            null
         }
     }
 
@@ -706,6 +767,46 @@ object CommonPhoneNumberEngine {
     private fun resolvePlus47Region(national: String): String =
         if (national.startsWith("79")) "SJ" else "NO"
 
+    private fun resolvePlus39Region(national: String): String =
+        if (national.startsWith("06698")) "VA" else "IT"
+
+    private fun resolvePlus590Region(national: String): String {
+        if (national.length < 5) return "GP"
+        return when (national.substring(0, 5)) {
+            "59027", "59029", "59051", "59052", "59087" -> "BL"
+            "59000", "59007", "59009", "59013", "59030",
+            "59043", "59050", "59056", "59058", "59077", "59079" -> "MF"
+            else -> "GP"
+        }
+    }
+
+    private fun stripLocalTrunkPrefix(digits: String, spec: CountryPhoneSpec): String? {
+        val trunk = spec.trunkPrefix
+        if (trunk != null && digits.startsWith(trunk)) {
+            val national = digits.substring(trunk.length)
+            if (national.length in spec.nationalLengths) return national
+        }
+        // Lithuania (LT) migrated from trunk "8" to "0", and accepts both in existing contacts
+        if (spec.regionIso == "LT" && digits.startsWith("8")) {
+            val national = digits.substring(1)
+            if (national.length in spec.nationalLengths) return national
+        }
+        // Monaco (MC) allows optional French-style '0' trunk on 10-digit mobile numbers (06... -> +3776...)
+        if (spec.regionIso == "MC" && digits.length == 10 && digits.startsWith("06")) {
+            return digits.substring(1)
+        }
+        return null
+    }
+
+    private fun isBarePlus39International(digits: String): Boolean {
+        if (!digits.startsWith("39") || digits.length < 10) return false
+        // 10-digit 39[0-3]xxxxxxx numbers are local Italian WindTre mobiles, NOT +39 + 8-digit NSN
+        if (digits.length == 10 && digits[2] in '0'..'3') return false
+        val rem = digits.substring(2)
+        return (rem.startsWith("0") && rem.length in 8..11) ||
+            (rem.startsWith("3") && rem.length in 9..10)
+    }
+
     private fun normalizePrimaryLocalForSpec(digits: String, spec: CountryPhoneSpec): String? {
         if (spec.countryCode == "1") {
             if (digits.length == 10 && isValidNanpNational(digits)) return "+1$digits"
@@ -721,16 +822,18 @@ object CommonPhoneNumberEngine {
             return null
         }
 
-        val trunk = spec.trunkPrefix
-        if (trunk != null && digits.startsWith(trunk)) {
-            val national = digits.substring(trunk.length)
-            if (national.length in spec.nationalLengths) {
-                return "+${spec.countryCode}$national"
-            }
+        val trunkStripped = stripLocalTrunkPrefix(digits, spec)
+        if (trunkStripped != null) {
+            return "+${spec.countryCode}$trunkStripped"
         }
 
-        // Preserve leading '0' for countries without a trunk prefix (IT, CI, BJ, SM, VA, etc.)
+        // Preserve leading '0' for countries without a trunk prefix (IT, CI, BJ, GA, SM, VA, etc.),
+        // except when digits are already a bare +39 international number (e.g. 39021234567).
+        val trunk = spec.trunkPrefix
         if (trunk == null) {
+            if (spec.countryCode == "39" && isBarePlus39International(digits)) {
+                return "+$digits"
+            }
             if (digits.length in spec.nationalLengths) {
                 return "+${spec.countryCode}$digits"
             }
@@ -740,7 +843,7 @@ object CommonPhoneNumberEngine {
         // Same-country international format missing '+'
         if (digits.startsWith(spec.countryCode)) {
             val national = digits.substring(spec.countryCode.length)
-            if (national.length in spec.nationalLengths) {
+            if (national.length in spec.nationalLengths && !(trunk == "0" && national.startsWith("0"))) {
                 return "+$digits"
             }
         }
@@ -762,11 +865,12 @@ object CommonPhoneNumberEngine {
             return isNigerianLocalMobile(digits) ||
                 (digits.length == 10 && isValidNigerianNationalNumber(digits))
         }
-        val trunk = spec.trunkPrefix
-        if (trunk != null && digits.startsWith(trunk)) {
-            return (digits.length - trunk.length) in spec.nationalLengths
+        if (stripLocalTrunkPrefix(digits, spec) != null) {
+            return true
         }
+        val trunk = spec.trunkPrefix
         if (trunk == null) {
+            if (spec.countryCode == "39" && isBarePlus39International(digits)) return false
             return digits.length in spec.nationalLengths
         }
         return isUnprefixedLocalNationalNumber(digits, spec)
@@ -783,13 +887,17 @@ object CommonPhoneNumberEngine {
             return false
         }
 
+        if (stripLocalTrunkPrefix(digits, spec) != null) {
+            return true
+        }
+
         val trunk = spec.trunkPrefix
         if (trunk != null && digits.startsWith(trunk)) {
-            val national = digits.substring(trunk.length)
-            return national.length in spec.nationalLengths
+            return false
         }
 
         if (trunk == null) {
+            if (spec.countryCode == "39" && isBarePlus39International(digits)) return false
             return digits.length in spec.nationalLengths
         }
 
@@ -802,6 +910,10 @@ object CommonPhoneNumberEngine {
 
     private fun isUnprefixedLocalNationalNumber(digits: String, spec: CountryPhoneSpec): Boolean {
         if (digits.startsWith("0")) return false
+        if (spec.countryCode == "39") {
+            if (isBarePlus39International(digits)) return false
+            return digits.length in spec.nationalLengths
+        }
         // Allow same-country bare international numbers (e.g. 23480..., 49170..., 9198..., 86138...)
         // to proceed to missing-'+' detection when stripping countryCode still yields a valid NSN.
         if (digits.startsWith(spec.countryCode) &&
@@ -849,29 +961,32 @@ object CommonPhoneNumberEngine {
             return null
         }
 
-        val trunk = spec.trunkPrefix
-        if (trunk != null) {
-            if (digits.startsWith(trunk)) {
-                val national = digits.substring(trunk.length)
-                if (national.length in spec.nationalLengths) {
-                    val resolvedIso = if (spec.countryCode == "7") resolvePlus7Region(national) else spec.regionIso
-                    return buildFormatAnalysis(
-                        normalizedNumber = "+${spec.countryCode}$national",
-                        countryCode = spec.countryCode.toInt(),
-                        regionCode = resolvedIso,
-                        countryNameProvider = countryNameProvider
-                    )
-                }
+        val trunkStripped = stripLocalTrunkPrefix(digits, spec)
+        if (trunkStripped != null) {
+            val resolvedIso = when (spec.countryCode) {
+                "7" -> resolvePlus7Region(trunkStripped)
+                "590" -> resolvePlus590Region(trunkStripped)
+                else -> spec.regionIso
             }
+            return buildFormatAnalysis(
+                normalizedNumber = "+${spec.countryCode}$trunkStripped",
+                countryCode = spec.countryCode.toInt(),
+                regionCode = resolvedIso,
+                countryNameProvider = countryNameProvider
+            )
+        }
+
+        if (spec.trunkPrefix != null) {
             return null
         }
 
-        // Countries with no trunk prefix (e.g. IT landlines, CI, BJ) keep leading '0' in E.164
+        // Countries with no trunk prefix (e.g. IT landlines, VA, GA, CI, BJ) keep leading '0' in E.164
         if (digits.startsWith("0") && digits.length in spec.nationalLengths) {
+            val resolvedIso = if (spec.countryCode == "39") resolvePlus39Region(digits) else spec.regionIso
             return buildFormatAnalysis(
                 normalizedNumber = "+${spec.countryCode}$digits",
                 countryCode = spec.countryCode.toInt(),
-                regionCode = spec.regionIso,
+                regionCode = resolvedIso,
                 countryNameProvider = countryNameProvider
             )
         }

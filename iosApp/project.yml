@@ -10,15 +10,22 @@ targets:
     platform: iOS
     sources: [iosApp]
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: com.ogabassey.contactscleaner.iosApp
-      CURRENT_PROJECT_VERSION: 5
-      MARKETING_VERSION: 1.4.0
-      DEVELOPMENT_TEAM: 6QLNK7TXM3
-      CODE_SIGN_ENTITLEMENTS: iosApp/iosApp.entitlements
-      CODE_SIGN_STYLE: Automatic
-      FRAMEWORK_SEARCH_PATHS: "$(SRCROOT)/../composeApp/build/xcode-frameworks"
-      OTHER_LDFLAGS: "$(inherited) -framework composeApp"
-      ENABLE_USER_SCRIPT_SANDBOXING: NO
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ogabassey.contactscleaner.iosApp
+        CURRENT_PROJECT_VERSION: 5
+        MARKETING_VERSION: 1.4.0
+        DEVELOPMENT_TEAM: 6QLNK7TXM3
+        CODE_SIGN_ENTITLEMENTS: iosApp/iosApp.entitlements
+        CODE_SIGN_STYLE: Automatic
+        FRAMEWORK_SEARCH_PATHS: "$(SRCROOT)/../composeApp/build/xcode-frameworks"
+        OTHER_LDFLAGS: "$(inherited) -framework composeApp"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        RELEASE_CHANNEL: production
+      configs:
+        Debug:
+          RELEASE_CHANNEL: beta
+        Release:
+          RELEASE_CHANNEL: production
     info:
       path: iosApp/Info.plist
       properties:
@@ -26,6 +33,7 @@ targets:
         CFBundleName: "ContactsCleaner"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        RELEASE_CHANNEL: "$(RELEASE_CHANNEL)"
         NSContactsUsageDescription: "Contacts Cleaner needs access to your contacts to scan for duplicates, junk entries, and formatting issues so you can clean and organize your address book."
         UILaunchScreen: {}
         CADisableMinimumFrameDurationOnPhone: true

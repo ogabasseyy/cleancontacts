@@ -25,6 +25,9 @@ fun liveTrashCards(indexed: List<Contact>, live: List<Contact>): List<Contact>? 
     return indexed.map { card ->
         val current = byUid[card.platform_uid ?: return null] ?: return null
         if (current.id != card.id) return null
+        if (current.name.orEmpty() != card.name.orEmpty()) return null
+        if (current.emails.joinToString(",") != card.emails.joinToString(",")) return null
+        if (current.numbers.joinToString(",") != card.numbers.joinToString(",")) return null
         current.copy(accountName = card.accountName, accountType = card.accountType)
     }
 }

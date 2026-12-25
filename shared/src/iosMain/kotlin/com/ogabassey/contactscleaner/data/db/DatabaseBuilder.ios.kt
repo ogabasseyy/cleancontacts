@@ -69,5 +69,5 @@ actual fun getDatabaseBuilder(): RoomDatabase.Builder<ContactDatabase> {
 
     return Room.databaseBuilder<ContactDatabase>(
         name = dbFilePath
-    )
+    ).addMigrations(MIGRATION_8_9, MIGRATION_9_10)
 }

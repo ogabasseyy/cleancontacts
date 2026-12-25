@@ -263,22 +263,44 @@ class ContactRepositoryImpl constructor(
 
     override suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean {
         if (updates.isEmpty()) return true
-        val beforeSnapshot = getContactsSnapshotByIds(updates.keys.toList())
-        val updated = contactsProviderSource.updateContactDisplayNames(updates)
+        val nonBlankUpdates = updates.mapValues { (_, v) -> v.trim() }
+            .filterValues { it.isNotEmpty() }
+        if (nonBlankUpdates.isEmpty()) return false
+
+        val beforeSnapshot = getContactsSnapshotByIds(nonBlankUpdates.keys.toList())
+        if (beforeSnapshot.isEmpty()) return false
+
+        recordBackupSafely(
+            contacts = beforeSnapshot,
+            actionType = "WHATSAPP_NAME_SYNC",
+            description = "Updated ${beforeSnapshot.size} contacts with WhatsApp names"
+        )
+        val snapshotId = backupRepository.getLastSnapshot()
+            ?.takeIf { it.actionType == "WHATSAPP_NAME_SYNC" }
+            ?.id
+
+        val updated = try {
+            contactsProviderSource.updateContactDisplayNames(nonBlankUpdates)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            rollbackWriteAheadSnapshot("WHATSAPP_NAME_SYNC", snapshotId)
+            throw e
+        }
+
         if (updated) {
-            recordBackupSafely(
-                contacts = beforeSnapshot,
-                actionType = "WHATSAPP_NAME_SYNC",
-                description = "Updated ${beforeSnapshot.size} contacts with WhatsApp names"
-            )
             return rebuildLocalCacheFromProvider()
         }
+        rollbackWriteAheadSnapshot("WHATSAPP_NAME_SYNC", snapshotId)
         return false
     }
 
     override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
         if (contacts.isEmpty()) return false
-        val updates = contacts.associate { contact ->
+        val activeContacts = excludeTrashedContactsForRestore(contacts)
+        if (activeContacts.isEmpty()) return true
+
+        val updates = activeContacts.associate { contact ->
             contact.id to contact.name?.trim()?.takeIf { it.isNotEmpty() }
         }
         val updated = contactsProviderSource.restoreContactDisplayNames(updates)
@@ -328,22 +350,70 @@ class ContactRepositoryImpl constructor(
         if (removalsByContactId.isEmpty()) return true
         val beforeSnapshot = getContactsSnapshotByIds(removalsByContactId.keys.toList())
         if (beforeSnapshot.isEmpty()) return false
-        val pruned = contactsProviderSource.pruneSecondaryNumbers(removalsByContactId)
+
+        recordBackupSafely(
+            contacts = beforeSnapshot,
+            actionType = "PRUNE_NUMBERS",
+            description = "Pruned inactive secondary numbers on ${beforeSnapshot.size} contacts"
+        )
+        val snapshotId = backupRepository.getLastSnapshot()
+            ?.takeIf { it.actionType == "PRUNE_NUMBERS" }
+            ?.id
+
+        val pruned = try {
+            contactsProviderSource.pruneSecondaryNumbers(removalsByContactId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            rollbackWriteAheadSnapshot("PRUNE_NUMBERS", snapshotId)
+            throw e
+        }
+
         if (pruned) {
-            recordBackupSafely(
-                contacts = beforeSnapshot,
-                actionType = "PRUNE_NUMBERS",
-                description = "Pruned inactive secondary numbers on ${beforeSnapshot.size} contacts"
-            )
             return rebuildLocalCacheFromProvider()
         }
+        rollbackWriteAheadSnapshot("PRUNE_NUMBERS", snapshotId)
         return false
     }
 
     override suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean {
         if (contacts.isEmpty()) return false
-        val restored = contactsProviderSource.restoreContactNumbers(contacts)
+        val activeContacts = excludeTrashedContactsForRestore(contacts)
+        if (activeContacts.isEmpty()) return true
+
+        val restored = contactsProviderSource.restoreContactNumbers(activeContacts)
         return if (restored) rebuildLocalCacheFromProvider() else false
+    }
+
+    private suspend fun excludeTrashedContactsForRestore(contacts: List<Contact>): List<Contact> {
+        val trashed = trash()
+        if (trashed.isEmpty()) return contacts
+        val trashedIds = trashed.mapTo(HashSet()) { it.id }
+        val trashedRawIds = trashed.mapNotNullTo(HashSet()) { card ->
+            card.platform_uid?.substringBefore(':')?.takeIf { it.isNotBlank() }
+        }
+        return contacts.filterNot { card ->
+            card.id in trashedIds ||
+                (card.platform_uid?.substringBefore(':')?.let { it in trashedRawIds } == true)
+        }
+    }
+
+    private suspend fun rollbackWriteAheadSnapshot(expectedActionType: String, snapshotId: Int?) {
+        try {
+            if (snapshotId != null) {
+                backupRepository.clearLastSnapshot(snapshotId)
+            } else {
+                backupRepository.getLastSnapshot()?.let {
+                    if (it.actionType == expectedActionType) {
+                        backupRepository.clearLastSnapshot(it.id)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.w(logTag, "Failed to clear rolled-back $expectedActionType snapshot: ${e.message}")
+        }
     }
 
     override suspend fun mergeDuplicateGroups(type: ContactType): Flow<CleanupStatus> = flow {

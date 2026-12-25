@@ -546,6 +546,9 @@ private fun ContactsContent(
     businessDetectionProgress: BusinessDetectionProgress? = null,
     headerContent: (@Composable () -> Unit)? = null
 ) {
+    val uniqueContacts = remember(contacts) {
+        contacts.distinctBy { "${it.jid}|${it.phoneNumber}" }
+    }
     LazyColumn(Modifier.fillMaxSize()) {
         if (headerContent != null) {
             item(key = "cloud_suite_headers") {
@@ -592,7 +595,7 @@ private fun ContactsContent(
                 )
             }
         }
-        if (contacts.isEmpty()) {
+        if (uniqueContacts.isEmpty()) {
             item {
                 Box(
                     modifier = Modifier
@@ -623,8 +626,8 @@ private fun ContactsContent(
             }
         } else {
             items(
-                items = contacts,
-                key = { it.jid },
+                items = uniqueContacts,
+                key = { "${it.jid}|${it.phoneNumber}" },
                 contentType = { "whatsapp_contact_row" }
             ) { contact ->
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {

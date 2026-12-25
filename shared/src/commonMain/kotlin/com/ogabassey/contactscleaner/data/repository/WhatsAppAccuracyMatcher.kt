@@ -1,9 +1,20 @@
 package com.ogabassey.contactscleaner.data.repository
 
 import com.ogabassey.contactscleaner.data.db.entity.LocalContact
+import com.ogabassey.contactscleaner.platform.CommonPhoneNumberEngine
 import com.ogabassey.contactscleaner.util.extractDigits
 
 object WhatsAppAccuracyMatcher {
+    private data class CandidateLookupKey(
+        val digits: String,
+        val isE164: Boolean
+    )
+
+    private data class CheckedMatch(
+        val digits: String,
+        val hasWhatsApp: Boolean,
+        val isE164: Boolean
+    )
     fun extractUniquePhoneNumbers(
         contacts: List<LocalContact>,
         normalizer: ((String) -> String?)? = null
@@ -46,7 +57,7 @@ object WhatsAppAccuracyMatcher {
         if (contact.junkType == "NO_NUMBER" || contact.junkType == "SHORT_NUMBER") return false
         if (contact.rawNumbers.isBlank() && contact.normalizedNumber.isNullOrBlank()) return false
 
-        val hasMultipleNumbers = contact.rawNumbers.indexOf(',') >= 0
+        val hasMultipleNumbers = WhatsAppNameSyncPlanner.splitRawNumbers(contact.rawNumbers).size > 1
         return !contact.isWhatsApp || contact.isFormatIssue || hasMultipleNumbers
     }
 
@@ -76,11 +87,17 @@ object WhatsAppAccuracyMatcher {
     ): LocalContact {
         if (results.isEmpty()) return contact
 
-        val checkedMatches = ArrayList<Pair<String, Boolean>>()
-        val candidateKeys = extractLookupCandidates(contact, normalizer)
-        for (candidateGroup in candidateKeys) {
-            val matchedEntry = candidateGroup.firstNotNullOfOrNull { key ->
-                results[key]?.let { key to it }
+        val checkedMatches = ArrayList<CheckedMatch>()
+        val candidateGroups = extractLookupCandidates(contact, normalizer)
+        for (candidateGroup in candidateGroups) {
+            val matchedEntry = candidateGroup.firstNotNullOfOrNull { candidate ->
+                results[candidate.digits]?.let { hasWa ->
+                    CheckedMatch(
+                        digits = candidate.digits,
+                        hasWhatsApp = hasWa,
+                        isE164 = candidate.isE164
+                    )
+                }
             }
             if (matchedEntry != null) {
                 checkedMatches.add(matchedEntry)
@@ -91,22 +108,22 @@ object WhatsAppAccuracyMatcher {
             return contact
         }
 
-        if (checkedMatches.any { it.second }) {
+        if (checkedMatches.any { it.hasWhatsApp }) {
             return contact.copy(isWhatsApp = true)
         }
 
         // Multi-number safety invariant: if a contact is already marked WhatsApp (e.g. from local
         // ContactsContract or a previously verified sibling number) and a delta/checkpoint slice
         // only checked a subset of its phone numbers, never flip isWhatsApp to false.
-        if (contact.isWhatsApp && checkedMatches.size < candidateKeys.size) {
+        if (contact.isWhatsApp && checkedMatches.size < candidateGroups.size) {
             return contact
         }
 
-        // If Android native ContactsContract already verified a WhatsApp raw contact, do not
-        // clobber isWhatsApp=true when every checked number remained in unnormalized local '0...' format.
-        if (preserveExistingWhatsAppOnUnnormalizedLocal &&
+        // Never downgrade contact.isWhatsApp == true when only unnormalized non-'+' local digits
+        // (such as trunk-0, trunk-8, or bare national digits without country code) were checked.
+        if ((preserveExistingWhatsAppOnUnnormalizedLocal || normalizer != null) &&
             contact.isWhatsApp &&
-            checkedMatches.all { it.first.startsWith('0') }
+            checkedMatches.any { !it.isE164 }
         ) {
             return contact
         }
@@ -144,19 +161,17 @@ object WhatsAppAccuracyMatcher {
         contact: LocalContact,
         normalizer: ((String) -> String?)?
     ): List<String> {
-        val contactNormDigits = contact.normalizedNumber
-            ?.extractDigits()
-            ?.takeIf { it.length in 8..15 && !it.startsWith('0') }
+        val contactNormDigits = extractValidE164Digits(contact.normalizedNumber)
 
-        if (contact.rawNumbers.isBlank()) {
+        val parts = WhatsAppNameSyncPlanner.splitRawNumbers(contact.rawNumbers)
+        if (parts.isEmpty()) {
             return listOfNotNull(contactNormDigits)
         }
 
-        val numbers = ArrayList<String>()
-        val parts = contact.rawNumbers.split(',')
-        for (part in parts) {
-            val trimmed = part.trim()
-            if (trimmed.isEmpty()) continue
+        val numbers = ArrayList<String>(parts.size)
+        for (index in parts.indices) {
+            val trimmed = WhatsAppNameSyncPlanner.extractNetworkDialablePortion(parts[index])
+            if (trimmed.isEmpty() || trimmed[0] == '*' || trimmed[0] == '#') continue
 
             // Fast path 1: Already explicit international E.164 (+...) -> skip libphonenumber parse
             if (trimmed[0] == '+') {
@@ -167,16 +182,22 @@ object WhatsAppAccuracyMatcher {
                 }
             }
 
-            // Fast path 2: Single number whose E.164 is already known on contact.normalizedNumber
+            // Fast path 2: Single number whose +E.164 is already known on contact.normalizedNumber
             if (parts.size == 1 && contactNormDigits != null) {
                 numbers.add(contactNormDigits)
                 continue
             }
 
-            val normalizedPartDigits = normalizer
-                ?.invoke(trimmed)
-                ?.extractDigits()
-                ?.takeIf { it.length in 8..15 && !it.startsWith('0') }
+            // Require explicit '+' prefix from normalizer so failed non-'+' fallback strings
+            // from FormatDetector.normalizeToE164 are never treated as valid E.164 numbers.
+            val normalizedPartDigits = if (normalizer != null) {
+                extractValidE164Digits(normalizer.invoke(trimmed))
+                    ?: contact.detectedRegion
+                        ?.takeIf { it.isNotBlank() && !it.equals("ZZ", ignoreCase = true) }
+                        ?.let { region -> extractValidE164Digits(CommonPhoneNumberEngine.normalizeToE164(trimmed, region)) }
+            } else {
+                null
+            }
 
             if (normalizedPartDigits != null) {
                 numbers.add(normalizedPartDigits)
@@ -184,12 +205,17 @@ object WhatsAppAccuracyMatcher {
             }
 
             val rawDigits = trimmed.extractDigits()
+            // Primary first number on multi-number contact: use contact.normalizedNumber when primary normalizes to it
+            if (index == 0 &&
+                contactNormDigits != null &&
+                doesPartNormalizeToContactNorm(trimmed, rawDigits, contactNormDigits, contact.detectedRegion)
+            ) {
+                numbers.add(contactNormDigits)
+                continue
+            }
+
             if (rawDigits.length in 8..15) {
-                if (rawDigits.startsWith('0') && contactNormDigits != null && parts.size == 1) {
-                    numbers.add(contactNormDigits)
-                } else {
-                    numbers.add(rawDigits)
-                }
+                numbers.add(rawDigits)
             }
         }
 
@@ -200,68 +226,111 @@ object WhatsAppAccuracyMatcher {
     }
 
     /**
-     * Builds ordered candidate lookup keys per phone number on the contact (preferring E.164 digits,
-     * then falling back to contact.normalizedNumber digits and raw digits).
+     * Builds ordered candidate lookup keys per phone number on the contact (preferring +E.164 digits,
+     * then falling back to raw unnormalized digits tagged with isE164 = false).
      */
     private fun extractLookupCandidates(
         contact: LocalContact,
         normalizer: ((String) -> String?)?
-    ): List<List<String>> {
-        val contactNormDigits = contact.normalizedNumber
-            ?.extractDigits()
-            ?.takeIf { it.length in 8..15 && !it.startsWith('0') }
+    ): List<List<CandidateLookupKey>> {
+        val contactNormDigits = extractValidE164Digits(contact.normalizedNumber)
 
-        val groups = ArrayList<List<String>>()
+        val groups = ArrayList<List<CandidateLookupKey>>()
         var usedContactNorm = false
 
-        if (contact.rawNumbers.isNotBlank()) {
-            val parts = contact.rawNumbers.split(',')
-            for (part in parts) {
-                val trimmed = part.trim()
-                if (trimmed.isEmpty()) continue
+        val parts = WhatsAppNameSyncPlanner.splitRawNumbers(contact.rawNumbers)
+        for (index in parts.indices) {
+            val trimmed = WhatsAppNameSyncPlanner.extractNetworkDialablePortion(parts[index])
+            if (trimmed.isEmpty() || trimmed[0] == '*' || trimmed[0] == '#') continue
 
-                val candidates = LinkedHashSet<String>(3)
-                val rawDigits = trimmed.extractDigits()
+            val candidatesByDigits = LinkedHashMap<String, Boolean>(3)
+            val rawDigits = trimmed.extractDigits()
 
-                if (trimmed[0] == '+') {
-                    // Explicit international format: rawDigits is already E.164 digits
-                    if (rawDigits.length in 8..15 && !rawDigits.startsWith('0')) {
-                        candidates.add(rawDigits)
-                        if (rawDigits == contactNormDigits) usedContactNorm = true
-                    }
-                } else if (parts.size == 1 && contactNormDigits != null) {
-                    // Single-number contact with pre-computed E.164 normalizedNumber
-                    candidates.add(contactNormDigits)
-                    usedContactNorm = true
+            if (trimmed[0] == '+') {
+                // Explicit international format: rawDigits is already E.164 digits
+                if (rawDigits.length in 8..15 && !rawDigits.startsWith('0')) {
+                    candidatesByDigits[rawDigits] = true
+                    if (rawDigits == contactNormDigits) usedContactNorm = true
+                }
+            } else if (parts.size == 1 && contactNormDigits != null) {
+                // Single-number contact with pre-computed +E.164 normalizedNumber
+                candidatesByDigits[contactNormDigits] = true
+                usedContactNorm = true
+            } else {
+                val normalizedPartDigits = if (normalizer != null) {
+                    extractValidE164Digits(normalizer.invoke(trimmed))
+                        ?: contact.detectedRegion
+                            ?.takeIf { it.isNotBlank() && !it.equals("ZZ", ignoreCase = true) }
+                            ?.let { region -> extractValidE164Digits(CommonPhoneNumberEngine.normalizeToE164(trimmed, region)) }
                 } else {
-                    val normalizedPartDigits = normalizer
-                        ?.invoke(trimmed)
-                        ?.extractDigits()
-                        ?.takeIf { it.length in 8..15 && !it.startsWith('0') }
-                    if (normalizedPartDigits != null) {
-                        candidates.add(normalizedPartDigits)
-                        if (normalizedPartDigits == contactNormDigits) usedContactNorm = true
-                    }
+                    null
                 }
 
-                if (rawDigits.startsWith('0') && contactNormDigits != null && parts.size == 1) {
-                    candidates.add(contactNormDigits)
+                if (normalizedPartDigits != null) {
+                    candidatesByDigits[normalizedPartDigits] = true
+                    if (normalizedPartDigits == contactNormDigits) usedContactNorm = true
+                } else if (contactNormDigits != null &&
+                    (index == 0 || !usedContactNorm) &&
+                    doesPartNormalizeToContactNorm(trimmed, rawDigits, contactNormDigits, contact.detectedRegion)
+                ) {
+                    candidatesByDigits[contactNormDigits] = true
                     usedContactNorm = true
                 }
-                if (rawDigits.length in 8..15) {
-                    candidates.add(rawDigits)
-                }
+            }
 
-                if (candidates.isNotEmpty()) {
-                    groups.add(candidates.toList())
-                }
+            if (rawDigits.length in 8..15 && !candidatesByDigits.containsKey(rawDigits)) {
+                candidatesByDigits[rawDigits] = trimmed[0] == '+'
+            }
+
+            if (candidatesByDigits.isNotEmpty()) {
+                groups.add(
+                    candidatesByDigits.map { (digits, isE164) ->
+                        CandidateLookupKey(digits = digits, isE164 = isE164)
+                    }
+                )
             }
         }
 
-        if (!usedContactNorm && contactNormDigits != null) {
-            groups.add(listOf(contactNormDigits))
+        if (groups.isEmpty() && !usedContactNorm && contactNormDigits != null) {
+            groups.add(listOf(CandidateLookupKey(digits = contactNormDigits, isE164 = true)))
         }
 
         return groups
+    }
+
+    private fun extractValidE164Digits(value: String?): String? {
+        val trimmed = value?.trim() ?: return null
+        if (!trimmed.startsWith('+')) return null
+        return trimmed.extractDigits().takeIf { it.length in 8..15 && !it.startsWith('0') }
+    }
+
+    private fun doesPartNormalizeToContactNorm(
+        dialable: String,
+        rawDigits: String,
+        contactNormDigits: String,
+        detectedRegion: String?
+    ): Boolean {
+        if (dialable.startsWith('+')) {
+            return rawDigits == contactNormDigits
+        }
+        if (!detectedRegion.isNullOrBlank() && !detectedRegion.equals("ZZ", ignoreCase = true)) {
+            val engineDigits = extractValidE164Digits(
+                CommonPhoneNumberEngine.normalizeToE164(dialable, detectedRegion)
+            )
+            if (engineDigits != null) {
+                return engineDigits == contactNormDigits
+            }
+        }
+        if (rawDigits == contactNormDigits) return true
+        if (dialable.startsWith("00") && rawDigits.length >= 9) {
+            return rawDigits.drop(2) == contactNormDigits
+        }
+        val strippedSubscriber = when {
+            rawDigits.startsWith('0') && rawDigits.length >= 8 -> rawDigits.trimStart('0')
+            rawDigits.startsWith('8') && rawDigits.length == 11 && contactNormDigits.startsWith('7') -> rawDigits.drop(1)
+            else -> rawDigits
+        }
+        val ccLen = contactNormDigits.length - strippedSubscriber.length
+        return strippedSubscriber.length >= 7 && ccLen in 1..3 && contactNormDigits.endsWith(strippedSubscriber)
     }
 }

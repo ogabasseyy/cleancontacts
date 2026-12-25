@@ -7,8 +7,10 @@ internal actual fun installedVersion(): String =
 
 @androidx.compose.runtime.Composable
 internal actual fun isBetaChannel(): Boolean {
-    val channel = platform.Foundation.NSBundle.mainBundle
-        .objectForInfoDictionaryKey("RELEASE_CHANNEL") as? String
-        ?: "beta"
+    val channel = (platform.Foundation.NSBundle.mainBundle
+        .objectForInfoDictionaryKey("RELEASE_CHANNEL") as? String)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && !it.startsWith("$(") }
+        ?: "production"
     return !channel.equals("production", ignoreCase = true)
 }

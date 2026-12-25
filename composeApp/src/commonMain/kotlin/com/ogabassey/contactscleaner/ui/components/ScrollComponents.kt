@@ -18,7 +18,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import com.ogabassey.contactscleaner.ui.theme.PrimaryNeon
 import kotlinx.coroutines.launch
@@ -32,8 +31,6 @@ fun VerticalScrollBar(
     listState: LazyListState,
     modifier: Modifier = Modifier
 ) {
-    var trackHeight by remember { mutableStateOf(0f) }
-
     val coroutineScope = rememberCoroutineScope()
     var isDragging by remember { mutableStateOf(false) }
 
@@ -60,28 +57,29 @@ fun VerticalScrollBar(
         modifier = modifier
             .fillMaxHeight()
             .width(20.dp) // Wide invisible touch target for easier grabbing
-            .onGloballyPositioned { trackHeight = it.size.height.toFloat() }
-            .pointerInput(listState, trackHeight) {
+            .pointerInput(listState) {
                 awaitPointerEventScope {
                     while (true) {
                         val down = awaitFirstDown()
-                        isDragging = true
+                        try {
+                            isDragging = true
+                            verticalDrag(down.id) { change ->
+                                val trackHeight = size.height.toFloat()
+                                val totalItems = listState.layoutInfo.totalItemsCount
+                                if (totalItems <= 0 || trackHeight <= 0f) return@verticalDrag
 
-                        verticalDrag(down.id) { change ->
-                            val totalItems = listState.layoutInfo.totalItemsCount
-                            if (totalItems <= 0 || trackHeight <= 0f) return@verticalDrag
+                                val dragPosition = change.position.y.coerceIn(0f, trackHeight)
+                                val scrollRatio = dragPosition / trackHeight
+                                val targetIndex = (totalItems * scrollRatio).toInt().coerceIn(0, totalItems - 1)
 
-                            val dragPosition = change.position.y.coerceIn(0f, trackHeight)
-                            val scrollRatio = dragPosition / trackHeight
-                            val targetIndex = (totalItems * scrollRatio).toInt().coerceIn(0, totalItems - 1)
-
-                            coroutineScope.launch {
-                                listState.scrollToItem(targetIndex)
+                                coroutineScope.launch {
+                                    listState.scrollToItem(targetIndex)
+                                }
+                                change.consume()
                             }
-                            change.consume()
+                        } finally {
+                            isDragging = false
                         }
-
-                        isDragging = false
                     }
                 }
             }

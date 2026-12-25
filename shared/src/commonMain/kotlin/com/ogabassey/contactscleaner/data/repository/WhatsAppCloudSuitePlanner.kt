@@ -7,6 +7,7 @@ import com.ogabassey.contactscleaner.domain.model.ContactBusinessEnrichment
 import com.ogabassey.contactscleaner.domain.model.DeadSecondaryNumberCandidate
 import com.ogabassey.contactscleaner.domain.model.NicknameUpgradeCandidate
 import com.ogabassey.contactscleaner.domain.model.WhatsAppCloudSuitePlan
+import com.ogabassey.contactscleaner.platform.CommonPhoneNumberEngine
 import com.ogabassey.contactscleaner.util.extractDigits
 
 /**
@@ -20,20 +21,32 @@ object WhatsAppCloudSuitePlanner {
 
     const val LABEL_PREFIX = "WhatsApp • "
 
-    private val PLACEHOLDER_TOKENS = setOf(
-        // Commerce & service roles
+    // Unambiguous commerce, service, platform, and temporary contact markers
+    private val UNAMBIGUOUS_PLACEHOLDER_TOKENS = setOf(
+        // Commerce & service roles (excluding common standalone real surnames/given names)
         "customer", "customers", "client", "clients", "buyer", "seller", "vendor", "vendors",
-        "supplier", "merchant", "dispatch", "delivery", "rider", "driver", "courier", "logistics",
-        "uber", "bolt", "plumber", "electrician", "mechanic", "carpenter", "tailor", "barber",
-        "stylist", "hair", "nails", "makeup", "mua", "chef", "baker", "caterer", "bakery",
+        "supplier", "merchant", "dispatch", "delivery", "rider", "courier", "logistics",
+        "uber", "bolt", "plumber", "electrician", "mechanic",
+        "stylist", "hair", "nails", "makeup", "mua", "chef", "caterer", "bakery",
         "cake", "food", "plug", "agent", "realtor", "landlord", "lawyer", "doctor", "nurse",
         "pharmacy", "pos", "laundry", "cleaner", "security", "gateman", "artisan", "repair",
         "shop", "store", "boutique", "mart", "salon", "spa",
         // Generic / temporary contact markers
         "wa", "whatsapp", "ig", "insta", "instagram", "tiktok", "fb", "facebook", "twitter",
         "jiji", "jumia", "konga", "lead", "inquiry", "enquiry", "order", "biz", "business",
-        "work", "office", "contact", "person", "guy", "lady", "bro", "sis", "boss",
+        "work", "office", "contact", "person", "lady", "bro", "sis", "boss",
         "unknown", "unnamed", "temp", "temporary", "new", "old", "test", "random", "number", "num"
+    )
+
+    // Common real surnames / given names ("Anita Baker", "Guy Martin", "John Carpenter", "Sam Tailor",
+    // "Chris Barber", "Adam Driver") that only act as placeholders when standalone ("Tailor"),
+    // paired with digits ("Driver 2"), or paired with placeholder context ("My Tailor", "The Barber").
+    private val CONTEXTUAL_ROLE_SURNAME_TOKENS = setOf(
+        "baker", "barber", "carpenter", "tailor", "driver", "guy"
+    )
+
+    private val PLACEHOLDER_CONTEXT_MODIFIERS = setOf(
+        "the", "my", "our", "local", "good", "best", "cheap", "near", "nearby", "mr", "mrs", "mama", "baba"
     )
 
     private val TRAILING_INDEX_REGEX = Regex(""".*\s+(?:#?\d+|\(\d+\))$""")
@@ -42,22 +55,28 @@ object WhatsAppCloudSuitePlanner {
     fun plan(
         whatsAppContacts: List<WhatsAppContact>,
         existingPhoneContacts: List<LocalContact>,
-        cachedWhatsAppResults: Map<String, Boolean> = emptyMap()
+        cachedWhatsAppResults: Map<String, Boolean> = emptyMap(),
+        ignoredContactIds: Set<Long> = emptySet(),
+        defaultRegion: String = "US"
     ): WhatsAppCloudSuitePlan {
-        val editableContacts = existingPhoneContacts.filterNot {
-            WhatsAppNameSyncPlanner.isReadOnlySyncedAccount(it.accountType)
+        val editableContacts = existingPhoneContacts.filterNot { local ->
+            WhatsAppNameSyncPlanner.isReadOnlySyncedAccount(local.accountType) ||
+                local.id in ignoredContactIds ||
+                local.isSensitive
         }
         if (editableContacts.isEmpty()) {
             return WhatsAppCloudSuitePlan()
         }
 
-        // Index editable device contacts by full digits and national subscriber digits for O(1) lookup
+        // Index editable device contacts by region-aware E.164 digits (and safe non-NANP fallback keys)
         val contactsByMatchKey = HashMap<String, MutableList<LocalContact>>(editableContacts.size * 2)
+        val primaryMatchKeysByContactId = HashMap<Long, Set<String>>(editableContacts.size)
         for (local in editableContacts) {
-            val keys = buildLocalContactMatchKeys(local)
+            val keys = WhatsAppNameSyncPlanner.buildLocalContactMatchKeys(local, defaultRegion)
             for (key in keys) {
                 contactsByMatchKey.getOrPut(key) { ArrayList() }.add(local)
             }
+            primaryMatchKeysByContactId[local.id] = buildPrimaryContactMatchKeys(local, defaultRegion)
         }
 
         val nicknameUpgradesByContactId = LinkedHashMap<Long, NicknameUpgradeCandidate>()
@@ -72,9 +91,9 @@ object WhatsAppCloudSuitePlanner {
             val digits = rawDigits.extractDigits()
             if (digits.length !in 7..15) continue
             if (hasWhatsApp) {
-                addLookupKeysForVerifiedDigits(digits, activeWhatsAppKeys)
+                addLookupKeysForVerifiedDigits(digits, defaultRegion, activeWhatsAppKeys)
             } else {
-                addLookupKeysForVerifiedDigits(digits, explicitInactiveKeys)
+                addLookupKeysForVerifiedDigits(digits, defaultRegion, explicitInactiveKeys)
             }
         }
 
@@ -83,11 +102,11 @@ object WhatsAppCloudSuitePlanner {
         for (waContact in whatsAppContacts) {
             val waDigits = waContact.phoneNumber.extractDigits()
             if (waDigits.length !in 7..15) continue
-            addLookupKeysForVerifiedDigits(waDigits, activeWhatsAppKeys)
+            addLookupKeysForVerifiedDigits(waDigits, defaultRegion, activeWhatsAppKeys)
 
             if (!processedWaDigits.add(waDigits)) continue
 
-            val matchingLocals = findMatchingEditableContacts(waDigits, contactsByMatchKey)
+            val matchingLocals = WhatsAppNameSyncPlanner.findMatchingEditableContacts(waDigits, contactsByMatchKey)
             if (matchingLocals.isEmpty()) continue
 
             val waName = selectBestUpgradeName(waContact)
@@ -95,8 +114,12 @@ object WhatsAppCloudSuitePlanner {
             for (local in matchingLocals) {
                 val currentDisplayName = local.displayName?.trim().orEmpty()
 
-                // 1. Nickname / Placeholder Upgrade (skip number-only contacts handled by WhatsAppNameSyncPlanner)
-                if (!local.isSensitive &&
+                // 1. Nickname / Placeholder Upgrade (primary phone match only; skip number-only contacts handled by WhatsAppNameSyncPlanner)
+                val isPrimaryMatch = WhatsAppNameSyncPlanner.matchesWaDigits(
+                    waDigits = waDigits,
+                    contactKeys = primaryMatchKeysByContactId[local.id].orEmpty()
+                )
+                if (isPrimaryMatch &&
                     waName != null &&
                     currentDisplayName.isNotEmpty() &&
                     !WhatsAppContact.isPhoneLikeDisplayName(currentDisplayName) &&
@@ -145,9 +168,9 @@ object WhatsAppCloudSuitePlanner {
         // 4. Dead Secondary Number Cleanup
         val deadSecondaryCandidates = ArrayList<DeadSecondaryNumberCandidate>()
         for (local in editableContacts) {
-            if (local.isSensitive) continue
             val candidate = evaluateDeadSecondaryNumbers(
                 local = local,
+                defaultRegion = defaultRegion,
                 activeWhatsAppKeys = activeWhatsAppKeys,
                 explicitInactiveKeys = explicitInactiveKeys
             )
@@ -188,9 +211,21 @@ object WhatsAppCloudSuitePlanner {
 
         if (tokens.isEmpty()) return true
 
-        // Any known role / commerce / temp token (e.g. "Ada Vendor", "Customer 2", "IG Tailor", "Bolt Driver")
-        if (tokens.any { it in PLACEHOLDER_TOKENS }) {
+        // Any unambiguous role / commerce / temp token (e.g. "Ada Vendor", "Customer 2", "IG Tailor", "Bolt Driver")
+        if (tokens.any { it in UNAMBIGUOUS_PLACEHOLDER_TOKENS }) {
             return true
+        }
+
+        // Occupational surnames / given names ("baker", "barber", "carpenter", "tailor", "driver", "guy")
+        // only count as placeholders when standalone ("Tailor"), numbered ("Driver 2"), or paired with
+        // placeholder context ("My Tailor", "The Barber") — never on real human names ("Anita Baker", "Guy Martin").
+        if (tokens.any { it in CONTEXTUAL_ROLE_SURNAME_TOKENS }) {
+            if (tokens.size == 1 ||
+                trimmed.any { it.isDigit() } ||
+                tokens.any { it in PLACEHOLDER_CONTEXT_MODIFIERS }
+            ) {
+                return true
+            }
         }
 
         // Trailing index marker like "Chidi 2" or "Amaka (1)" when WhatsApp name has no trailing index
@@ -234,21 +269,39 @@ object WhatsAppCloudSuitePlanner {
             return false
         }
 
-        if (isPlaceholder) {
-            return true
-        }
-
         val currentTokens = currentNorm.split(' ').filter { it.isNotEmpty() }.toSet()
         val waTokens = waNorm.split(' ').filter { it.isNotEmpty() }.toSet()
 
-        // Never suggest downgrading a richer saved full name ("Chinedu Okafor") to a subset ("Chinedu")
+        // Never suggest downgrading a richer saved full name ("Anita Baker", "Guy Martin",
+        // "Doctor Chinedu", "Chinedu Okafor") to a subset ("Anita", "Guy", "Chinedu"),
+        // even if one of the saved words matched a placeholder token.
         if (waTokens.isNotEmpty() && currentTokens.containsAll(waTokens)) {
             return false
         }
 
-        // Offer non-placeholder upgrade when verified business name differs OR WhatsApp provides a fuller/official name
+        if (isPlaceholder) {
+            return true
+        }
+
+        // Do not overwrite a multi-word human name ("Tunde Bakare", "Anita Baker") with a
+        // verifiedName business title or different pushName when it is not a placeholder.
+        if (currentTokens.size != 1) {
+            return false
+        }
+
+        // For non-placeholder single-word names, require token or prefix overlap so personal
+        // relationship labels ("Mom", "Wifey", "Dad") are never overwritten with "Grace Adeyemi",
+        // while single given/brand names ("Ada" -> "Ada Okafor", "Paystack" -> "Paystack Africa") expand cleanly.
+        val single = currentTokens.first()
+        val hasTokenOrPrefixOverlap = waTokens.any { token ->
+            token == single || (single.length >= 2 && token.startsWith(single))
+        }
+        if (!hasTokenOrPrefixOverlap) {
+            return false
+        }
+
         val hasOfficialVerifiedName = waContact.isBusiness && !waContact.verifiedName.isNullOrBlank()
-        val expandsAbbreviatedOrSingleName = currentTokens.size == 1 && waTokens.size >= 2
+        val expandsAbbreviatedOrSingleName = waTokens.size >= 2
         return hasOfficialVerifiedName || expandsAbbreviatedOrSingleName
     }
 
@@ -320,40 +373,49 @@ object WhatsAppCloudSuitePlanner {
 
     private fun evaluateDeadSecondaryNumbers(
         local: LocalContact,
+        defaultRegion: String,
         activeWhatsAppKeys: Set<String>,
         explicitInactiveKeys: Set<String>
     ): DeadSecondaryNumberCandidate? {
         if (local.rawNumbers.isBlank()) return null
-        val rawParts = local.rawNumbers
-            .split(',')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-
+        val rawParts = WhatsAppNameSyncPlanner.splitRawNumbers(local.rawNumbers)
         if (rawParts.size < 2) return null
 
+        val effectiveRegion = WhatsAppNameSyncPlanner.resolveEffectiveRegion(local, defaultRegion)
         val activeNumbers = ArrayList<String>()
         val inactiveEntries = ArrayList<Pair<String, Set<String>>>()
         val seenActiveCanonicalKeys = HashSet<String>()
+        val seenActiveMatchKeys = HashSet<String>()
 
         for (rawNumber in rawParts) {
             // Skip USSD / star codes
             if (rawNumber.startsWith('*') || rawNumber.startsWith('#')) continue
-            val digits = rawNumber.extractDigits()
+            val dialable = WhatsAppNameSyncPlanner.extractNetworkDialablePortion(rawNumber)
+            val digits = dialable.extractDigits()
             // Skip shortcodes — never prune bank/carrier shortcodes
             if (digits.length !in 7..15) continue
 
             val numberKeys = LinkedHashSet<String>(3)
-            addRawNumberLookupKeys(rawNumber, numberKeys)
+            WhatsAppNameSyncPlanner.addRegionAwareNumberKeys(rawNumber, effectiveRegion, numberKeys)
             if (numberKeys.isEmpty()) continue
 
             // Deduplicate active numbers by canonical key while keeping ALL formatting variants
             // of inactive numbers so both '0802...' and '+234802...' of a dead secondary line are pruned.
-            val canonicalKey = numberKeys.firstOrNull { it.startsWith("nat:") } ?: "full:$digits"
+            val canonicalKey = numberKeys.firstOrNull { it.startsWith("full:") } ?: numberKeys.first()
             val isActive = numberKeys.any { it in activeWhatsAppKeys }
 
             if (isActive) {
                 if (seenActiveCanonicalKeys.add(canonicalKey)) {
                     activeNumbers.add(rawNumber)
+                }
+                seenActiveMatchKeys.addAll(numberKeys)
+                val fullDigits = canonicalKey.removePrefix("full:")
+                if (!fullDigits.startsWith('1')) {
+                    for (subscriberLen in intArrayOf(10, 9, 8)) {
+                        if (fullDigits.length > subscriberLen && fullDigits.length - subscriberLen <= 3) {
+                            seenActiveMatchKeys.add("nat:${fullDigits.takeLast(subscriberLen)}")
+                        }
+                    }
                 }
             } else {
                 if (canonicalKey in seenActiveCanonicalKeys) continue
@@ -366,32 +428,9 @@ object WhatsAppCloudSuitePlanner {
             return null
         }
 
-        // Second pass: ensure no inactive number shares a subscriber suffix with an active number added later in rawParts
-        val activeSubscriberSuffixes = activeNumbers
-            .map { it.extractDigits() }
-            .flatMap { d ->
-                buildList {
-                    add(d)
-                    if (d.startsWith('0') && d.length >= 8) add(d.trimStart('0'))
-                    if (d.startsWith('1') && d.length == 11) {
-                        add(d.drop(1))
-                    } else {
-                        for (len in intArrayOf(10, 9, 8)) {
-                            if (d.length > len && d.length - len <= 3) add(d.takeLast(len))
-                        }
-                    }
-                }
-            }
-            .toSet()
-
-        val filteredInactiveEntries = inactiveEntries.filterNot { (raw, _) ->
-            val d = raw.extractDigits()
-            val sub = when {
-                raw.startsWith("00") && d.length >= 9 -> d.drop(2)
-                d.startsWith('0') && d.length >= 8 -> d.trimStart('0')
-                else -> d
-            }
-            d in activeSubscriberSuffixes || sub in activeSubscriberSuffixes
+        // Second pass: ensure no inactive number matches an active number encountered later in rawParts
+        val filteredInactiveEntries = inactiveEntries.filterNot { (_, keys) ->
+            keys.any { it in seenActiveMatchKeys }
         }
 
         if (filteredInactiveEntries.isEmpty()) return null
@@ -409,92 +448,52 @@ object WhatsAppCloudSuitePlanner {
         )
     }
 
-    private fun addLookupKeysForVerifiedDigits(digits: String, out: MutableSet<String>) {
+    private fun buildPrimaryContactMatchKeys(
+        local: LocalContact,
+        defaultRegion: String
+    ): Set<String> {
+        val keys = LinkedHashSet<String>()
+        val effectiveRegion = WhatsAppNameSyncPlanner.resolveEffectiveRegion(local, defaultRegion)
+        val rawParts = WhatsAppNameSyncPlanner.splitRawNumbers(local.rawNumbers)
+        val primaryRaw = rawParts.firstOrNull { part ->
+            !part.startsWith('*') &&
+                !part.startsWith('#') &&
+                WhatsAppNameSyncPlanner.extractNetworkDialablePortion(part).extractDigits().length in 7..15
+        }
+        if (primaryRaw != null) {
+            WhatsAppNameSyncPlanner.addRegionAwareNumberKeys(primaryRaw, effectiveRegion, keys)
+        }
+        if (rawParts.size <= 1 && !local.normalizedNumber.isNullOrBlank()) {
+            WhatsAppNameSyncPlanner.addRegionAwareNumberKeys(local.normalizedNumber, effectiveRegion, keys)
+        }
+        return keys
+    }
+
+    private fun addLookupKeysForVerifiedDigits(
+        digits: String,
+        defaultRegion: String,
+        out: MutableSet<String>
+    ) {
         out.add("full:$digits")
         if (digits.startsWith('0') && digits.length >= 8) {
+            val normalized = CommonPhoneNumberEngine.normalizeToE164(digits, defaultRegion)
+            if (normalized.startsWith("+")) {
+                val e164Digits = normalized.extractDigits()
+                if (e164Digits.length in 7..15) {
+                    out.add("full:$e164Digits")
+                }
+            }
             val subscriber = digits.trimStart('0')
             if (subscriber.length in 7..11) {
                 out.add("nat:$subscriber")
             }
-        } else if (digits.startsWith('1') && digits.length == 11) {
-            // NANP (+1): national number is strictly 10 digits — never slice 9 or 8 digits across area codes
-            out.add("nat:${digits.drop(1)}")
-        } else {
+        } else if (!digits.startsWith('1')) {
+            // Never emit nat: keys for +1 NANP numbers so local trunk-0 numbers never match +1 WhatsApp numbers
             for (subscriberLen in intArrayOf(10, 9, 8)) {
                 if (digits.length > subscriberLen && digits.length - subscriberLen <= 3) {
                     out.add("nat:${digits.takeLast(subscriberLen)}")
                 }
             }
-            if (digits.length == 10) {
-                out.add("nat:$digits")
-            }
         }
-    }
-
-    private fun buildLocalContactMatchKeys(local: LocalContact): Set<String> {
-        val keys = LinkedHashSet<String>()
-        if (!local.normalizedNumber.isNullOrBlank()) {
-            addRawNumberLookupKeys(local.normalizedNumber, keys)
-        }
-        if (local.rawNumbers.isNotBlank()) {
-            val parts = local.rawNumbers.split(',')
-            for (part in parts) {
-                addRawNumberLookupKeys(part, keys)
-            }
-        }
-        return keys
-    }
-
-    private fun addRawNumberLookupKeys(rawNumber: String, out: MutableSet<String>) {
-        val trimmed = rawNumber.trim()
-        if (trimmed.isEmpty()) return
-        val digits = trimmed.extractDigits()
-        if (digits.length !in 7..15) return
-
-        // Handle 00 international dialing prefix (e.g. 002348031234567 -> full:2348031234567)
-        if (trimmed.startsWith("00") && digits.length >= 9) {
-            val intlDigits = digits.drop(2)
-            if (intlDigits.length in 7..15) {
-                out.add("full:$intlDigits")
-            }
-            return
-        }
-
-        out.add("full:$digits")
-
-        // Only emit nat: subscriber keys for local non-'+' numbers so explicit +E.164 numbers
-        // never collide across area codes or country codes.
-        if (!trimmed.startsWith('+')) {
-            if (digits.startsWith('0') && digits.length >= 8) {
-                val subscriber = digits.trimStart('0')
-                if (subscriber.length in 7..11) {
-                    out.add("nat:$subscriber")
-                }
-            } else if (digits.length == 10) {
-                out.add("nat:$digits")
-            }
-        }
-    }
-
-    private fun findMatchingEditableContacts(
-        waDigits: String,
-        contactsByMatchKey: Map<String, List<LocalContact>>
-    ): List<LocalContact> {
-        val matchedById = LinkedHashMap<Long, LocalContact>()
-
-        contactsByMatchKey["full:$waDigits"]?.forEach { matchedById[it.id] = it }
-
-        if (waDigits.startsWith('1') && waDigits.length == 11) {
-            contactsByMatchKey["nat:${waDigits.drop(1)}"]?.forEach { matchedById[it.id] = it }
-        } else {
-            for (subscriberLen in intArrayOf(10, 9, 8)) {
-                if (waDigits.length > subscriberLen && waDigits.length - subscriberLen <= 3) {
-                    val subscriber = waDigits.takeLast(subscriberLen)
-                    contactsByMatchKey["nat:$subscriber"]?.forEach { matchedById[it.id] = it }
-                }
-            }
-        }
-
-        return matchedById.values.toList()
     }
 }

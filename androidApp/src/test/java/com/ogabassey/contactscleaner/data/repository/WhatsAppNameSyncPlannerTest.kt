@@ -176,4 +176,53 @@ class WhatsAppNameSyncPlannerTest {
         assertFalse(redacted.contains("+2348012345678"))
         assertTrue(redacted.contains("verifiedName=***REDACTED***"))
     }
+
+    @Test
+    fun `plan skips ignored and sensitive contacts without duplicating them and redacts plan PII`() {
+        val ignoredPhoneOnly = localContact(
+            id = 50L,
+            displayName = "+2348011112222",
+            rawNumbers = "+2348011112222"
+        )
+        val sensitivePhoneOnly = localContact(
+            id = 51L,
+            displayName = "+2348033334444",
+            rawNumbers = "+2348033334444"
+        ).copy(isSensitive = true)
+        val brazilPhoneOnly = localContact(
+            id = 52L,
+            displayName = "",
+            rawNumbers = "11 98765-4321"
+        ).copy(detectedRegion = null)
+        val trunkZeroUnknown = localContact(
+            id = 53L,
+            displayName = "",
+            rawNumbers = "020 7555 0146"
+        ).copy(detectedRegion = null)
+
+        val waContacts = listOf(
+            WhatsAppContact(jid = "1@s.whatsapp.net", phoneNumber = "+2348011112222", pushName = "Ignored Name"),
+            WhatsAppContact(jid = "2@s.whatsapp.net", phoneNumber = "+2348033334444", pushName = "Sensitive Name"),
+            WhatsAppContact(jid = "3@s.whatsapp.net", phoneNumber = "+5511987654321", pushName = "Mateus Rocha"),
+            WhatsAppContact(jid = "4@s.whatsapp.net", phoneNumber = "+12075550146", pushName = "Maine Store")
+        )
+
+        val plan = WhatsAppNameSyncPlanner.plan(
+            whatsAppContacts = waContacts,
+            existingPhoneContacts = listOf(ignoredPhoneOnly, sensitivePhoneOnly, brazilPhoneOnly, trunkZeroUnknown),
+            ignoredContactIds = setOf(50L),
+            defaultRegion = "BR"
+        )
+
+        // Ignored (50L) and sensitive (51L) are neither renamed nor duplicated as new contacts;
+        // Brazil contact (52L) matches via defaultRegion="BR"; +12075550146 does NOT match trunk-0 53L so it is inserted as new.
+        assertEquals(mapOf(52L to "Mateus Rocha"), plan.existingContactsToRename)
+        assertEquals(listOf("Maine Store"), plan.newContactsToSave.map { it.name })
+
+        val planText = plan.toString()
+        assertFalse(planText.contains("basseybjjohn@gmail.com"))
+        assertFalse(planText.contains("Mateus Rocha"))
+        assertFalse(planText.contains("Maine Store"))
+        assertTrue(planText.contains("***REDACTED***"))
+    }
 }

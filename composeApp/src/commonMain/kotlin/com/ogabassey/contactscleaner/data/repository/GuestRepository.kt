@@ -2,6 +2,7 @@ package com.ogabassey.contactscleaner.data.repository
 
 import com.ogabassey.contactscleaner.data.db.entity.IgnoredContact
 import com.ogabassey.contactscleaner.data.detector.DuplicateDetector
+import com.ogabassey.contactscleaner.data.detector.FormatDetector
 import com.ogabassey.contactscleaner.data.detector.JunkDetector
 import com.ogabassey.contactscleaner.data.detector.SensitiveDataDetector
 import com.ogabassey.contactscleaner.platform.TextAnalyzer
@@ -10,6 +11,7 @@ import com.ogabassey.contactscleaner.domain.model.*
 import com.ogabassey.contactscleaner.domain.repository.*
 import com.ogabassey.contactscleaner.platform.PhoneNumberHandler
 import com.ogabassey.contactscleaner.platform.RegionProvider
+import com.ogabassey.contactscleaner.util.extractDigits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlin.time.Clock
@@ -53,10 +55,13 @@ internal fun guestCards() = listOf(
 // Keep original cards intact and derive the visible address book from the journal.
 internal class GuestRepository(private val groupOnly: Boolean) : ContactRepository, BackupRepository {
     val results = ScanResultProvider()
-    private val detector = DuplicateDetector(PhoneNumberHandler(), object : RegionProvider {
+    private val phoneHandler = PhoneNumberHandler()
+    private val regionProvider = object : RegionProvider {
         override fun getRegionIso() = "US"
         override fun getDisplayCountry(regionCode: String) = "United States"
-    })
+    }
+    private val detector = DuplicateDetector(phoneHandler, regionProvider)
+    private val formatDetector = FormatDetector(phoneHandler, regionProvider)
     private val history = MutableStateFlow(emptyList<Snapshot>())
     private val ignored = MutableStateFlow(emptyList<IgnoredContact>())
     private val originals = MutableStateFlow(guestCards())
@@ -251,7 +256,22 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         return true
     }
 
+    private fun activeLinkedIds(): Set<Long> =
+        history.value
+            .filter { it.actionType == "LINK" }
+            .flatMap { it.contacts.map(Contact::id) }
+            .toSet()
+
+    private fun activeTrashedIds(): Set<Long> =
+        history.value
+            .filter { it.actionType == "TRASH" }
+            .flatMap { it.contacts.map(Contact::id) }
+            .toSet()
+
     override suspend fun deleteContactsByIds(contactIds: List<Long>): Boolean {
+        if (contactIds.isEmpty() || contactIds.distinct().size != contactIds.size) return false
+        val linkedIds = activeLinkedIds()
+        if (contactIds.any { it in linkedIds }) return false
         val cards = getContactsSnapshotByIds(contactIds)
         if (cards.isEmpty() || cards.size != contactIds.size) return false
         performBackup(cards, "TRASH", "Moved ${cards.size} to Trash")
@@ -263,8 +283,38 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
 
     override suspend fun standardizeFormat(ids: List<Long>): Boolean {
         val next = originals.value.map { card ->
-            if (card.id in ids && card.formatIssue != null)
-                card.copy(numbers = listOfNotNull(card.normalizedNumber), formatIssue = null) else card
+            if (card.id !in ids || card.formatIssue == null) return@map card
+            var updatedAny = false
+            val standardizedNumbers = card.numbers.map { rawNum ->
+                val trimmed = rawNum.trim()
+                if (BaseContactRepository.isNormalizable(trimmed)) {
+                    val normalized = formatDetector.normalizeToE164(trimmed, "US")
+                    if (normalized.startsWith("+") && normalized != rawNum) {
+                        updatedAny = true
+                        normalized
+                    } else {
+                        rawNum
+                    }
+                } else {
+                    rawNum
+                }
+            }
+            if (!updatedAny && card.normalizedNumber != null && card.numbers.size == 1 &&
+                BaseContactRepository.isNormalizable(card.numbers[0])
+            ) {
+                card.copy(
+                    numbers = listOf(card.normalizedNumber!!),
+                    formatIssue = null
+                )
+            } else if (updatedAny) {
+                card.copy(
+                    numbers = standardizedNumbers,
+                    normalizedNumber = card.normalizedNumber ?: standardizedNumbers.firstOrNull { it.startsWith("+") },
+                    formatIssue = null
+                )
+            } else {
+                card
+            }
         }
         if (next == originals.value) return false
         originals.value = next
@@ -277,7 +327,8 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         emit(if (action()) CleanupStatus.Success("Cleanup complete") else CleanupStatus.Error("No matching contacts"))
     }
     override suspend fun deleteContactsByType(type: ContactType) = cleanup {
-        deleteContactsByIds(getContactsSnapshotByType(type).map(Contact::id))
+        val linkedIds = activeLinkedIds()
+        deleteContactsByIds(getContactsSnapshotByType(type).map(Contact::id).filterNot { it in linkedIds })
     }
     override suspend fun standardizeAllFormatIssues() = cleanup {
         standardizeFormat(getContactsSnapshotByType(ContactType.FORMAT_ISSUE).map(Contact::id))
@@ -331,7 +382,9 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     }
     override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
         if (contacts.isEmpty()) return false
-        val byId = contacts.associateBy { it.id }
+        val trashedIds = activeTrashedIds()
+        val byId = contacts.filterNot { it.id in trashedIds }.associateBy { it.id }
+        if (byId.isEmpty()) return true
         originals.value = originals.value.map { card ->
             val prev = byId[card.id] ?: return@map card
             card.copy(name = prev.name, isJunk = prev.isJunk, junkType = prev.junkType)
@@ -381,10 +434,24 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     }
     override suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean {
         if (contacts.isEmpty()) return false
-        val byId = contacts.associateBy { it.id }
+        val trashedIds = activeTrashedIds()
+        val byId = contacts.filterNot { it.id in trashedIds }.associateBy { it.id }
+        if (byId.isEmpty()) return true
         originals.value = originals.value.map { card ->
             val prev = byId[card.id] ?: return@map card
-            card.copy(numbers = (card.numbers + prev.numbers).distinct())
+            val merged = ArrayList<String>(card.numbers.size + prev.numbers.size)
+            val seenDigits = HashSet<String>()
+            val seenRaw = HashSet<String>()
+            for (num in card.numbers + prev.numbers) {
+                val trimmed = num.trim()
+                if (trimmed.isEmpty()) continue
+                val digits = trimmed.extractDigits()
+                val isNew = if (digits.isNotEmpty()) seenDigits.add(digits) else seenRaw.add(trimmed)
+                if (isNew) {
+                    merged.add(num)
+                }
+            }
+            card.copy(numbers = merged)
         }
         publish()
         return true

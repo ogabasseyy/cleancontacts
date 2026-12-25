@@ -25,7 +25,6 @@ import com.ogabassey.contactscleaner.domain.repository.BackupRepository
 import com.ogabassey.contactscleaner.domain.repository.ContactRepository
 import com.ogabassey.contactscleaner.domain.repository.UsageRepository
 import com.ogabassey.contactscleaner.platform.Logger
-import com.ogabassey.contactscleaner.util.firstNonBlankSegment
 import com.ogabassey.contactscleaner.util.splitAndFilterNotBlank
 import kotlin.time.Clock
 import kotlinx.coroutines.CancellationException
@@ -63,6 +62,12 @@ abstract class BaseContactRepository(
         internal const val MAX_RAW_LIST_LENGTH = 10000
         private const val WHATSAPP_NUMBER_BATCH_SIZE = 1000
         private const val WHATSAPP_APPLY_BATCH_SIZE = 500
+        private val EXTENSION_MARKER_REGEX =
+            Regex("""(?:^|[\s)\d.-])(?:ext\.?|x)\s*\d""", RegexOption.IGNORE_CASE)
+        private val CONTACT_DISPLAY_COMPARATOR =
+            compareBy<Contact> { it.name.isNullOrBlank() }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name ?: "" }
+                .thenBy { it.id }
 
         /** Returns true if the trimmed number starts with a prefix excluded from format normalization. */
         fun hasBlockedFormatPrefix(trimmed: String): Boolean {
@@ -72,13 +77,87 @@ abstract class BaseContactRepository(
             return firstChar == '0' && trimmed.length > 1 && trimmed[1] == '0'
         }
 
+        /**
+         * Returns true if the number contains a dial pause (`,`), wait (`;`),
+         * post-dial `#` extension (after index 0), or alphabetic extension (`ext` / `x` + digits).
+         */
+        fun hasDialPauseOrExtension(number: String): Boolean {
+            if (number.isEmpty()) return false
+            var hasAsciiLetter = false
+            for (i in number.indices) {
+                when (number[i]) {
+                    ',', ';' -> return true
+                    '#' -> if (i > 0) return true
+                    in 'a'..'z', in 'A'..'Z' -> hasAsciiLetter = true
+                }
+            }
+            return hasAsciiLetter && EXTENSION_MARKER_REGEX.containsMatchIn(number)
+        }
+
         /** Returns true if the number is a candidate for format normalization. */
         fun isNormalizable(number: String): Boolean {
             // ⚡ Bolt Optimization: Use primitive Char checks instead of startsWith to avoid allocations
             if (number.isBlank()) return false
             val trimmed = number.trim()
             if (trimmed.length < 7) return false
-            return !hasBlockedFormatPrefix(trimmed)
+            if (hasBlockedFormatPrefix(trimmed)) return false
+            return !hasDialPauseOrExtension(trimmed)
+        }
+
+        internal fun encodeRawList(items: List<String>): String {
+            if (items.isEmpty()) return ""
+            val nonBlank = items.filter { it.isNotBlank() }
+            if (nonBlank.isEmpty()) return ""
+            if (nonBlank.size == 1) {
+                val single = nonBlank[0]
+                return if (',' in single) "$single\n" else single
+            }
+            return nonBlank.joinToString("\n")
+        }
+
+        internal fun decodeRawNumbers(raw: String): List<String> {
+            if (raw.isBlank()) return emptyList()
+            if ('\n' in raw) {
+                return raw.splitAndFilterNotBlank('\n')
+            }
+            if (',' !in raw) {
+                return listOf(raw)
+            }
+            val parts = raw.split(',')
+            val result = ArrayList<String>(parts.size)
+            var pendingCommas = 0
+            for (part in parts) {
+                if (part.isBlank()) {
+                    if (result.isNotEmpty()) {
+                        pendingCommas++
+                    }
+                    continue
+                }
+                val trimmed = part.trim()
+                val digitCount = trimmed.count { it.isDigit() }
+                val prevDigits = if (result.isNotEmpty()) result.last().count { it.isDigit() } else 0
+                val isDialPauseSuffix = result.isNotEmpty() &&
+                    prevDigits >= 7 &&
+                    !trimmed.startsWith('+') &&
+                    (digitCount < 7 || '#' in trimmed || '*' in trimmed)
+                if (isDialPauseSuffix) {
+                    val separator = if (pendingCommas <= 1) "," else ",".repeat(pendingCommas)
+                    result[result.lastIndex] = result.last() + separator + part
+                } else {
+                    result.add(part)
+                }
+                pendingCommas = 1
+            }
+            return result
+        }
+
+        internal fun decodeRawEmails(raw: String): List<String> {
+            if (raw.isBlank()) return emptyList()
+            return if ('\n' in raw) {
+                raw.splitAndFilterNotBlank('\n')
+            } else {
+                raw.splitAndFilterNotBlank(',')
+            }
         }
     }
 
@@ -149,6 +228,7 @@ abstract class BaseContactRepository(
         val primaryNumber = numbers.firstOrNull() ?: ""
         val trimmedPrimary = primaryNumber.trim()
         val isIgnored = ignoredIds.contains(contact.id)
+        val isReadOnlyAccount = WhatsAppNameSyncPlanner.isReadOnlySyncedAccount(contact.accountType)
         val regionIso = formatDetector.getDefaultRegionIso()
 
         // Run Sensitive Data Detection (Safety Net)
@@ -178,21 +258,22 @@ abstract class BaseContactRepository(
             }
         }
 
-        // Run Junk Detection against the RAW primary number so INVALID_CHAR is not masked by
-        // provider normalization, and skip when already protected by Sensitive Shield or Safe List.
-        val junkType = if (!isIgnored && !isSensitive) {
-            junkDetector.getJunkType(contact.name, primaryNumber)
+        // Run Junk Detection against RAW numbers so INVALID_CHAR is not masked by provider normalization,
+        // and skip read-only messenger rows or contacts protected by Sensitive Shield / Safe List.
+        val junkType = if (!isIgnored && !isSensitive && !isReadOnlyAccount) {
+            resolveContactJunkType(contact.name, numbers)
         } else null
 
-        // Format Issue Detection: only for non-ignored, non-junk, non-sensitive contacts
+        // Format Issue Detection: only for editable, non-ignored, non-junk, non-sensitive contacts
         var isFormatIssue = false
         var detectedNormalized: String? = contact.normalizedNumber
 
-        if (!isIgnored && junkType == null && !isSensitive) {
+        if (!isIgnored && !isReadOnlyAccount && junkType == null && !isSensitive) {
             // 1. Android provider-normalized diff check (raw differs from provider E.164)
             if (checkProviderNormalizedDiff &&
                 trimmedPrimary.isNotEmpty() &&
-                !hasBlockedFormatPrefix(trimmedPrimary)
+                !hasBlockedFormatPrefix(trimmedPrimary) &&
+                !hasDialPauseOrExtension(trimmedPrimary)
             ) {
                 val normNum = contact.normalizedNumber?.trim()
                 val providerShowsIntl = !normNum.isNullOrEmpty() && normNum[0] == '+'
@@ -218,7 +299,8 @@ abstract class BaseContactRepository(
             }
         }
 
-        val rawNumbersJoined = numbers.joinToString(",")
+        val rawNumbersJoined = encodeRawList(numbers)
+        val rawEmailsJoined = encodeRawList(contact.emails)
         val isOnWhatsApp = if (whatsAppPhoneNumbers.isNotEmpty()) {
             WhatsAppCacheMatcher.hasCachedWhatsAppNumber(
                 rawNumbers = rawNumbersJoined,
@@ -230,12 +312,19 @@ abstract class BaseContactRepository(
             contact.isWhatsApp
         }
 
+        val initialMatchingKey = if (isIgnored || isReadOnlyAccount) {
+            null
+        } else {
+            detectedNormalized?.trim()?.takeIf { it.isNotEmpty() }
+                ?: contact.emails.firstOrNull { it.isNotBlank() }?.trim()?.lowercase()
+        }
+
         return LocalContact(
             id = contact.id,
             displayName = contact.name,
             normalizedNumber = detectedNormalized,
             rawNumbers = rawNumbersJoined,
-            rawEmails = contact.emails.joinToString(","),
+            rawEmails = rawEmailsJoined,
             isWhatsApp = isOnWhatsApp,
             isTelegram = contact.isTelegram,
             accountType = contact.accountType,
@@ -249,10 +338,46 @@ abstract class BaseContactRepository(
             } else null,
             isSensitive = isSensitive,
             sensitiveDescription = sensitiveDesc,
-            matchingKey = detectedNormalized ?: contact.emails.firstOrNull() ?: contact.name,
+            matchingKey = initialMatchingKey,
             platformUid = contact.platform_uid,
             lastSynced = Clock.System.now().toEpochMilliseconds()
         )
+    }
+
+    private fun resolveContactJunkType(name: String?, numbers: List<String>): JunkType? {
+        if (numbers.size <= 1) {
+            return junkDetector.getJunkType(name, numbers.firstOrNull() ?: "")
+        }
+
+        val nonBlankNumbers = numbers.filter { it.isNotBlank() }
+        if (nonBlankNumbers.isEmpty()) {
+            return junkDetector.getJunkType(name, "")
+        }
+        if (nonBlankNumbers.size == 1) {
+            return junkDetector.getJunkType(name, nonBlankNumbers[0])
+        }
+
+        var firstNumberJunk: JunkType? = null
+        for (number in nonBlankNumbers) {
+            val detected = junkDetector.getJunkType(name, number) ?: return null
+            if (detected.isNumberBasedJunk()) {
+                if (firstNumberJunk == null) {
+                    firstNumberJunk = detected
+                }
+            } else {
+                return detected
+            }
+        }
+        return firstNumberJunk
+    }
+
+    private fun JunkType.isNumberBasedJunk(): Boolean = when (this) {
+        JunkType.SHORT_NUMBER,
+        JunkType.LONG_NUMBER,
+        JunkType.REPETITIVE_DIGITS,
+        JunkType.INVALID_CHAR,
+        JunkType.SUSPICIOUS_NUMBER -> true
+        else -> false
     }
 
     protected fun LocalContact.toDomainContact(): Contact {
@@ -260,8 +385,8 @@ abstract class BaseContactRepository(
         return Contact(
             id = id,
             name = displayName,
-            numbers = rawNumbers.splitAndFilterNotBlank(','),
-            emails = rawEmails.splitAndFilterNotBlank(','),
+            numbers = decodeRawNumbers(rawNumbers),
+            emails = decodeRawEmails(rawEmails),
             normalizedNumber = normalized,
             isWhatsApp = isWhatsApp,
             isTelegram = isTelegram,
@@ -335,17 +460,31 @@ abstract class BaseContactRepository(
             ContactType.ACCOUNT -> contactDao.getAllContacts()
         }
 
-        // ⚡ Bolt Optimization: Replace multiple passes (.map + .sortedBy) with single pass and in-place sort
+        // ⚡ Bolt Optimization: Replace multiple passes (.map + .sortedBy) with single pass and Paging 3 sort parity
         val domainContacts = ArrayList<Contact>(entities.size)
         for (i in entities.indices) {
             domainContacts.add(entities[i].toDomainContact())
         }
-        domainContacts.sortBy { it.name ?: "" }
+        domainContacts.sortWith(CONTACT_DISPLAY_COMPARATOR)
         domainContacts
     }
 
     override suspend fun getDuplicateGroups(type: ContactType): List<DuplicateGroupSummary> {
         return when (type) {
+            ContactType.DUPLICATE -> buildList {
+                contactDao.getDuplicateNumberGroups().forEach { g ->
+                    add(g.copy(groupKey = "${DuplicateType.NUMBER_MATCH.name}|${g.groupKey}"))
+                }
+                contactDao.getDuplicateEmailGroups().forEach { g ->
+                    add(g.copy(groupKey = "${DuplicateType.EMAIL_MATCH.name}|${g.groupKey}"))
+                }
+                contactDao.getDuplicateNameGroups().forEach { g ->
+                    add(g.copy(groupKey = "${DuplicateType.NAME_MATCH.name}|${g.groupKey}"))
+                }
+                contactDao.getSimilarNameGroups().forEach { g ->
+                    add(g.copy(groupKey = "${DuplicateType.SIMILAR_NAME_MATCH.name}|${g.groupKey}"))
+                }
+            }
             ContactType.DUP_NUMBER -> contactDao.getDuplicateNumberGroups()
             ContactType.DUP_EMAIL -> contactDao.getDuplicateEmailGroups()
             ContactType.DUP_NAME -> contactDao.getDuplicateNameGroups()
@@ -360,6 +499,25 @@ abstract class BaseContactRepository(
 
     override suspend fun getContactsInGroup(key: String, type: ContactType): List<Contact> {
         val entities = when (type) {
+            ContactType.DUPLICATE -> {
+                val pipeIdx = key.indexOf('|')
+                val colonIdx = if (pipeIdx < 0) key.indexOf(':') else -1
+                val sepIdx = if (pipeIdx >= 0) pipeIdx else colonIdx
+                val parsedType = if (sepIdx > 0) {
+                    runCatching { DuplicateType.valueOf(key.substring(0, sepIdx)) }.getOrNull()
+                } else null
+                val rawKey = if (parsedType != null) key.substring(sepIdx + 1) else key
+                when (parsedType) {
+                    DuplicateType.NUMBER_MATCH -> contactDao.getContactsByNumberKey(rawKey)
+                    DuplicateType.EMAIL_MATCH -> contactDao.getContactsByEmailKey(rawKey)
+                    DuplicateType.NAME_MATCH -> contactDao.getContactsByNameKey(rawKey)
+                    DuplicateType.SIMILAR_NAME_MATCH -> contactDao.getContactsBySimilarNameKey(rawKey)
+                    null -> contactDao.getContactsByNumberKey(key)
+                        .ifEmpty { contactDao.getContactsByEmailKey(key) }
+                        .ifEmpty { contactDao.getContactsByNameKey(key) }
+                        .ifEmpty { contactDao.getContactsBySimilarNameKey(key) }
+                }
+            }
             ContactType.DUP_NUMBER -> contactDao.getContactsByNumberKey(key)
             ContactType.DUP_EMAIL -> contactDao.getContactsByEmailKey(key)
             ContactType.DUP_NAME -> contactDao.getContactsByNameKey(key)
@@ -406,8 +564,8 @@ abstract class BaseContactRepository(
                     CrossAccountContact(
                         name = first.displayName,
                         matchingKey = key,
-                        primaryNumber = first.rawNumbers.firstNonBlankSegment(','),
-                        primaryEmail = first.rawEmails.firstNonBlankSegment(','),
+                        primaryNumber = decodeRawNumbers(first.rawNumbers).firstOrNull(),
+                        primaryEmail = decodeRawEmails(first.rawEmails).firstOrNull(),
                         accounts = accounts
                     )
                 )

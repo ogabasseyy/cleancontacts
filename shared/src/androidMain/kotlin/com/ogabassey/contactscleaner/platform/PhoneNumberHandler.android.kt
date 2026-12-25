@@ -1,6 +1,7 @@
 package com.ogabassey.contactscleaner.platform
 
 import com.google.i18n.phonenumbers.PhoneNumberUtil
+import com.ogabassey.contactscleaner.util.hasDialPauseOrExtension
 import java.util.Locale
 
 /**
@@ -50,27 +51,54 @@ actual class PhoneNumberHandler actual constructor() {
         val trimmed = rawNumber.trim()
         if (trimmed.isEmpty()) return null
 
-        // If it already starts with +, it's already international format
-        if (trimmed.startsWith("+")) return null
+        // Reject already-international numbers, USSD/service codes, and dial-pause/extension numbers
+        if (trimmed.startsWith("+") ||
+            trimmed.startsWith("*") ||
+            trimmed.startsWith("#") ||
+            rawNumber.hasDialPauseOrExtension()
+        ) {
+            return null
+        }
 
-        // ⚡ Bolt Optimization: Single pass character loop
-        // Combines first digit check (O(N) search) and digit filtering (O(N) + allocations) into one pass.
-        // This eliminates the intermediate List/String allocations of `filter` and iterates the string once.
+        // ⚡ Bolt Optimization: Single pass character loop with Unicode digit normalization
         var firstDigit: Char? = null
         val sb = StringBuilder(rawNumber.length)
         for (i in rawNumber.indices) {
             val c = rawNumber[i]
-            if (c in '0'..'9') {
+            if (c.isDigit()) {
+                val asciiDigit = c.digitToInt().digitToChar()
                 if (firstDigit == null) {
-                    firstDigit = c
-                    if (c == '0') return null // Local number, not a "missing plus" issue
+                    firstDigit = asciiDigit
+                    if (asciiDigit == '0') return null // Local number or IDD 00/011 prefix
                 }
-                sb.append(c)
+                sb.append(asciiDigit)
             }
         }
 
         if (firstDigit == null) return null // No digits found
         val cleanedNumber = sb.toString()
+
+        // Protect valid local national numbers in defaultRegion (e.g. CN "138 2555 0123",
+        // IN "96071 23456", US "220-712-3456", IT "392 123 4567") from foreign calling-code hijacking.
+        val normalizedRegion = defaultRegion.trim().uppercase(Locale.ROOT)
+        if (normalizedRegion.isNotEmpty() && normalizedRegion != "ZZ") {
+            try {
+                val localProto = phoneUtil.parse(trimmed, normalizedRegion)
+                val isValidLocal = phoneUtil.isValidNumberForRegion(localProto, normalizedRegion) ||
+                    (CommonPhoneNumberEngine.isNanpRegion(normalizedRegion) &&
+                        cleanedNumber.length == 10 &&
+                        phoneUtil.isValidNumber(localProto) &&
+                        localProto.countryCode == 1)
+                if (isValidLocal) {
+                    val localE164 = phoneUtil.format(localProto, PhoneNumberUtil.PhoneNumberFormat.E164)
+                    if (localE164 != "+$cleanedNumber") {
+                        return null
+                    }
+                }
+            } catch (_: Exception) {
+                // Fall through to international missing-plus check
+            }
+        }
 
         // Special case: Nigerian numbers starting with 234
         if (cleanedNumber.startsWith("234") && cleanedNumber.length == 13) {
@@ -144,13 +172,45 @@ actual class PhoneNumberHandler actual constructor() {
     }
 
     actual fun getRegionCode(number: String, defaultRegion: String): String {
-        return try {
-            val numStr = if (number.startsWith("+")) number else "+$number"
-            var proto = phoneUtil.parse(numStr, "ZZ")
-            if (!phoneUtil.isValidNumber(proto)) {
-                proto = phoneUtil.parse(number, defaultRegion)
+        val trimmed = number.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("*") || trimmed.startsWith("#")) {
+            return "ZZ"
+        }
+
+        if (trimmed.startsWith("+")) {
+            return try {
+                val proto = phoneUtil.parse(trimmed, "ZZ")
+                if (phoneUtil.isValidNumber(proto)) {
+                    phoneUtil.getRegionCodeForNumber(proto) ?: "ZZ"
+                } else {
+                    "ZZ"
+                }
+            } catch (e: Exception) {
+                "ZZ"
             }
-            phoneUtil.getRegionCodeForNumber(proto) ?: "ZZ"
+        }
+
+        val normalizedRegion = defaultRegion.trim().uppercase(Locale.ROOT)
+        if (normalizedRegion.isNotEmpty() && normalizedRegion != "ZZ") {
+            try {
+                val localProto = phoneUtil.parse(trimmed, normalizedRegion)
+                if (phoneUtil.isValidNumber(localProto)) {
+                    return phoneUtil.getRegionCodeForNumber(localProto) ?: "ZZ"
+                }
+            } catch (_: Exception) {
+                // Fall back to +cleaned in ZZ below
+            }
+        }
+
+        val cleaned = fallbackNormalize(trimmed).removePrefix("+")
+        if (cleaned.isEmpty() || cleaned.startsWith("0")) return "ZZ"
+        return try {
+            val intlProto = phoneUtil.parse("+$cleaned", "ZZ")
+            if (phoneUtil.isValidNumber(intlProto)) {
+                phoneUtil.getRegionCodeForNumber(intlProto) ?: "ZZ"
+            } else {
+                "ZZ"
+            }
         } catch (e: Exception) {
             "ZZ"
         }

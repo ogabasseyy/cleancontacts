@@ -263,8 +263,8 @@ class ContactsProviderSource(
         telegramIds
     }
 
-    private suspend fun getContactAccountTypes(): Map<Long, Pair<String, String>> = withContext(Dispatchers.IO) {
-        val accountTypes = mutableMapOf<Long, Pair<String, String>>()
+    private suspend fun getContactAccountTypes(): Map<Long, Pair<String?, String?>> = withContext(Dispatchers.IO) {
+        val accountTypes = mutableMapOf<Long, Pair<String?, String?>>()
 
         contentResolver.query(
             ContactsContract.RawContacts.CONTENT_URI,
@@ -273,23 +273,28 @@ class ContactsProviderSource(
                 ContactsContract.RawContacts.ACCOUNT_TYPE,
                 ContactsContract.RawContacts.ACCOUNT_NAME
             ),
-            "${ContactsContract.RawContacts.ACCOUNT_TYPE} IS NOT NULL",
+            "${ContactsContract.RawContacts.DELETED} = 0",
             null,
             null
         )?.use { cursor ->
             val idIdx = cursor.getColumnIndex(ContactsContract.RawContacts.CONTACT_ID)
             val typeIdx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
             val nameIdx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_NAME)
+            if (idIdx < 0) return@use
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idIdx)
-                val type = cursor.getString(typeIdx)
-                val name = cursor.getString(nameIdx)
-                if (!type.isNullOrBlank()) {
-                    val existing = accountTypes[id]?.first
-                    if (existing == null || (isReadOnlySyncedAccount(existing) && !isReadOnlySyncedAccount(type))) {
-                        accountTypes[id] = Pair(type, name ?: "")
-                    }
+                val type = if (typeIdx >= 0) cursor.getString(typeIdx)?.takeIf { it.isNotBlank() } else null
+                val name = if (nameIdx >= 0) cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } else null
+                val existing = accountTypes[id]
+                val shouldAssign = when {
+                    existing == null -> true
+                    isReadOnlySyncedAccount(existing.first) && !isReadOnlySyncedAccount(type) -> true
+                    existing.first == null && type != null && !isReadOnlySyncedAccount(type) -> true
+                    else -> false
+                }
+                if (shouldAssign) {
+                    accountTypes[id] = Pair(type, name)
                 }
             }
         }
@@ -327,95 +332,173 @@ class ContactsProviderSource(
         }
 
         val accountTypes = getContactAccountTypes()
-        val contactsMap = mutableMapOf<Long, Contact>()
+        val contactsMap = LinkedHashMap<Long, Contact>()
+        val editableNameByContact = HashMap<Long, String>()
+        val editableOrgByContact = HashMap<Long, String>()
+        val readOnlyNameByContact = HashMap<Long, String>()
+        val readOnlyOrgByContact = HashMap<Long, String>()
 
-        // 2026 Best Practice: Use parameterized queries to prevent SQL injection
-        val placeholders = batchIds.joinToString(",") { "?" }
-        val selectionArgs = batchIds.map { it.toString() }.toTypedArray()
+        for (idChunk in batchIds.distinct().chunked(MAX_PROVIDER_BATCH)) {
+            currentCoroutineContext().ensureActive()
+            val placeholders = idChunk.joinToString(",") { "?" }
+            val selectionArgs = idChunk.map { it.toString() }.toTypedArray()
 
-        contentResolver.query(
-            ContactsContract.Contacts.CONTENT_URI,
-            arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME),
-            "${ContactsContract.Contacts._ID} IN ($placeholders)",
-            selectionArgs,
-            null
-        )?.use { cursor ->
-            val idIdx = cursor.getColumnIndex(ContactsContract.Contacts._ID)
-            val nameIdx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME)
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(idIdx)
-                val name = cursor.getString(nameIdx)
-                val accountPair = accountTypes[id]
-                contactsMap[id] = Contact(
-                    id = id,
-                    name = name,
-                    numbers = mutableListOf(),
-                    emails = mutableListOf(),
-                    normalizedNumber = null,
-                    isWhatsApp = id in whatsAppIds,
-                    isTelegram = id in telegramIds,
-                    accountType = accountPair?.first,
-                    accountName = accountPair?.second
-                )
+            contentResolver.query(
+                ContactsContract.Contacts.CONTENT_URI,
+                arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME),
+                "${ContactsContract.Contacts._ID} IN ($placeholders)",
+                selectionArgs,
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(ContactsContract.Contacts._ID)
+                val nameIdx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME)
+                if (idIdx < 0) return@use
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idIdx)
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                    val accountPair = accountTypes[id]
+                    contactsMap[id] = Contact(
+                        id = id,
+                        name = name,
+                        numbers = mutableListOf(),
+                        emails = mutableListOf(),
+                        normalizedNumber = null,
+                        isWhatsApp = id in whatsAppIds,
+                        isTelegram = id in telegramIds,
+                        accountType = accountPair?.first,
+                        accountName = accountPair?.second
+                    )
+                }
             }
-        }
 
-        contentResolver.query(
-            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            arrayOf(
-                ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
-                ContactsContract.CommonDataKinds.Phone.NUMBER,
-                ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER
-            ),
-            "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} IN ($placeholders)",
-            selectionArgs,
-            null
-        )?.use { cursor ->
-            val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
-            val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-            val normIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER)
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(idIdx)
-                val number = cursor.getString(numIdx)  // RAW number
-                val normalized = cursor.getString(normIdx)
-                contactsMap[id]?.let { contact ->
-                    if (!number.isNullOrBlank()) {
-                        (contact.numbers as MutableList).add(number)
-                    }
-                    if (!normalized.isNullOrBlank() && contact.normalizedNumber == null) {
-                        contactsMap[id] = contact.copy(normalizedNumber = normalized)
+            val nameMimeArgs = arrayOf(
+                ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
+                ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE
+            ) + selectionArgs
+            contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data.CONTACT_ID,
+                    ContactsContract.Data.MIMETYPE,
+                    ContactsContract.Data.DATA1,
+                    ContactsContract.RawContacts.ACCOUNT_TYPE
+                ),
+                "${ContactsContract.Data.MIMETYPE} IN (?, ?) AND ${ContactsContract.Data.CONTACT_ID} IN ($placeholders)",
+                nameMimeArgs,
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(ContactsContract.Data.CONTACT_ID)
+                val mimeIdx = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
+                val data1Idx = cursor.getColumnIndex(ContactsContract.Data.DATA1)
+                val accTypeIdx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
+                if (idIdx < 0 || mimeIdx < 0 || data1Idx < 0) return@use
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idIdx)
+                    val mime = cursor.getString(mimeIdx) ?: continue
+                    val value = cursor.getString(data1Idx)?.takeIf { it.isNotBlank() } ?: continue
+                    val rowAccType = if (accTypeIdx >= 0) cursor.getString(accTypeIdx) else null
+                    val isReadOnly = isReadOnlySyncedAccount(rowAccType)
+                    when (mime) {
+                        ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE -> {
+                            if (!isReadOnly) {
+                                if (!editableNameByContact.containsKey(id)) {
+                                    editableNameByContact[id] = value
+                                }
+                            } else if (!readOnlyNameByContact.containsKey(id)) {
+                                readOnlyNameByContact[id] = value
+                            }
+                        }
+                        ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
+                            if (!isReadOnly) {
+                                if (!editableOrgByContact.containsKey(id)) {
+                                    editableOrgByContact[id] = value.trim()
+                                }
+                            } else if (!readOnlyOrgByContact.containsKey(id)) {
+                                readOnlyOrgByContact[id] = value.trim()
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        contentResolver.query(
-            ContactsContract.CommonDataKinds.Email.CONTENT_URI,
-            arrayOf(
-                ContactsContract.CommonDataKinds.Email.CONTACT_ID,
-                ContactsContract.CommonDataKinds.Email.ADDRESS
-            ),
-            "${ContactsContract.CommonDataKinds.Email.CONTACT_ID} IN ($placeholders)",
-            selectionArgs,
-            null
-        )?.use { cursor ->
-            val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.CONTACT_ID)
-            val addrIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.ADDRESS)
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(idIdx)
-                val address = cursor.getString(addrIdx)
-                if (!address.isNullOrBlank()) {
-                    contactsMap[id]?.let { (it.emails as MutableList).add(address) }
+            contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER,
+                    ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER,
+                    ContactsContract.RawContacts.ACCOUNT_TYPE
+                ),
+                "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} IN ($placeholders)",
+                selectionArgs,
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
+                val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                val normIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER)
+                val accTypeIdx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
+                if (idIdx < 0) return@use
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idIdx)
+                    val contact = contactsMap[id] ?: continue
+                    val rowAccType = if (accTypeIdx >= 0) cursor.getString(accTypeIdx) else null
+                    val contactIsReadOnlyOnly = isReadOnlySyncedAccount(contact.accountType)
+                    if (!contactIsReadOnlyOnly && isReadOnlySyncedAccount(rowAccType)) continue
+
+                    val number = if (numIdx >= 0) cursor.getString(numIdx) else null
+                    val normalized = if (normIdx >= 0) cursor.getString(normIdx) else null
+                    if (!number.isNullOrBlank()) {
+                        val numbersList = contact.numbers as MutableList
+                        numbersList.add(number)
+                        if (numbersList.size == 1 && !normalized.isNullOrBlank()) {
+                            contactsMap[id] = contact.copy(normalizedNumber = normalized)
+                        }
+                    }
+                }
+            }
+
+            contentResolver.query(
+                ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Email.CONTACT_ID,
+                    ContactsContract.CommonDataKinds.Email.ADDRESS,
+                    ContactsContract.RawContacts.ACCOUNT_TYPE
+                ),
+                "${ContactsContract.CommonDataKinds.Email.CONTACT_ID} IN ($placeholders)",
+                selectionArgs,
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.CONTACT_ID)
+                val addrIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.ADDRESS)
+                val accTypeIdx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
+                if (idIdx < 0) return@use
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idIdx)
+                    val contact = contactsMap[id] ?: continue
+                    val rowAccType = if (accTypeIdx >= 0) cursor.getString(accTypeIdx) else null
+                    val contactIsReadOnlyOnly = isReadOnlySyncedAccount(contact.accountType)
+                    if (!contactIsReadOnlyOnly && isReadOnlySyncedAccount(rowAccType)) continue
+
+                    val address = if (addrIdx >= 0) cursor.getString(addrIdx) else null
+                    if (!address.isNullOrBlank()) {
+                        (contact.emails as MutableList).add(address)
+                    }
                 }
             }
         }
 
         contactsMap.values.map { contact ->
-             if (contact.normalizedNumber == null && contact.numbers.isNotEmpty()) {
-                 contact.copy(normalizedNumber = contact.numbers.first())
-             } else {
-                 contact
-             }
+            val contactIsReadOnlyOnly = isReadOnlySyncedAccount(contact.accountType)
+            val resolvedName = if (!contactIsReadOnlyOnly) {
+                editableNameByContact[contact.id] ?: editableOrgByContact[contact.id]
+            } else {
+                readOnlyNameByContact[contact.id] ?: readOnlyOrgByContact[contact.id] ?: contact.name
+            }
+            val resolvedNormalized = contact.normalizedNumber ?: contact.numbers.firstOrNull()
+            contact.copy(
+                name = resolvedName,
+                normalizedNumber = resolvedNormalized
+            )
         }
     }
 
@@ -446,13 +529,14 @@ class ContactsProviderSource(
         )
         // Sort by CONTACT_ID to group rows for the same contact together - CRITICAL for O(1) processing
         val sortOrder = "${ContactsContract.RawContactsEntity.CONTACT_ID} ASC"
-        val selection = "${ContactsContract.RawContactsEntity.MIMETYPE} LIKE ? OR ${ContactsContract.RawContactsEntity.MIMETYPE} LIKE ? OR ${ContactsContract.RawContactsEntity.MIMETYPE} IN (?, ?, ?)"
+        val selection = "${ContactsContract.RawContactsEntity.MIMETYPE} LIKE ? OR ${ContactsContract.RawContactsEntity.MIMETYPE} LIKE ? OR ${ContactsContract.RawContactsEntity.MIMETYPE} IN (?, ?, ?, ?)"
         val selectionArgs = arrayOf(
             "%whatsapp%",
             "%telegram%",
             ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
             ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
-            ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE
+            ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
+            ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE
         )
 
         val batch = ArrayList<Contact>(batchSize)
@@ -461,13 +545,61 @@ class ContactsProviderSource(
         // 2026 Best Practice: No separate getContactAccountTypes() call needed - extracted atomically below
 
         var currentId = -1L
+        var currentHasEditableRaw = false
         var currentName: String? = null
+        var currentNameFromEditable = false
+        var currentOrgName: String? = null
+        var readOnlyFallbackName: String? = null
+        var readOnlyFallbackOrgName: String? = null
         val currentNumbers = mutableListOf<String>()
-        val currentEmails = mutableListOf<String>()
         var currentNormalizedNumber: String? = null
+        val readOnlyNumbers = mutableListOf<String>()
+        var readOnlyNormalizedNumber: String? = null
+        val currentEmails = mutableListOf<String>()
+        val readOnlyEmails = mutableListOf<String>()
         // 2026 Best Practice: Account info extracted atomically from same cursor
         var currentAccountType: String? = null
         var currentAccountName: String? = null
+
+        fun buildCurrentContact(): Contact {
+            val resolvedName = if (currentHasEditableRaw) {
+                currentName?.takeIf { it.isNotBlank() } ?: currentOrgName
+            } else {
+                readOnlyFallbackName?.takeIf { it.isNotBlank() } ?: readOnlyFallbackOrgName
+            }
+            val resolvedNumbers = if (currentHasEditableRaw) {
+                ArrayList(currentNumbers)
+            } else {
+                ArrayList(readOnlyNumbers)
+            }
+            val resolvedNormalized = if (currentHasEditableRaw) {
+                currentNormalizedNumber ?: resolvedNumbers.firstOrNull()
+            } else {
+                readOnlyNormalizedNumber ?: resolvedNumbers.firstOrNull()
+            }
+            val resolvedEmails = if (currentHasEditableRaw) {
+                ArrayList(currentEmails)
+            } else {
+                ArrayList(readOnlyEmails)
+            }
+            return Contact(
+                id = currentId,
+                name = resolvedName,
+                numbers = resolvedNumbers,
+                emails = resolvedEmails,
+                normalizedNumber = resolvedNormalized,
+                isWhatsApp = currentId in whatsAppIds,
+                isTelegram = currentId in telegramIds,
+                isJunk = false,
+                junkType = null,
+                duplicateType = null,
+                accountType = currentAccountType,
+                accountName = currentAccountName,
+                isSensitive = false,
+                sensitiveDescription = null,
+                formatIssue = null
+            )
+        }
 
         contentResolver.query(uri, projection, selection, selectionArgs, sortOrder)?.use { cursor ->
             val idIdx = cursor.getColumnIndex(ContactsContract.RawContactsEntity.CONTACT_ID)
@@ -495,103 +627,111 @@ class ContactsProviderSource(
                 if (id != currentId) {
                     // Emit previous contact
                     if (currentId != -1L) {
-                        batch.add(
-                            Contact(
-                                id = currentId,
-                                name = currentName,
-                                numbers = ArrayList(currentNumbers),
-                                emails = ArrayList(currentEmails),
-                                normalizedNumber = currentNormalizedNumber ?: currentNumbers.firstOrNull(),
-                                isWhatsApp = currentId in whatsAppIds,
-                                isTelegram = currentId in telegramIds,
-                                isJunk = false,
-                                junkType = null,
-                                duplicateType = null,
-                                // 2026 Best Practice: Account info from atomic read
-                                accountType = currentAccountType,
-                                accountName = currentAccountName,
-                                isSensitive = false,
-                                sensitiveDescription = null,
-                                formatIssue = null
-                            )
-                        )
+                        batch.add(buildCurrentContact())
                         if (batch.size >= batchSize) {
                             emit(ArrayList(batch))
                             batch.clear()
                         }
                     }
-                    // Reset for new contact — only StructuredName rows may populate currentName
+                    // Reset for new contact
                     currentId = id
+                    currentHasEditableRaw = false
                     currentName = null
+                    currentNameFromEditable = false
+                    currentOrgName = null
+                    readOnlyFallbackName = null
+                    readOnlyFallbackOrgName = null
                     currentNumbers.clear()
-                    currentEmails.clear()
                     currentNormalizedNumber = null
-                    // 2026 Best Practice: Reset account info for new contact
+                    readOnlyNumbers.clear()
+                    readOnlyNormalizedNumber = null
+                    currentEmails.clear()
+                    readOnlyEmails.clear()
                     currentAccountType = null
                     currentAccountName = null
                 }
 
                 // Prefer editable non-WhatsApp/Telegram account metadata when an aggregated contact
                 // links an editable Google/Local raw contact with a read-only messenger raw contact.
-                if (accountTypeIdx >= 0) {
-                    val accType = cursor.getString(accountTypeIdx)
-                    if (!accType.isNullOrBlank()) {
-                        val shouldAssign = currentAccountType == null ||
-                            (isReadOnlySyncedAccount(currentAccountType) && !isReadOnlySyncedAccount(accType))
-                        if (shouldAssign) {
-                            currentAccountType = accType
-                            currentAccountName = if (accountNameIdx >= 0) cursor.getString(accountNameIdx) else null
-                        }
+                val accType = if (accountTypeIdx >= 0) cursor.getString(accountTypeIdx) else null
+                val accName = if (accountNameIdx >= 0) cursor.getString(accountNameIdx) else null
+                val isReadOnlyRow = isReadOnlySyncedAccount(accType)
+                if (!isReadOnlyRow) {
+                    if (!currentHasEditableRaw && isReadOnlySyncedAccount(currentAccountType)) {
+                        currentAccountType = null
+                        currentAccountName = null
                     }
+                    currentHasEditableRaw = true
+                    if (!accType.isNullOrBlank() && currentAccountType == null) {
+                        currentAccountType = accType
+                        currentAccountName = accName
+                    }
+                } else if (!currentHasEditableRaw && currentAccountType == null && !accType.isNullOrBlank()) {
+                    currentAccountType = accType
+                    currentAccountName = accName
                 }
 
                 val mimeType = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
                 when (mimeType) {
                     ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE -> {
                         val name = if (data1Idx >= 0) cursor.getString(data1Idx) else null
-                        if (!name.isNullOrBlank()) currentName = name
+                        if (!name.isNullOrBlank()) {
+                            if (!isReadOnlyRow) {
+                                if (!currentNameFromEditable || currentName.isNullOrBlank()) {
+                                    currentName = name
+                                    currentNameFromEditable = true
+                                }
+                            } else if (readOnlyFallbackName.isNullOrBlank()) {
+                                readOnlyFallbackName = name
+                            }
+                        }
+                    }
+                    ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
+                        val org = if (data1Idx >= 0) cursor.getString(data1Idx)?.trim() else null
+                        if (!org.isNullOrBlank()) {
+                            if (!isReadOnlyRow) {
+                                if (currentOrgName.isNullOrBlank()) {
+                                    currentOrgName = org
+                                }
+                            } else if (readOnlyFallbackOrgName.isNullOrBlank()) {
+                                readOnlyFallbackOrgName = org
+                            }
+                        }
                     }
                     ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> {
                         val num = if (numIdx >= 0) cursor.getString(numIdx) else null  // RAW number
                         val norm = if (normIdx >= 0) cursor.getString(normIdx) else null  // Normalized (with +)
-                        // Always add RAW number for format detection
                         if (!num.isNullOrBlank()) {
-                            currentNumbers.add(num)
-                        }
-                        // Store normalized separately for other uses
-                        if (!norm.isNullOrBlank() && currentNormalizedNumber == null) {
-                            currentNormalizedNumber = norm
+                            if (!isReadOnlyRow) {
+                                currentNumbers.add(num)
+                                // Only assign normalized number from the first primary phone row
+                                if (currentNumbers.size == 1 && !norm.isNullOrBlank()) {
+                                    currentNormalizedNumber = norm
+                                }
+                            } else {
+                                readOnlyNumbers.add(num)
+                                if (readOnlyNumbers.size == 1 && !norm.isNullOrBlank()) {
+                                    readOnlyNormalizedNumber = norm
+                                }
+                            }
                         }
                     }
                     ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE -> {
                         val email = if (emailIdx >= 0) cursor.getString(emailIdx) else null
-                        if (!email.isNullOrBlank()) currentEmails.add(email)
+                        if (!email.isNullOrBlank()) {
+                            if (!isReadOnlyRow) {
+                                currentEmails.add(email)
+                            } else {
+                                readOnlyEmails.add(email)
+                            }
+                        }
                     }
                 }
             }
 
             // Emit last one
             if (currentId != -1L) {
-                batch.add(
-                    Contact(
-                        id = currentId,
-                        name = currentName,
-                        numbers = ArrayList(currentNumbers),
-                        emails = ArrayList(currentEmails),
-                        normalizedNumber = currentNormalizedNumber ?: currentNumbers.firstOrNull(),
-                        isWhatsApp = currentId in whatsAppIds,
-                        isTelegram = currentId in telegramIds,
-                        isJunk = false,
-                        junkType = null,
-                        duplicateType = null,
-                        // 2026 Best Practice: Account info from atomic read
-                        accountType = currentAccountType,
-                        accountName = currentAccountName,
-                        isSensitive = false,
-                        sensitiveDescription = null,
-                        formatIssue = null
-                    )
-                )
+                batch.add(buildCurrentContact())
             }
             if (batch.isNotEmpty()) {
                 emit(batch)
@@ -625,29 +765,31 @@ class ContactsProviderSource(
     private fun lookupRawContactIdsByContactId(contactIds: List<Long>): Map<Long, List<Long>> {
         if (contactIds.isEmpty()) return emptyMap()
 
-        val placeholders = contactIds.joinToString(",") { "?" }
-        val selection = "${ContactsContract.RawContacts.CONTACT_ID} IN ($placeholders)"
-        val selectionArgs = contactIds.map { it.toString() }.toTypedArray()
         val rawContactIdsByContactId = linkedMapOf<Long, MutableList<Long>>()
+        for (idChunk in contactIds.distinct().chunked(MAX_PROVIDER_BATCH)) {
+            val placeholders = idChunk.joinToString(",") { "?" }
+            val selection = "${ContactsContract.RawContacts.CONTACT_ID} IN ($placeholders)"
+            val selectionArgs = idChunk.map { it.toString() }.toTypedArray()
 
-        contentResolver.query(
-            ContactsContract.RawContacts.CONTENT_URI,
-            arrayOf(
-                ContactsContract.RawContacts._ID,
-                ContactsContract.RawContacts.CONTACT_ID
-            ),
-            selection,
-            selectionArgs,
-            null
-        )?.use { cursor ->
-            val rawIdIdx = cursor.getColumnIndex(ContactsContract.RawContacts._ID)
-            val contactIdIdx = cursor.getColumnIndex(ContactsContract.RawContacts.CONTACT_ID)
-            if (rawIdIdx < 0 || contactIdIdx < 0) return@use
+            contentResolver.query(
+                ContactsContract.RawContacts.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.RawContacts._ID,
+                    ContactsContract.RawContacts.CONTACT_ID
+                ),
+                selection,
+                selectionArgs,
+                null
+            )?.use { cursor ->
+                val rawIdIdx = cursor.getColumnIndex(ContactsContract.RawContacts._ID)
+                val contactIdIdx = cursor.getColumnIndex(ContactsContract.RawContacts.CONTACT_ID)
+                if (rawIdIdx < 0 || contactIdIdx < 0) return@use
 
-            while (cursor.moveToNext()) {
-                val contactId = cursor.getLong(contactIdIdx)
-                val rawContactId = cursor.getLong(rawIdIdx)
-                rawContactIdsByContactId.getOrPut(contactId) { mutableListOf() }.add(rawContactId)
+                while (cursor.moveToNext()) {
+                    val contactId = cursor.getLong(contactIdIdx)
+                    val rawContactId = cursor.getLong(rawIdIdx)
+                    rawContactIdsByContactId.getOrPut(contactId) { mutableListOf() }.add(rawContactId)
+                }
             }
         }
 
@@ -1494,7 +1636,7 @@ class ContactsProviderSource(
         enrichments: List<ContactBusinessEnrichment>
     ): Boolean = withContext(Dispatchers.IO) {
         val actionable = enrichments.filter { it.hasEnrichment }
-        if (actionable.isEmpty()) return@withContext true
+        if (actionable.isEmpty()) return@withContext false
         if (!hasReadWritePermissions("enrichContactsWithBusinessProfiles")) return@withContext false
 
         try {
@@ -1532,7 +1674,11 @@ class ContactsProviderSource(
                     arrayOf(
                         ContactsContract.Data.RAW_CONTACT_ID,
                         ContactsContract.Data.MIMETYPE,
-                        ContactsContract.Data.DATA1
+                        ContactsContract.Data.DATA1,
+                        ContactsContract.Data.DATA4,
+                        ContactsContract.Data.DATA5,
+                        ContactsContract.Data.DATA7,
+                        ContactsContract.Data.DATA10
                     ),
                     "${ContactsContract.Data.MIMETYPE} IN ($mimePlaceholders) AND ${ContactsContract.Data.RAW_CONTACT_ID} IN ($rawPlaceholders)",
                     args,
@@ -1541,16 +1687,26 @@ class ContactsProviderSource(
                     val rawIdx = cursor.getColumnIndex(ContactsContract.Data.RAW_CONTACT_ID)
                     val mimeIdx = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
                     val data1Idx = cursor.getColumnIndex(ContactsContract.Data.DATA1)
+                    val data4Idx = cursor.getColumnIndex(ContactsContract.Data.DATA4)
+                    val data5Idx = cursor.getColumnIndex(ContactsContract.Data.DATA5)
+                    val data7Idx = cursor.getColumnIndex(ContactsContract.Data.DATA7)
+                    val data10Idx = cursor.getColumnIndex(ContactsContract.Data.DATA10)
                     if (rawIdx < 0 || mimeIdx < 0) return@use
 
                     while (cursor.moveToNext()) {
                         val rawId = cursor.getLong(rawIdx)
                         val mime = cursor.getString(mimeIdx) ?: continue
                         val data1 = if (data1Idx >= 0) cursor.getString(data1Idx)?.trim() else null
+                        val data4 = if (data4Idx >= 0) cursor.getString(data4Idx)?.trim() else null
+                        val data5 = if (data5Idx >= 0) cursor.getString(data5Idx)?.trim() else null
+                        val data7 = if (data7Idx >= 0) cursor.getString(data7Idx)?.trim() else null
+                        val data10 = if (data10Idx >= 0) cursor.getString(data10Idx)?.trim() else null
 
                         when (mime) {
                             ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
-                                if (!data1.isNullOrEmpty()) hasOrg.add(rawId)
+                                if (!data1.isNullOrEmpty() || !data4.isNullOrEmpty() || !data5.isNullOrEmpty()) {
+                                    hasOrg.add(rawId)
+                                }
                             }
                             ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE -> {
                                 if (!data1.isNullOrEmpty()) {
@@ -1563,7 +1719,13 @@ class ContactsProviderSource(
                                 }
                             }
                             ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE -> {
-                                if (!data1.isNullOrEmpty()) hasPostal.add(rawId)
+                                if (!data1.isNullOrEmpty() ||
+                                    !data4.isNullOrEmpty() ||
+                                    !data7.isNullOrEmpty() ||
+                                    !data10.isNullOrEmpty()
+                                ) {
+                                    hasPostal.add(rawId)
+                                }
                             }
                             ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE -> {
                                 if (!data1.isNullOrEmpty()) hasNote.add(rawId)
@@ -1574,11 +1736,14 @@ class ContactsProviderSource(
             }
 
             val operations = ArrayList<ContentProviderOperation>()
-            suspend fun flushIfNeeded(incoming: Int = 1) {
-                if (operations.size + incoming > MAX_PROVIDER_BATCH && operations.isNotEmpty()) {
+            var totalOperations = 0
+            fun enqueueOperation(op: ContentProviderOperation) {
+                if (operations.size + 1 > MAX_PROVIDER_BATCH && operations.isNotEmpty()) {
                     contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
                     operations.clear()
                 }
+                operations.add(op)
+                totalOperations++
             }
 
             for (enrichment in actionable) {
@@ -1586,8 +1751,7 @@ class ContactsProviderSource(
                 val rawId = rawByContactId[enrichment.contactId]?.firstOrNull()?.rawId ?: continue
 
                 if (rawId !in hasOrg && (!enrichment.organization.isNullOrBlank() || !enrichment.categoryTitle.isNullOrBlank())) {
-                    flushIfNeeded()
-                    operations.add(
+                    enqueueOperation(
                         ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                             .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                             .withValue(
@@ -1609,8 +1773,7 @@ class ContactsProviderSource(
                 if (email != null) {
                     val emails = existingEmailsByRaw.getOrPut(rawId) { HashSet() }
                     if (emails.add(email.lowercase())) {
-                        flushIfNeeded()
-                        operations.add(
+                        enqueueOperation(
                             ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                                 .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                                 .withValue(
@@ -1631,8 +1794,7 @@ class ContactsProviderSource(
                     val url = rawUrl.trim().takeIf { it.isNotEmpty() } ?: continue
                     val urls = existingWebsitesByRaw.getOrPut(rawId) { HashSet() }
                     if (urls.add(url.lowercase())) {
-                        flushIfNeeded()
-                        operations.add(
+                        enqueueOperation(
                             ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                                 .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                                 .withValue(
@@ -1651,8 +1813,7 @@ class ContactsProviderSource(
 
                 val address = enrichment.addressToAdd?.trim()?.takeIf { it.isNotEmpty() }
                 if (address != null && rawId !in hasPostal) {
-                    flushIfNeeded()
-                    operations.add(
+                    enqueueOperation(
                         ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                             .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                             .withValue(
@@ -1672,8 +1833,7 @@ class ContactsProviderSource(
 
                 val note = enrichment.noteToAdd?.trim()?.takeIf { it.isNotEmpty() }
                 if (note != null && rawId !in hasNote) {
-                    flushIfNeeded()
-                    operations.add(
+                    enqueueOperation(
                         ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                             .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                             .withValue(
@@ -1686,6 +1846,8 @@ class ContactsProviderSource(
                     hasNote.add(rawId)
                 }
             }
+
+            if (totalOperations == 0) return@withContext false
 
             if (operations.isNotEmpty()) {
                 contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
@@ -1747,29 +1909,29 @@ class ContactsProviderSource(
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idIdx)
                     val title = cursor.getString(titleIdx)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-                    val rawType = if (typeIdx >= 0) cursor.getString(typeIdx)?.takeIf { it.isNotBlank() } else null
-                    val rawName = if (nameIdx >= 0) cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } else null
-                    val normalizedPair = if (rawType != null && rawName != null) rawType to rawName else null to null
-                    existingGroups[GroupAccountKey(normalizedPair.first, normalizedPair.second, title.lowercase())] = id
+                    val rawType = if (typeIdx >= 0) cursor.getString(typeIdx) else null
+                    val rawName = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                    existingGroups[GroupAccountKey(rawType, rawName, title.lowercase())] = id
                 }
             }
 
             fun getOrCreateGroupId(accountType: String?, accountName: String?, title: String): Long? {
                 val cleanTitle = title.trim().takeIf { it.isNotEmpty() } ?: return null
-                val validAccount = if (!accountType.isNullOrBlank() && !accountName.isNullOrBlank()) {
-                    accountType to accountName
-                } else {
-                    null to null
-                }
-                val key = GroupAccountKey(validAccount.first, validAccount.second, cleanTitle.lowercase())
+                val key = GroupAccountKey(accountType, accountName, cleanTitle.lowercase())
                 existingGroups[key]?.let { return it }
 
                 val values = ContentValues().apply {
                     put(ContactsContract.Groups.TITLE, cleanTitle)
                     put(ContactsContract.Groups.GROUP_VISIBLE, 1)
-                    if (validAccount.first != null && validAccount.second != null) {
-                        put(ContactsContract.Groups.ACCOUNT_TYPE, validAccount.first)
-                        put(ContactsContract.Groups.ACCOUNT_NAME, validAccount.second)
+                    if (accountType != null) {
+                        put(ContactsContract.Groups.ACCOUNT_TYPE, accountType)
+                    } else {
+                        putNull(ContactsContract.Groups.ACCOUNT_TYPE)
+                    }
+                    if (accountName != null) {
+                        put(ContactsContract.Groups.ACCOUNT_NAME, accountName)
+                    } else {
+                        putNull(ContactsContract.Groups.ACCOUNT_NAME)
                     }
                 }
                 val uri = contentResolver.insert(ContactsContract.Groups.CONTENT_URI, values) ?: return null

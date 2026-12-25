@@ -2,41 +2,45 @@
 
 Privacy page: https://contactscleaner.tech/privacy
 
-Effective date shown on site: October 2023
+Effective date shown on site: October 2023 (Updated December 2026)
 
 ## Introduction
 
-Contacts Cleaner describes privacy as central to the product. The policy says the app is designed to keep sensitive information on-device whenever possible.
+Contacts Cleaner is built around local-first privacy. Standard contact scanning, duplicate detection, and junk or phone-format cleaning run 100% on-device without uploading your contacts. Network requests occur only when you explicitly initiate optional features such as WhatsApp Cloud linking or number verification.
 
-## Information Collected
+## Information Processed
 
-### Contact Data
+### On-Device Contact Data
 
-The app requests access to the device contact list to identify duplicates, incomplete entries, and related address-book cleanup issues.
+The app requests permission to access your device contact list locally to identify duplicates, junk entries, formatting issues, and sensitive data shields on your phone.
 
-### Device Information
+### Optional WhatsApp Cloud Verification
 
-The site says technical data such as device model, OS version, and device identifiers may be collected to improve app performance.
+Only when you explicitly link WhatsApp Cloud or run user-initiated number verification ("Improve Accuracy"), your linked WhatsApp session metadata and phone numbers (for USync registration checks) are transmitted over encrypted HTTPS to `api.contactscleaner.tech`.
+
+### Device & Subscription Diagnostics
+
+Minimal technical metadata such as app version, OS version, and subscription entitlement status (via Apple App Store, Google Play, and RevenueCat) is used to process purchases and maintain app stability.
 
 ## How Data Is Used
 
-- Identify and merge duplicate contacts.
-- Remove empty or invalid contact entries.
-- Format phone numbers consistently.
-- Back up contacts if the user explicitly opts in.
-- Improve recognition and cleanup quality.
+- Scan, detect, and link or consolidate duplicate contacts locally on-device.
+- Remove empty or invalid junk contact entries and format phone numbers to E.164 on-device.
+- Store local Undo history snapshots on your device for reversible actions.
+- Perform optional, user-initiated WhatsApp Cloud session sync and USync registration checks via `api.contactscleaner.tech`.
+- Export `.vcf` and `.csv` backups directly to destinations chosen by the user.
 
-## Security And Storage
+## Security, Storage, And Retention
 
-The public privacy page states that contact data is processed locally on-device using on-device machine learning and that full contact lists are not uploaded unless the user initiates a cloud backup feature.
+Standard contact scanning, duplicate detection, and junk/format cleaning run 100% on-device without uploading your address book. Optional WhatsApp Cloud linking and number verification transmit linked WhatsApp session metadata and phone numbers over encrypted HTTPS to `api.contactscleaner.tech` with no permanent contact-list resale or third-party sharing, and linked sessions and caches are deleted when you unlink.
 
 ## User Rights
 
-The site states that users can:
+Users can:
 
-- Request access to processed data.
-- Request deletion of account-related data.
-- Revoke contact permissions in device settings.
+- Request access to or deletion of any linked WhatsApp Cloud session data (or delete it immediately in-app by unlinking).
+- Export contacts locally in vCard (`.vcf`) or CSV (`.csv`) formats.
+- Revoke contact permissions at any time in device settings.
 
 ## Contact
 

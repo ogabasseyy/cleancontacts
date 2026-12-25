@@ -240,4 +240,171 @@ class WhatsAppCloudSuitePlannerTest {
         assertFalse(text.contains("2348031234567"))
         assertTrue(text.contains("***REDACTED***"))
     }
+
+    @Test
+    fun `protects real surnames subset downgrades family labels and secondary number mismatches`() {
+        val locals = listOf(
+            localContact(1L, "Anita Baker", "+2348010000001"),
+            localContact(2L, "Guy Martin", "+2348010000002"),
+            localContact(3L, "Doctor Chinedu", "+2348010000003"),
+            localContact(4L, "Mom", "+2348010000004"),
+            localContact(5L, "Wifey", "+2348010000005"),
+            localContact(6L, "Tunde Bakare", "+2348010000006"),
+            // Multi-number contact where only secondary number matches another WhatsApp profile
+            localContact(7L, "Ada", "+2348010000007\n+2348010000008"),
+            // Single-word name with matching prefix on primary number -> SHOULD upgrade
+            localContact(8L, "Ada", "+2348010000009")
+        )
+
+        val waContacts = listOf(
+            WhatsAppContact(jid = "1@s.whatsapp.net", phoneNumber = "+2348010000001", pushName = "Anita"),
+            WhatsAppContact(jid = "2@s.whatsapp.net", phoneNumber = "+2348010000002", pushName = "Guy"),
+            WhatsAppContact(jid = "3@s.whatsapp.net", phoneNumber = "+2348010000003", pushName = "Chinedu"),
+            WhatsAppContact(jid = "4@s.whatsapp.net", phoneNumber = "+2348010000004", pushName = "Grace Adeyemi"),
+            WhatsAppContact(
+                jid = "5@s.whatsapp.net",
+                phoneNumber = "+2348010000005",
+                verifiedName = "Grace Catering",
+                isBusiness = true
+            ),
+            WhatsAppContact(
+                jid = "6@s.whatsapp.net",
+                phoneNumber = "+2348010000006",
+                verifiedName = "TB Global Ventures",
+                isBusiness = true
+            ),
+            WhatsAppContact(jid = "8@s.whatsapp.net", phoneNumber = "+2348010000008", pushName = "Ada Okafor"),
+            WhatsAppContact(jid = "9@s.whatsapp.net", phoneNumber = "+2348010000009", pushName = "Ada Okafor")
+        )
+
+        val plan = WhatsAppCloudSuitePlanner.plan(
+            whatsAppContacts = waContacts,
+            existingPhoneContacts = locals
+        )
+
+        assertEquals(listOf(8L), plan.nicknameUpgrades.map { it.contactId })
+        assertEquals("Ada Okafor", plan.nicknameUpgrades.single().whatsAppName)
+        assertFalse(plan.nicknameUpgrades.single().isGenericPlaceholder)
+    }
+
+    @Test
+    fun `supports newline rawNumbers dial pause suffixes and international regional E164 matching`() {
+        // 1. Dial-pause conference PIN "+1 (202) 555-0146,8887777" must NOT split into a fake dead secondary number
+        val dialPauseContact = localContact(
+            id = 100L,
+            displayName = "Conference Bridge",
+            rawNumbers = "+1 (202) 555-0146,8887777"
+        ).copy(detectedRegion = "US")
+
+        // 2. Brazil, China, Spain, Singapore, Russia active WhatsApp numbers saved in local format
+        val brazilContact = localContact(
+            id = 101L,
+            displayName = "Lucas Silva",
+            rawNumbers = "11 98765-4321\n11 91111-2222"
+        ).copy(detectedRegion = "BR")
+
+        val chinaContact = localContact(
+            id = 102L,
+            displayName = "Wei Zhang",
+            rawNumbers = "138 0013 8000\n+8613800138000"
+        ).copy(detectedRegion = "CN")
+
+        val spainContact = localContact(
+            id = 103L,
+            displayName = "Elena Gomez",
+            rawNumbers = "612 345 678\n+34612345678"
+        ).copy(detectedRegion = "ES")
+
+        val singaporeContact = localContact(
+            id = 104L,
+            displayName = "Mei Lin",
+            rawNumbers = "8123 4567\n+6581234567"
+        ).copy(detectedRegion = "SG")
+
+        val russiaContact = localContact(
+            id = 105L,
+            displayName = "Ivan Petrov",
+            rawNumbers = "8 (916) 123-45-67\n+79161234567"
+        ).copy(detectedRegion = "RU")
+
+        // 3. Trunk-0 local number with unknown region must NEVER match +1 NANP WhatsApp number
+        val ukTrunkZeroUnknownRegion = localContact(
+            id = 106L,
+            displayName = "Customer 99",
+            rawNumbers = "020 7555 0146"
+        ).copy(detectedRegion = null)
+
+        val waContacts = listOf(
+            WhatsAppContact(jid = "us@s.whatsapp.net", phoneNumber = "+12025550146", pushName = "Bridge"),
+            WhatsAppContact(jid = "br@s.whatsapp.net", phoneNumber = "+5511987654321", pushName = "Lucas"),
+            WhatsAppContact(jid = "cn@s.whatsapp.net", phoneNumber = "+8613800138000", pushName = "Wei"),
+            WhatsAppContact(jid = "es@s.whatsapp.net", phoneNumber = "+34612345678", pushName = "Elena"),
+            WhatsAppContact(jid = "sg@s.whatsapp.net", phoneNumber = "+6581234567", pushName = "Mei"),
+            WhatsAppContact(jid = "ru@s.whatsapp.net", phoneNumber = "+79161234567", pushName = "Ivan"),
+            WhatsAppContact(jid = "me@s.whatsapp.net", phoneNumber = "+12075550146", pushName = "Maine Shop")
+        )
+
+        val plan = WhatsAppCloudSuitePlanner.plan(
+            whatsAppContacts = waContacts,
+            existingPhoneContacts = listOf(
+                dialPauseContact,
+                brazilContact,
+                chinaContact,
+                spainContact,
+                singaporeContact,
+                russiaContact,
+                ukTrunkZeroUnknownRegion
+            ),
+            defaultRegion = "ZZ"
+        )
+
+        // Only Brazil contact has a genuinely distinct inactive second number ("11 91111-2222")
+        assertEquals(listOf(101L), plan.deadSecondaryNumbers.map { it.contactId })
+        assertEquals(listOf("11 98765-4321"), plan.deadSecondaryNumbers.single().activeWhatsAppNumbers)
+        assertEquals(listOf("11 91111-2222"), plan.deadSecondaryNumbers.single().inactiveNumbersToRemove)
+        // Trunk-0 number did NOT match +12075550146
+        assertTrue(plan.nicknameUpgrades.none { it.contactId == 106L })
+    }
+
+    @Test
+    fun `excludes ignoredContactIds and sensitive contacts across all four Cloud Suite tools`() {
+        val ignoredBiz = localContact(
+            id = 201L,
+            displayName = "Customer 1",
+            rawNumbers = "+2348031112222\n08029998888"
+        )
+        val sensitiveBiz = localContact(
+            id = 202L,
+            displayName = "Customer 2",
+            rawNumbers = "+2348033334444\n08027776666",
+            isSensitive = true
+        )
+        val waContacts = listOf(
+            WhatsAppContact(
+                jid = "2348031112222@s.whatsapp.net",
+                phoneNumber = "+2348031112222",
+                verifiedName = "Safe List Ventures",
+                isBusiness = true,
+                businessProfile = BusinessProfile(category = "Finance", email = "info@safelist.ng")
+            ),
+            WhatsAppContact(
+                jid = "2348033334444@s.whatsapp.net",
+                phoneNumber = "+2348033334444",
+                verifiedName = "Sensitive Ventures",
+                isBusiness = true,
+                businessProfile = BusinessProfile(category = "Finance", email = "info@sensitive.ng")
+            )
+        )
+
+        val plan = WhatsAppCloudSuitePlanner.plan(
+            whatsAppContacts = waContacts,
+            existingPhoneContacts = listOf(ignoredBiz, sensitiveBiz),
+            ignoredContactIds = setOf(201L)
+        )
+
+        assertTrue(plan.nicknameUpgrades.isEmpty())
+        assertTrue(plan.businessEnrichments.isEmpty())
+        assertTrue(plan.categoryLabels.isEmpty())
+        assertTrue(plan.deadSecondaryNumbers.isEmpty())
+    }
 }

@@ -34,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import org.koin.core.module.Module
 import org.koin.dsl.module
+import org.koin.dsl.onClose
 
 /**
  * Shared Koin module for cross-platform dependencies.
@@ -93,6 +94,8 @@ val sharedModule = module {
             baseUrl = WhatsAppDetectorConfig.baseUrl,
             apiKey = WhatsAppDetectorConfig.apiKey
         )
+    } onClose {
+        it?.close()
     }
     // 2026 Fix: Explicit type parameters for improved readability
     single<WhatsAppDetectorRepository> {

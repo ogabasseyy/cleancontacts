@@ -106,8 +106,12 @@ class JunkDetector(
         // Final update for maxConsecutive
         if (currentConsecutive > maxConsecutive) maxConsecutive = currentConsecutive
 
-        // Short Number (< 6 digits)
-        if (digitCount < 6) {
+        val trimmedNumber = number.trim()
+        val isUssdOrServiceCode = digitCount > 0 &&
+            (trimmedNumber.startsWith("*") || trimmedNumber.startsWith("#"))
+
+        // Short Number (< 6 digits), exempting USSD / carrier service codes (e.g. *737#, *310#)
+        if (digitCount < 6 && !isUssdOrServiceCode) {
             return JunkType.SHORT_NUMBER
         }
 

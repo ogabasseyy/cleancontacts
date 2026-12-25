@@ -94,4 +94,44 @@ class PhoneNumberHandlerTest {
 
         assertFalse(PhoneNumberUtil.getInstance().isAlphaNumber(numericInput))
     }
+
+    @Test
+    fun analyzeFormatIssue_ussdAndExtensions_returnsNull() {
+        assertNull(phoneNumberHandler.analyzeFormatIssue("*737#", "NG"))
+        assertNull(phoneNumberHandler.analyzeFormatIssue("#31#2348012345678", "NG"))
+        assertNull(phoneNumberHandler.analyzeFormatIssue("202-555-0146,102#", "US"))
+        assertNull(phoneNumberHandler.analyzeFormatIssue("2348012345678;102", "NG"))
+        assertNull(phoneNumberHandler.analyzeFormatIssue("202-555-0146 ext. 102", "US"))
+        assertNull(phoneNumberHandler.analyzeFormatIssue("202-555-0146 x102", "US"))
+    }
+
+    @Test
+    fun analyzeFormatIssue_unicodeMissingPlus_normalizesToAsciiE164() {
+        val result = phoneNumberHandler.analyzeFormatIssue("٢٣٤٨٠٣١٢٣٤٥٦٧", "NG")
+        assertNotNull(result)
+        assertEquals("+2348031234567", result?.normalizedNumber)
+        assertEquals("NG", result?.regionCode)
+    }
+
+    @Test
+    fun analyzeFormatIssue_validLocalNationalNumbers_areNotHijackedByForeignCallingCodes() {
+        assertNull(phoneNumberHandler.analyzeFormatIssue("138 2555 0123", "CN"))
+        assertNull(phoneNumberHandler.analyzeFormatIssue("96071 23456", "IN"))
+        assertNull(phoneNumberHandler.analyzeFormatIssue("220-712-3456", "US"))
+        assertNull(phoneNumberHandler.analyzeFormatIssue("392 123 4567", "IT"))
+
+        // Same-country bare international numbers still detect missing '+'
+        assertEquals("+8613825550123", phoneNumberHandler.analyzeFormatIssue("86 138 2555 0123", "CN")?.normalizedNumber)
+        assertEquals("+919607123456", phoneNumberHandler.analyzeFormatIssue("91 96071 23456", "IN")?.normalizedNumber)
+        assertEquals("+12024561111", phoneNumberHandler.analyzeFormatIssue("1-202-456-1111", "US")?.normalizedNumber)
+    }
+
+    @Test
+    fun getRegionCode_prefersLocalDefaultRegionBeforeForeignFallbackAndTrimsInput() {
+        assertEquals("US", phoneNumberHandler.getRegionCode("  +1 202 456 1111  ", "NG"))
+        assertEquals("US", phoneNumberHandler.getRegionCode("220-712-3456", "US"))
+        assertEquals("CN", phoneNumberHandler.getRegionCode("138 2555 0123", "CN"))
+        assertEquals("IN", phoneNumberHandler.getRegionCode("96071 23456", "IN"))
+        assertEquals("NG", phoneNumberHandler.getRegionCode("2348031234567", "US"))
+    }
 }

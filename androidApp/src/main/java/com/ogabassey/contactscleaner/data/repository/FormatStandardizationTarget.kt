@@ -20,6 +20,8 @@ object FormatStandardizationTarget {
             '+', '*', '#' -> return null
         }
 
+        if (BaseContactRepository.hasDialPauseOrExtension(raw)) return null
+
         val providerNormalized = providerNormalizedNumber
             ?.trim()
             ?.takeIf { it.isNotBlank() && it.startsWith("+") && it != raw }

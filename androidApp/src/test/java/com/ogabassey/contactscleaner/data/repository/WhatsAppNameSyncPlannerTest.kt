@@ -151,8 +151,8 @@ class WhatsAppNameSyncPlannerTest {
     }
 
     @Test
-    fun `WhatsAppContact toString redacts verifiedName and preferredWhatsAppName prioritizes pushName`() {
-        val contact = WhatsAppContact(
+    fun `WhatsAppContact toString redacts verifiedName and preferredWhatsAppName prioritizes verified business name`() {
+        val businessContact = WhatsAppContact(
             jid = "2348012345678@s.whatsapp.net",
             phoneNumber = "+2348012345678",
             name = "+234 801 234 5678",
@@ -161,10 +161,16 @@ class WhatsAppNameSyncPlannerTest {
             isBusiness = true
         )
 
-        assertEquals("Kemi Fashion", contact.preferredWhatsAppName)
-        assertEquals("Kemi Fashion", contact.effectiveDisplayName)
+        assertEquals("Kemi Couture Ltd", businessContact.preferredWhatsAppName)
+        assertEquals("Kemi Couture Ltd", businessContact.effectiveDisplayName)
 
-        val redacted = contact.toString()
+        val personalOrUnverifiedContact = businessContact.copy(
+            verifiedName = ".",
+            isBusiness = false
+        )
+        assertEquals("Kemi Fashion", personalOrUnverifiedContact.preferredWhatsAppName)
+
+        val redacted = businessContact.toString()
         assertFalse(redacted.contains("Kemi Fashion"))
         assertFalse(redacted.contains("Kemi Couture Ltd"))
         assertFalse(redacted.contains("+2348012345678"))

@@ -330,60 +330,66 @@ class CategoryViewModel(
             var finalStatus: CleanupStatus? = null
 
             Logger.i(TAG, "collecting cleanup flow contactType=$type operationType=$operationType")
-            when (type) {
-                ContactType.JUNK -> {
+            when {
+                type == ContactType.JUNK ||
+                    type.name.startsWith("JUNK_") ||
+                    type == ContactType.NON_WHATSAPP -> {
                     contactRepository.deleteContactsByType(type).collect { status ->
                         finalStatus = status
                         updateStatus(status)
                     }
                 }
-                ContactType.DUPLICATE,
-                ContactType.DUP_NUMBER,
-                ContactType.DUP_EMAIL,
-                ContactType.DUP_NAME,
-                ContactType.DUP_SIMILAR_NAME -> {
+                type == ContactType.DUPLICATE ||
+                    type == ContactType.DUP_NUMBER ||
+                    type == ContactType.DUP_EMAIL ||
+                    type == ContactType.DUP_NAME ||
+                    type == ContactType.DUP_SIMILAR_NAME -> {
                     contactRepository.mergeDuplicateGroups(type).collect { status ->
                         finalStatus = status
                         updateStatus(status)
                     }
                 }
-                ContactType.FORMAT_ISSUE -> {
+                type == ContactType.FORMAT_ISSUE -> {
                     contactRepository.standardizeAllFormatIssues().collect { status ->
                         finalStatus = status
                         updateStatus(status)
                     }
                 }
                 else -> {
-                    contactRepository.deleteContactsByType(type).collect { status ->
-                        finalStatus = status
-                        updateStatus(status)
-                    }
+                    val unsupportedMsg = "Bulk cleanup is not supported for $type"
+                    operations.complete(false, unsupportedMsg)
+                    _uiState.value = CategoryUiState.Error(unsupportedMsg)
+                    return
                 }
             }
 
             Logger.i(TAG, "cleanup flow ended contactType=$type finalStatus=${finalStatusForLogs(finalStatus)}")
 
-            if (finalStatus !is CleanupStatus.Success) {
-                if (finalStatus == null) {
+            when (val status = finalStatus) {
+                is CleanupStatus.Success -> {
+                    if (chargeFreeActionOnSuccess) {
+                        try {
+                            usageRepository.incrementFreeActions()
+                            Logger.d(TAG, "free action charged after successful background cleanup contactType=$type")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Logger.e(TAG, "Failed to charge free action after successful cleanup contactType=$type", e)
+                        }
+                    }
+
+                    operations.complete(true, status.message.ifBlank { "Operation completed successfully" })
+                    loadCategory(type, "Pull down on Results to refresh counts")
+                }
+                is CleanupStatus.Partial -> {
+                    loadCategory(type, status.message)
+                }
+                null -> {
                     operations.complete(false, "Operation did not complete")
                     _uiState.value = CategoryUiState.Error("Operation did not complete")
                 }
-                return
+                else -> Unit
             }
-
-            if (chargeFreeActionOnSuccess) {
-                try {
-                    usageRepository.incrementFreeActions()
-                    Logger.d(TAG, "free action charged after successful background cleanup contactType=$type")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Logger.e(TAG, "Failed to charge free action after successful cleanup contactType=$type", e)
-                }
-            }
-
-            operations.complete(true, "Operation completed successfully")
-            loadCategory(type, "Pull down on Results to refresh counts")
         } catch (e: CancellationException) {
             Logger.w(
                 TAG,

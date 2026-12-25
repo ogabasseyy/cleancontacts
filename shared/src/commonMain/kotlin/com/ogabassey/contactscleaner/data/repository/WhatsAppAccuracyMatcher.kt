@@ -95,6 +95,13 @@ object WhatsAppAccuracyMatcher {
             return contact.copy(isWhatsApp = true)
         }
 
+        // Multi-number safety invariant: if a contact is already marked WhatsApp (e.g. from local
+        // ContactsContract or a previously verified sibling number) and a delta/checkpoint slice
+        // only checked a subset of its phone numbers, never flip isWhatsApp to false.
+        if (contact.isWhatsApp && checkedMatches.size < candidateKeys.size) {
+            return contact
+        }
+
         // If Android native ContactsContract already verified a WhatsApp raw contact, do not
         // clobber isWhatsApp=true when every checked number remained in unnormalized local '0...' format.
         if (preserveExistingWhatsAppOnUnnormalizedLocal &&

@@ -14,6 +14,9 @@ val waApiKey = localProperties.getProperty("WHATSAPP_DETECTOR_API_KEY")
 val waBaseUrl = localProperties.getProperty("WHATSAPP_DETECTOR_BASE_URL")
     ?: System.getenv("WHATSAPP_DETECTOR_BASE_URL")
     ?: "https://api.contactscleaner.tech"
+val rcApiKey = localProperties.getProperty("REVENUECAT_API_KEY")
+    ?: System.getenv("REVENUECAT_API_KEY")
+    ?: ""
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -29,9 +32,11 @@ val secretsDir = layout.buildDirectory.dir("generated/secrets/kotlin")
 val generateSecrets = tasks.register("generateSecrets") {
     val apiKey = waApiKey
     val baseUrl = waBaseUrl
+    val revenueCatKey = rcApiKey
     val outputDir = secretsDir.get().asFile
     inputs.property("apiKey", apiKey)
     inputs.property("baseUrl", baseUrl)
+    inputs.property("revenueCatKey", revenueCatKey)
     outputs.dir(outputDir)
 
     doLast {
@@ -43,6 +48,7 @@ val generateSecrets = tasks.register("generateSecrets") {
             internal object Secrets {
                 const val WHATSAPP_DETECTOR_API_KEY = "$apiKey"
                 const val WHATSAPP_DETECTOR_BASE_URL = "$baseUrl"
+                const val REVENUECAT_API_KEY = "$revenueCatKey"
             }
         """.trimIndent())
     }

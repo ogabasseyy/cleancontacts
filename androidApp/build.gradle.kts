@@ -23,6 +23,19 @@ val revenueCatApiKey = localProperties.getProperty("REVENUECAT_API_KEY")
     ?: System.getenv("REVENUECAT_API_KEY")
     ?: ""
 
+val releaseChannel = ((project.findProperty("releaseChannel") as? String)
+    ?: localProperties.getProperty("RELEASE_CHANNEL")
+    ?: System.getenv("RELEASE_CHANNEL")
+    ?: "beta")
+    .trim()
+    .lowercase()
+    .ifEmpty { "beta" }
+val isBetaChannel = releaseChannel != "production"
+val baseAppVersion = providers.fileContents(rootProject.layout.projectDirectory.file("VERSION"))
+    .asText
+    .map { it.trim() }
+    .getOrElse("0.0.0")
+
 
 android {
     namespace = "com.ogabassey.contactscleaner"
@@ -33,16 +46,17 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = (project.findProperty("ciVersionCode") as? String)?.toIntOrNull() ?: 6
-        versionName = providers.fileContents(rootProject.layout.projectDirectory.file("VERSION")).asText.map { it.trim() }.getOrElse("0.0.0")
+        versionName = if (isBetaChannel) "$baseAppVersion-$releaseChannel" else baseAppVersion
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
         
-        // 2026 Best Practice: Secrets via BuildConfig
-        // TIP: Use an environment variable or local.properties for the real key!
+        // 2026 Best Practice: Secrets & release channel via BuildConfig
         buildConfigField("String", "REVENUECAT_API_KEY", "\"$revenueCatApiKey\"")
+        buildConfigField("String", "RELEASE_CHANNEL", "\"$releaseChannel\"")
+        buildConfigField("boolean", "IS_BETA", "$isBetaChannel")
     }
 
     // 2026 Best Practice: Signing from local.properties (dev) or env vars (CI)

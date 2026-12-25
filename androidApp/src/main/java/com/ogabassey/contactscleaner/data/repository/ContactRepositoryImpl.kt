@@ -47,7 +47,7 @@ class ContactRepositoryImpl constructor(
     private companion object {
         private const val WHATSAPP_CACHE_VALIDITY_MILLIS = 24L * 60L * 60L * 1000L
         private const val SQLITE_ID_QUERY_BATCH_SIZE = 500
-        private const val TRASH_SNAPSHOT_BATCH_SIZE = 1000
+        private const val TRASH_SNAPSHOT_BATCH_SIZE = 100
     }
 
     private suspend fun recordBackupSafely(
@@ -85,7 +85,9 @@ class ContactRepositoryImpl constructor(
     ): LocalContact {
         val numbers = contact.numbers
         val primaryNumber = numbers.firstOrNull() ?: ""
+        val trimmedPrimary = primaryNumber.trim()
         val isIgnored = ignoredIds.contains(contact.id)
+        val regionIso = formatDetector.getDefaultRegionIso()
 
         // Run Sensitive Data Detection (Safety Net)
         var isSensitive = false
@@ -93,7 +95,7 @@ class ContactRepositoryImpl constructor(
 
         if (!isIgnored) {
             // 1. Scan Name
-            val nameMatch = sensitiveDetector.analyze(contact.name ?: "")
+            val nameMatch = sensitiveDetector.analyze(contact.name ?: "", regionIso)
             if (nameMatch != null) {
                 isSensitive = true
                 sensitiveDesc = nameMatch.description
@@ -103,7 +105,7 @@ class ContactRepositoryImpl constructor(
             if (!isSensitive) {
                 for (num in contact.numbers) {
                     if (num.isNotBlank()) {
-                        val match = sensitiveDetector.analyze(num)
+                        val match = sensitiveDetector.analyze(num, regionIso)
                         if (match != null) {
                             isSensitive = true
                             sensitiveDesc = match.description
@@ -114,30 +116,29 @@ class ContactRepositoryImpl constructor(
             }
         }
 
-        // Run Junk Detection
-        val junkType = if (!isIgnored) {
-            junkDetector.getJunkType(contact.name, contact.normalizedNumber ?: primaryNumber)
+        // Run Junk Detection against the RAW primary number so INVALID_CHAR is not masked by
+        // provider normalization, and skip when already protected by Sensitive Shield or Safe List.
+        val junkType = if (!isIgnored && !isSensitive) {
+            junkDetector.getJunkType(contact.name, primaryNumber)
         } else null
 
         // Format Issue Detection (Enhanced)
         var isFormatIssue = false
         var detectedNormalized: String? = contact.normalizedNumber
 
-        // Format detection: Only for non-junk, non-sensitive contacts
-        if (junkType == null && !isSensitive && primaryNumber.isNotBlank()) {
-            // ⚡ Bolt Optimization: Replace multiple `startsWith` with primitive Char
-            // comparison to avoid method-call overhead and object allocations.
-            val primaryFirstChar = if (primaryNumber.isNotEmpty()) primaryNumber[0] else null
+        // Format detection: Only for non-ignored, non-junk, non-sensitive contacts
+        if (!isIgnored && junkType == null && !isSensitive && trimmedPrimary.isNotEmpty()) {
+            val primaryFirstChar = trimmedPrimary[0]
+            val hasIddDoubleZero = primaryFirstChar == '0' && trimmedPrimary.length > 1 && trimmedPrimary[1] == '0'
 
             // 1. Check if Provider already flagged it
-            val normNum = contact.normalizedNumber
+            val normNum = contact.normalizedNumber?.trim()
             val normFirstChar = if (!normNum.isNullOrEmpty()) normNum[0] else null
-            val hasBlockedPrefix = primaryFirstChar == '+' || primaryFirstChar == '*' || primaryFirstChar == '#'
+            val hasBlockedPrefix = primaryFirstChar == '+' || primaryFirstChar == '*' || primaryFirstChar == '#' || hasIddDoubleZero
             val providerShowsIntl = normFirstChar == '+'
-            val providerDiffersFromRaw = normNum != primaryNumber
+            val providerDiffersFromRaw = normNum != trimmedPrimary
 
-            if (primaryFirstChar != null &&
-                !hasBlockedPrefix &&
+            if (!hasBlockedPrefix &&
                 providerShowsIntl &&
                 providerDiffersFromRaw
             ) {
@@ -146,7 +147,7 @@ class ContactRepositoryImpl constructor(
 
             // 2. If not flagged yet, run Advanced "Missing Plus" Check
             if (!isFormatIssue && !hasBlockedPrefix) {
-                val issue = formatDetector.analyze(primaryNumber)
+                val issue = formatDetector.analyze(trimmedPrimary)
                 if (issue != null) {
                     isFormatIssue = true
                     detectedNormalized = issue.normalizedNumber
@@ -154,14 +155,16 @@ class ContactRepositoryImpl constructor(
             }
         }
 
-        if (junkType == null && !isSensitive && !isFormatIssue) {
+        if (!isIgnored && junkType == null && !isSensitive && !isFormatIssue) {
             contact.numbers.forEach { number ->
                 if (isFormatIssue) return@forEach
 
-                val firstChar = number.firstOrNull()
-                val hasBlockedPrefix = firstChar == '+' || firstChar == '*' || firstChar == '#'
-                if (!number.isBlank() && !hasBlockedPrefix) {
-                    formatDetector.analyze(number)?.let { issue ->
+                val trimmed = number.trim()
+                val firstChar = trimmed.firstOrNull()
+                val hasIddDoubleZero = firstChar == '0' && trimmed.length > 1 && trimmed[1] == '0'
+                val hasBlockedPrefix = firstChar == '+' || firstChar == '*' || firstChar == '#' || hasIddDoubleZero
+                if (trimmed.isNotEmpty() && !hasBlockedPrefix) {
+                    formatDetector.analyze(trimmed)?.let { issue ->
                         isFormatIssue = true
                         detectedNormalized = issue.normalizedNumber
                     }
@@ -306,7 +309,7 @@ class ContactRepositoryImpl constructor(
 
         val versions = ScanVersion(before, contactsProviderSource.trashTokens())
         val versioned = allEntities.map { it.copy(platformUid = versions[it.id]) }
-        val finalEntities = ContactDuplicateMetadataResolver.apply(excludeTrash(versioned), duplicateDetector)
+        val finalEntities = ContactDuplicateMetadataResolver.apply(excludeTrash(versioned), duplicateDetector, ignoredIds)
 
         // 5. Atomic Replace: Delete old + Insert new in single transaction
         emit(ScanStatus.Progress(0.85f, "Saving contacts to database..."))
@@ -458,11 +461,10 @@ class ContactRepositoryImpl constructor(
 
     override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
         if (contacts.isEmpty()) return false
-        val updates = contacts.mapNotNull { contact ->
-            contact.name?.trim()?.takeIf { it.isNotEmpty() }?.let { contact.id to it }
-        }.toMap()
-        if (updates.isEmpty()) return false
-        val updated = contactsProviderSource.updateContactDisplayNames(updates)
+        val updates = contacts.associate { contact ->
+            contact.id to contact.name?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        val updated = contactsProviderSource.restoreContactDisplayNames(updates)
         return if (updated) rebuildLocalCacheFromProvider() else false
     }
 
@@ -617,12 +619,13 @@ class ContactRepositoryImpl constructor(
     }
 
     override suspend fun standardizeAllFormatIssues(): Flow<CleanupStatus> = flow {
-        val ids = contactDao.getFormatIssueIds()
-        if (ids.isEmpty()) {
+        val contactEntities = contactDao.getFormatIssueContactsSnapshot()
+        if (contactEntities.isEmpty()) {
             emit(CleanupStatus.Success("No formatting issues found"))
             return@flow
         }
 
+        val ids = contactEntities.map { it.id }
         var successCount = 0
         var processedCount = 0
         val total = ids.size
@@ -630,8 +633,7 @@ class ContactRepositoryImpl constructor(
 
         Logger.i("ContactRepository", "standardizeAllFormatIssues started total=$total")
 
-        // Pre-fetch contact names for streaming display
-        val contactEntities = contactDao.getFormatIssueContactsByIds(ids)
+        // Pre-fetched contact names for streaming display without 999 SQLite variable limit
         val contactNames = contactEntities.associate { it.id to (it.displayName ?: "Unknown") }
 
         // Track recent items for streaming log
@@ -747,15 +749,20 @@ class ContactRepositoryImpl constructor(
 
     override suspend fun getContactsSnapshotByIds(ids: List<Long>): List<Contact> = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext emptyList()
-        contactDao.getContactsByIds(ids).map { it.toDomain() }
+        ids.distinct()
+            .chunked(SQLITE_ID_QUERY_BATCH_SIZE)
+            .flatMap { contactDao.getContactsByIds(it) }
+            .map { it.toDomain() }
     }
 
     override suspend fun getContactsSnapshotByType(type: ContactType): List<Contact> = withContext(Dispatchers.IO) {
         val entities = when (type) {
             ContactType.ALL -> contactDao.getAllContacts()
             ContactType.WHATSAPP -> contactDao.getWhatsAppContactsSnapshot()
+            ContactType.TELEGRAM -> contactDao.getTelegramContactsSnapshot()
             ContactType.NON_WHATSAPP -> contactDao.getNonWhatsAppContactsSnapshot()
             ContactType.JUNK -> contactDao.getJunkContactsSnapshot()
+            ContactType.JUNK_SUSPICIOUS -> emptyList()
             ContactType.DUPLICATE -> contactDao.getDuplicateContactsSnapshot()
             ContactType.FORMAT_ISSUE -> contactDao.getFormatIssueContactsSnapshot()
             ContactType.SENSITIVE -> contactDao.getSensitiveContactsSnapshot()
@@ -778,7 +785,6 @@ class ContactRepositoryImpl constructor(
             ContactType.JUNK_FANCY_FONT -> contactDao.getFancyFontNameContactsSnapshot()
             // V3
             ContactType.ACCOUNT -> contactDao.getAllContacts() // Default fallback for accounts
-            else -> contactDao.getAllContacts()
         }
 
         // ⚡ Bolt Optimization: Replace multiple passes (.map + .sortedBy) with single pass and in-place sort
@@ -881,9 +887,11 @@ class ContactRepositoryImpl constructor(
 
     private suspend fun rebuildDuplicateMetadataFromLocalCache(): Boolean {
         return try {
+            val ignoredIds = ignoredContactDao.getAllIds().mapNotNull { it.toLongOrNull() }.toSet()
             val rebuiltContacts = ContactDuplicateMetadataResolver.apply(
                 contactDao.getAllContacts(),
-                duplicateDetector
+                duplicateDetector,
+                ignoredIds
             )
             contactDao.replaceAllContacts(rebuiltContacts)
             updateScanResultSummary()
@@ -1024,7 +1032,7 @@ class ContactRepositoryImpl constructor(
     override suspend fun ignoreContact(id: String, displayName: String, reason: String): Boolean {
         val longId = id.toLongOrNull() ?: return false
         ignoredContactDao.insert(com.ogabassey.contactscleaner.data.db.entity.IgnoredContact(id, displayName, reason, System.currentTimeMillis()))
-        contactDao.resetSensitiveFlag(longId)
+        contactDao.clearAllIssueFlagsForIgnored(longId)
         updateScanResultSummary()
         return true
     }
@@ -1124,27 +1132,45 @@ class ContactRepositoryImpl constructor(
         keepAccountType: String?,
         keepAccountName: String?
     ): Flow<CleanupStatus> = flow {
-        if (matchingKeys.isEmpty()) {
+        val distinctKeys = matchingKeys.distinct()
+        if (distinctKeys.isEmpty()) {
             emit(CleanupStatus.Success("No contacts to consolidate"))
             return@flow
         }
 
-        var successCount = 0
-        matchingKeys.forEachIndexed { index, key ->
-            if (consolidateContactToAccount(key, keepAccountType, keepAccountName)) {
-                successCount++
+        val allRemovableIds = LinkedHashSet<Long>()
+        var eligibleGroupCount = 0
+
+        distinctKeys.forEachIndexed { index, key ->
+            val instances = contactDao.getContactInstancesByMatchingKey(key)
+            if (instances.size >= 2) {
+                val keep = instances.filter { it.accountType == keepAccountType && it.accountName == keepAccountName }
+                if (keep.isNotEmpty()) {
+                    val removable = instances.filterNot { it in keep }.map { it.id }
+                    if (removable.isNotEmpty()) {
+                        allRemovableIds.addAll(removable)
+                        eligibleGroupCount++
+                    }
+                }
             }
-            val progress = (index + 1).toFloat() / matchingKeys.size.toFloat()
-            emit(CleanupStatus.Progress(progress, "Consolidating ${index + 1} of ${matchingKeys.size}"))
+            val progress = ((index + 1).toFloat() / distinctKeys.size.toFloat()) * 0.5f
+            emit(CleanupStatus.Progress(progress, "Inspecting ${index + 1} of ${distinctKeys.size}"))
         }
 
-        // Refresh summary
+        if (allRemovableIds.isEmpty()) {
+            updateScanResultSummary()
+            emit(CleanupStatus.Error("No eligible copies found for the selected account"))
+            return@flow
+        }
+
+        emit(CleanupStatus.Progress(0.75f, "Consolidating $eligibleGroupCount contacts..."))
+        val moved = deleteContactsByIds(allRemovableIds.toList())
         updateScanResultSummary()
 
         when {
-            successCount == matchingKeys.size -> emit(CleanupStatus.Success("Consolidated $successCount contacts successfully"))
-            successCount > 0 -> emit(CleanupStatus.Partial("Consolidated $successCount of ${matchingKeys.size} contacts"))
-            else -> emit(CleanupStatus.Error("Failed to consolidate contacts"))
+            !moved -> emit(CleanupStatus.Error("Failed to consolidate contacts. Check for linked cards and scan again."))
+            eligibleGroupCount == distinctKeys.size -> emit(CleanupStatus.Success("Consolidated $eligibleGroupCount contacts successfully"))
+            else -> emit(CleanupStatus.Partial("Consolidated $eligibleGroupCount of ${distinctKeys.size} contacts"))
         }
     }
 
@@ -1156,7 +1182,9 @@ class ContactRepositoryImpl constructor(
     private suspend fun standardizeFormatBatch(ids: List<Long>): FormatStandardizationResult {
         if (ids.isEmpty()) return FormatStandardizationResult(updatedIds = emptyList(), attemptedCount = 0)
 
-        val contacts = contactDao.getFormatIssueContactsByIds(ids)
+        val contacts = ids.distinct()
+            .chunked(SQLITE_ID_QUERY_BATCH_SIZE)
+            .flatMap { contactDao.getFormatIssueContactsByIds(it) }
         if (contacts.isEmpty()) return FormatStandardizationResult(updatedIds = emptyList(), attemptedCount = 0)
 
         val updatedIds = contactsProviderSource.normalizeContactNumbers(contacts.map { it.id }) { rawNumber, providerNormalizedNumber ->
@@ -1227,7 +1255,11 @@ class ContactRepositoryImpl constructor(
                     retainedContacts.add(contact)
                 }
             }
-            val rebuiltContacts = ContactDuplicateMetadataResolver.apply(excludeTrash(retainedContacts + validatedEntities), duplicateDetector)
+            val rebuiltContacts = ContactDuplicateMetadataResolver.apply(
+                excludeTrash(retainedContacts + validatedEntities),
+                duplicateDetector,
+                ignoredIds
+            )
             contactDao.replaceAllContacts(rebuiltContacts)
 
             // 4. Update Summary

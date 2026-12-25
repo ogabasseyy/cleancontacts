@@ -273,7 +273,7 @@ object WhatsAppCloudSuitePlanner {
 
         val organization = verifiedBusinessName?.takeIf {
             !it.equals(local.displayName?.trim(), ignoreCase = true)
-        } ?: verifiedBusinessName
+        }
 
         val categoryTitle = profile?.category?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -332,9 +332,8 @@ object WhatsAppCloudSuitePlanner {
         if (rawParts.size < 2) return null
 
         val activeNumbers = ArrayList<String>()
-        val inactiveNumbers = ArrayList<String>()
-        val seenCanonicalKeys = HashSet<String>()
-        var allInactiveExplicitlyVerified = true
+        val inactiveEntries = ArrayList<Pair<String, Set<String>>>()
+        val seenActiveCanonicalKeys = HashSet<String>()
 
         for (rawNumber in rawParts) {
             // Skip USSD / star codes
@@ -343,34 +342,27 @@ object WhatsAppCloudSuitePlanner {
             // Skip shortcodes — never prune bank/carrier shortcodes
             if (digits.length !in 7..15) continue
 
-            val numberKeys = HashSet<String>(2)
+            val numberKeys = LinkedHashSet<String>(3)
             addRawNumberLookupKeys(rawNumber, numberKeys)
             if (numberKeys.isEmpty()) continue
 
-            // Deduplicate formatting variants of the exact same phone number on one contact card
+            // Deduplicate active numbers by canonical key while keeping ALL formatting variants
+            // of inactive numbers so both '0802...' and '+234802...' of a dead secondary line are pruned.
             val canonicalKey = numberKeys.firstOrNull { it.startsWith("nat:") } ?: "full:$digits"
             val isActive = numberKeys.any { it in activeWhatsAppKeys }
 
             if (isActive) {
-                if (seenCanonicalKeys.add("active:$canonicalKey")) {
+                if (seenActiveCanonicalKeys.add(canonicalKey)) {
                     activeNumbers.add(rawNumber)
                 }
             } else {
-                // If an active variant of the exact same subscriber number already exists on this card,
-                // don't flag the local/national formatted duplicate as a "dead" number.
-                if ("active:$canonicalKey" in seenCanonicalKeys) continue
-                if (seenCanonicalKeys.add("inactive:$canonicalKey")) {
-                    inactiveNumbers.add(rawNumber)
-                    val explicitlyCheckedFalse = numberKeys.any { it in explicitInactiveKeys }
-                    if (!explicitlyCheckedFalse) {
-                        allInactiveExplicitlyVerified = false
-                    }
-                }
+                if (canonicalKey in seenActiveCanonicalKeys) continue
+                inactiveEntries.add(rawNumber to numberKeys)
             }
         }
 
         // Safety invariant: only suggest pruning when >= 1 active WhatsApp number remains untouched
-        if (activeNumbers.isEmpty() || inactiveNumbers.isEmpty()) {
+        if (activeNumbers.isEmpty() || inactiveEntries.isEmpty()) {
             return null
         }
 
@@ -381,27 +373,39 @@ object WhatsAppCloudSuitePlanner {
                 buildList {
                     add(d)
                     if (d.startsWith('0') && d.length >= 8) add(d.trimStart('0'))
-                    for (len in intArrayOf(10, 9, 8)) {
-                        if (d.length > len && d.length - len <= 3) add(d.takeLast(len))
+                    if (d.startsWith('1') && d.length == 11) {
+                        add(d.drop(1))
+                    } else {
+                        for (len in intArrayOf(10, 9, 8)) {
+                            if (d.length > len && d.length - len <= 3) add(d.takeLast(len))
+                        }
                     }
                 }
             }
             .toSet()
 
-        val filteredInactive = inactiveNumbers.filterNot { raw ->
+        val filteredInactiveEntries = inactiveEntries.filterNot { (raw, _) ->
             val d = raw.extractDigits()
-            val sub = if (d.startsWith('0') && d.length >= 8) d.trimStart('0') else d
+            val sub = when {
+                raw.startsWith("00") && d.length >= 9 -> d.drop(2)
+                d.startsWith('0') && d.length >= 8 -> d.trimStart('0')
+                else -> d
+            }
             d in activeSubscriberSuffixes || sub in activeSubscriberSuffixes
         }
 
-        if (filteredInactive.isEmpty()) return null
+        if (filteredInactiveEntries.isEmpty()) return null
+
+        val filteredInactive = filteredInactiveEntries.map { it.first }.distinct()
+        val allInactiveExplicitlyVerified = explicitInactiveKeys.isNotEmpty() &&
+            filteredInactiveEntries.all { (_, keys) -> keys.any { it in explicitInactiveKeys } }
 
         return DeadSecondaryNumberCandidate(
             contactId = local.id,
             displayName = local.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: activeNumbers.first(),
             activeWhatsAppNumbers = activeNumbers,
             inactiveNumbersToRemove = filteredInactive,
-            verifiedInactiveByCloudCheck = explicitInactiveKeys.isNotEmpty() && allInactiveExplicitlyVerified
+            verifiedInactiveByCloudCheck = allInactiveExplicitlyVerified
         )
     }
 
@@ -412,6 +416,9 @@ object WhatsAppCloudSuitePlanner {
             if (subscriber.length in 7..11) {
                 out.add("nat:$subscriber")
             }
+        } else if (digits.startsWith('1') && digits.length == 11) {
+            // NANP (+1): national number is strictly 10 digits — never slice 9 or 8 digits across area codes
+            out.add("nat:${digits.drop(1)}")
         } else {
             for (subscriberLen in intArrayOf(10, 9, 8)) {
                 if (digits.length > subscriberLen && digits.length - subscriberLen <= 3) {
@@ -444,8 +451,19 @@ object WhatsAppCloudSuitePlanner {
         val digits = trimmed.extractDigits()
         if (digits.length !in 7..15) return
 
+        // Handle 00 international dialing prefix (e.g. 002348031234567 -> full:2348031234567)
+        if (trimmed.startsWith("00") && digits.length >= 9) {
+            val intlDigits = digits.drop(2)
+            if (intlDigits.length in 7..15) {
+                out.add("full:$intlDigits")
+            }
+            return
+        }
+
         out.add("full:$digits")
 
+        // Only emit nat: subscriber keys for local non-'+' numbers so explicit +E.164 numbers
+        // never collide across area codes or country codes.
         if (!trimmed.startsWith('+')) {
             if (digits.startsWith('0') && digits.length >= 8) {
                 val subscriber = digits.trimStart('0')
@@ -454,12 +472,6 @@ object WhatsAppCloudSuitePlanner {
                 }
             } else if (digits.length == 10) {
                 out.add("nat:$digits")
-            }
-        } else {
-            for (subscriberLen in intArrayOf(10, 9, 8)) {
-                if (digits.length > subscriberLen && digits.length - subscriberLen <= 3) {
-                    out.add("nat:${digits.takeLast(subscriberLen)}")
-                }
             }
         }
     }
@@ -472,10 +484,14 @@ object WhatsAppCloudSuitePlanner {
 
         contactsByMatchKey["full:$waDigits"]?.forEach { matchedById[it.id] = it }
 
-        for (subscriberLen in intArrayOf(10, 9, 8)) {
-            if (waDigits.length > subscriberLen && waDigits.length - subscriberLen <= 3) {
-                val subscriber = waDigits.takeLast(subscriberLen)
-                contactsByMatchKey["nat:$subscriber"]?.forEach { matchedById[it.id] = it }
+        if (waDigits.startsWith('1') && waDigits.length == 11) {
+            contactsByMatchKey["nat:${waDigits.drop(1)}"]?.forEach { matchedById[it.id] = it }
+        } else {
+            for (subscriberLen in intArrayOf(10, 9, 8)) {
+                if (waDigits.length > subscriberLen && waDigits.length - subscriberLen <= 3) {
+                    val subscriber = waDigits.takeLast(subscriberLen)
+                    contactsByMatchKey["nat:$subscriber"]?.forEach { matchedById[it.id] = it }
+                }
             }
         }
 

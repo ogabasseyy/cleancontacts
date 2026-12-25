@@ -45,8 +45,10 @@ fun SensitiveReviewScreen(
     onNavigateBack: () -> Unit = {},
     onNavigateToSafeList: () -> Unit = {}
 ) {
+    val uiState by viewModel.uiState.collectAsState()
     val contacts by viewModel.contacts.collectAsState()
     val addedContactName by viewModel.addedToSafeListContact.collectAsState()
+    val processingContactId by viewModel.processingContactId.collectAsState()
 
     LaunchedEffect(Unit) {
         viewModel.loadContacts(ContactType.SENSITIVE)
@@ -171,57 +173,95 @@ fun SensitiveReviewScreen(
                 }
             }
 
-            if (contacts.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .semantics(mergeDescendants = true) {
-                            contentDescription = "$AllClearTitle $AllClearSubtitle"
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            modifier = Modifier
-                                .size(80.dp)
-                                .clip(CircleShape)
-                                .background(SuccessNeon.copy(alpha = 0.1f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(40.dp),
-                                tint = SuccessNeon.copy(alpha = 0.5f)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            AllClearTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            AllClearSubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextLow
-                        )
+            when {
+                uiState is ReviewUiState.Loading -> {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = WarningNeon)
                     }
                 }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(contacts, key = { it.id }) { contact ->
-                        SensitiveContactCard(
-                            contact = contact,
-                            onIgnore = { viewModel.ignoreContact(contact) },
-                            onDismiss = { viewModel.removeFromList(contact) }
-                        )
+                uiState is ReviewUiState.Error && contacts.isEmpty() -> {
+                    val message = (uiState as ReviewUiState.Error).message
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(message, color = ErrorNeon, fontWeight = FontWeight.Medium)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(
+                                onClick = { viewModel.loadContacts(ContactType.SENSITIVE) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PrimaryNeon,
+                                    contentColor = SpaceBlack
+                                )
+                            ) {
+                                Text("Retry", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+                contacts.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = "$AllClearTitle $AllClearSubtitle"
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                modifier = Modifier
+                                    .size(80.dp)
+                                    .clip(CircleShape)
+                                    .background(SuccessNeon.copy(alpha = 0.1f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(40.dp),
+                                    tint = SuccessNeon.copy(alpha = 0.5f)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                AllClearTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                AllClearSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextLow
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(contacts, key = { it.id }) { contact ->
+                            SensitiveContactCard(
+                                contact = contact,
+                                isProcessing = processingContactId == contact.id,
+                                onIgnore = { viewModel.ignoreContact(contact) },
+                                onDismiss = { viewModel.removeFromList(contact) }
+                            )
+                        }
                     }
                 }
             }
@@ -232,12 +272,13 @@ fun SensitiveReviewScreen(
 @Composable
 private fun SensitiveContactCard(
     contact: Contact,
+    isProcessing: Boolean = false,
     onIgnore: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val contactName = contact.name ?: "Unknown"
     val description = contact.sensitiveDescription ?: "Potential Sensitive Data"
-    val number = contact.normalizedNumber ?: ""
+    val number = contact.numbers.firstOrNull() ?: contact.normalizedNumber ?: ""
     val announcement = "$contactName, $description, $number"
 
     Surface(
@@ -294,6 +335,7 @@ private fun SensitiveContactCard(
             ) {
                 Button(
                     onClick = onDismiss,
+                    enabled = !isProcessing,
                     modifier = Modifier.weight(1f).semantics {
                         contentDescription = "Skip ${contactName}"
                     },
@@ -308,6 +350,7 @@ private fun SensitiveContactCard(
                 }
                 Button(
                     onClick = onIgnore,
+                    enabled = !isProcessing,
                     modifier = Modifier.weight(1f).semantics {
                         contentDescription = "Keep ${contactName} Safe"
                     },
@@ -316,9 +359,17 @@ private fun SensitiveContactCard(
                         contentColor = SpaceBlack
                     )
                 ) {
-                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Keep Safe")
+                    if (isProcessing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = SpaceBlack
+                        )
+                    } else {
+                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Keep Safe")
+                    }
                 }
             }
         }

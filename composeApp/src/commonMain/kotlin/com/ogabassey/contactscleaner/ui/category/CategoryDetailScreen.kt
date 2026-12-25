@@ -77,7 +77,9 @@ fun CategoryDetailScreen(
     val groupContacts by viewModel.groupContacts.collectAsState()
     val deletingContactId by viewModel.deletingContactId.collectAsState()
     val exportData by viewModel.exportData.collectAsState()
-    val freeActionsRemaining by viewModel.freeActionsRemaining.collectAsState(initial = 2)
+    val freeActionsRemaining by viewModel.freeActionsRemaining.collectAsState(
+        initial = com.ogabassey.contactscleaner.domain.repository.UsageRepository.MAX_FREE_ACTIONS
+    )
     val isPremium by viewModel.isPremium.collectAsState()
 
     // Track export format for proper file extension
@@ -179,7 +181,9 @@ fun CategoryDetailScreen(
         ContactType.DUP_SIMILAR_NAME -> "Similar Names"
         ContactType.FORMAT_ISSUE -> "Format Issues"
         ContactType.WHATSAPP -> "WhatsApp Contacts"
+        ContactType.NON_WHATSAPP -> "Non-WhatsApp Contacts"
         ContactType.TELEGRAM -> "Telegram Contacts"
+        ContactType.DUP_CROSS_ACCOUNT -> "Cross-Account Duplicates"
         ContactType.SENSITIVE -> "Sensitive Data"
         ContactType.JUNK_NO_NAME -> "Missing Names"
         ContactType.JUNK_NO_NUMBER -> "Missing Numbers"
@@ -199,14 +203,27 @@ fun CategoryDetailScreen(
     // 2026 Best Practice: Snackbar for success hints (e.g., pull-to-refresh reminder)
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Show snackbar when there's a success message
+    // Show snackbar when there's a success or background error message
     LaunchedEffect(uiState) {
-        val state = uiState
-        if (state is CategoryUiState.Success && state.message != null) {
-            snackbarHostState.showSnackbar(
-                message = state.message,
-                duration = SnackbarDuration.Short
-            )
+        when (val state = uiState) {
+            is CategoryUiState.Success -> {
+                if (state.message != null) {
+                    snackbarHostState.showSnackbar(
+                        message = state.message,
+                        duration = SnackbarDuration.Short
+                    )
+                }
+            }
+            is CategoryUiState.Error -> {
+                if (contactToDelete == null) {
+                    snackbarHostState.showSnackbar(
+                        message = state.message,
+                        duration = SnackbarDuration.Short
+                    )
+                    viewModel.resetState()
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -581,7 +598,7 @@ fun CategoryDetailScreen(
                         viewModel.performAction(type)
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (actionText == "delete") ErrorNeon else PrimaryNeon,
+                        containerColor = if (actionText == "move to Trash") ErrorNeon else PrimaryNeon,
                         contentColor = SpaceBlack
                     )
                 ) {
@@ -675,6 +692,7 @@ fun CategoryDetailScreen(
                 if (hasError) {
                     Button(
                         onClick = {
+                            deletionStarted = true
                             viewModel.resetState()
                             contactToDelete?.let { viewModel.deleteSingleContact(it, type) }
                         },
@@ -685,6 +703,7 @@ fun CategoryDetailScreen(
                 } else {
                     Button(
                         onClick = {
+                            deletionStarted = true
                             contactToDelete?.let { viewModel.deleteSingleContact(it, type) }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = ErrorNeon, contentColor = SpaceBlack),
@@ -1116,6 +1135,7 @@ private data class EmptyStateContent(
 
 private fun ContactType.isCleanupCategory(): Boolean = when (this) {
     ContactType.JUNK,
+    ContactType.NON_WHATSAPP,
     ContactType.DUPLICATE,
     ContactType.DUP_EMAIL,
     ContactType.DUP_NUMBER,
@@ -1484,6 +1504,7 @@ private fun FreeActionsExhaustedBanner(
 private fun getColorForType(type: ContactType): Color {
     return when {
         type.name.startsWith("JUNK") || type == ContactType.JUNK_FANCY_FONT -> ErrorNeon
+        type == ContactType.NON_WHATSAPP -> WarningNeon
         type.name.startsWith("DUP") -> WarningNeon
         type == ContactType.WHATSAPP -> SuccessNeon
         type == ContactType.TELEGRAM -> SecondaryNeon

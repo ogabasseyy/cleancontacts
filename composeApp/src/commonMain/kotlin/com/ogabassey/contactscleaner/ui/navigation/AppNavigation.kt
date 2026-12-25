@@ -138,7 +138,8 @@ fun AppNavigation(
             composable<WhatsAppContactsRoute> {
                 WhatsAppContactsScreen(
                     onNavigateBack = { navController.popBackStack() },
-                    onNavigateToLink = { navController.navigate(WhatsAppLinkRoute) }
+                    onNavigateToLink = { navController.navigate(WhatsAppLinkRoute) },
+                    onNavigateToPaywall = { navController.navigate(PaywallRoute) }
                 )
             }
 
@@ -207,7 +208,8 @@ fun AppNavigation(
 
             composable<CrossAccountRoute> {
                 CrossAccountDetailScreen(
-                    onNavigateBack = { navController.popBackStack() }
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigateToPaywall = { navController.navigate(PaywallRoute) }
                 )
             }
 

@@ -123,6 +123,18 @@ fun DashboardScreen(
     }
 
     var showSettingsSheet by remember { mutableStateOf(false) }
+    val isBeta = isBetaChannel()
+    val rawVersion = installedVersion()
+    val displayVersion = remember(rawVersion, isBeta) {
+        if (isBeta && !rawVersion.contains("beta", ignoreCase = true) &&
+            !rawVersion.contains("alpha", ignoreCase = true) &&
+            !rawVersion.contains("internal", ignoreCase = true)
+        ) {
+            "$rawVersion (Beta)"
+        } else {
+            rawVersion
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -132,11 +144,31 @@ fun DashboardScreen(
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                if (isBeta) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = SecondaryNeon.copy(alpha = 0.14f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, SecondaryNeon.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = "BETA",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SecondaryNeon,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.2.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
+
                 IconButton(onClick = { showSettingsSheet = true }) {
                     Icon(
-                        imageVector = Icons.Default.Info, // Changed from Settings to Info
+                        imageVector = Icons.Default.Info,
                         contentDescription = "About",
                         tint = Color.White.copy(alpha = 0.6f)
                     )
@@ -374,7 +406,7 @@ fun DashboardScreen(
             contentColor = Color.White
         ) {
             SettingsContent(
-                versionName = installedVersion(),
+                versionName = displayVersion,
                 onGuest = { showSettingsSheet = false; onPreview() },
                 onTrash = { showSettingsSheet = false; onNavigateToRecentActions() },
                 onBilling = {

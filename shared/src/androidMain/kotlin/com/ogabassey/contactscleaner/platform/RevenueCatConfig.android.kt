@@ -11,8 +11,9 @@ package com.ogabassey.contactscleaner.platform
  */
 actual object RevenueCatConfig {
     actual val apiKey: String = run {
-        // Try environment variable first, fall back to default
-        System.getenv("REVENUECAT_API_KEY")?.takeIf { it.isNotEmpty() }
+        // Prefer compile-time secret from local.properties / CI env, then runtime env (JVM unit tests), then default
+        Secrets.REVENUECAT_API_KEY.takeIf { it.isNotBlank() }
+            ?: System.getenv("REVENUECAT_API_KEY")?.takeIf { it.isNotEmpty() }
             ?: "goog_LygFhrickDOqQmVhowvVQTzfvSv"
     }
 

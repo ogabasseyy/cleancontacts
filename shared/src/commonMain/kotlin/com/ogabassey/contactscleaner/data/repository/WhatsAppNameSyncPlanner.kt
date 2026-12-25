@@ -189,9 +189,17 @@ object WhatsAppNameSyncPlanner {
         val digits = trimmed.extractDigits()
         if (digits.length !in 7..15) return
 
+        if (trimmed.startsWith("00") && digits.length >= 9) {
+            val intlDigits = digits.drop(2)
+            if (intlDigits.length in 7..15) {
+                out.add("full:$intlDigits")
+            }
+            return
+        }
+
         out.add("full:$digits")
 
-        // Index national-format numbers (without '+') by subscriber digits so e.g. 08031234567 matches +2348031234567
+        // Index national-format numbers (without '+' or '00') by subscriber digits so e.g. 08031234567 matches +2348031234567
         if (!trimmed.startsWith('+')) {
             if (digits.startsWith('0') && digits.length >= 8) {
                 val subscriber = digits.trimStart('0')

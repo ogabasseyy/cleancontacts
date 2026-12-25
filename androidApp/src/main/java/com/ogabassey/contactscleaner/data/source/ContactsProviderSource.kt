@@ -286,7 +286,10 @@ class ContactsProviderSource(
                 val type = cursor.getString(typeIdx)
                 val name = cursor.getString(nameIdx)
                 if (!type.isNullOrBlank()) {
-                    accountTypes[id] = Pair(type, name ?: "")
+                    val existing = accountTypes[id]?.first
+                    if (existing == null || (isReadOnlySyncedAccount(existing) && !isReadOnlySyncedAccount(type))) {
+                        accountTypes[id] = Pair(type, name ?: "")
+                    }
                 }
             }
         }
@@ -323,9 +326,7 @@ class ContactsProviderSource(
             return@withContext emptyList()
         }
 
-        // 2026 Best Practice: Removed unused getContactAccountTypes() call
-        // Account types are fetched atomically in getContactsStreaming() via RawContactsEntity
-        // Only keep contacts that actually exist in the provider result set.
+        val accountTypes = getContactAccountTypes()
         val contactsMap = mutableMapOf<Long, Contact>()
 
         // 2026 Best Practice: Use parameterized queries to prevent SQL injection
@@ -344,12 +345,17 @@ class ContactsProviderSource(
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idIdx)
                 val name = cursor.getString(nameIdx)
+                val accountPair = accountTypes[id]
                 contactsMap[id] = Contact(
                     id = id,
                     name = name,
                     numbers = mutableListOf(),
                     emails = mutableListOf(),
-                    normalizedNumber = null
+                    normalizedNumber = null,
+                    isWhatsApp = id in whatsAppIds,
+                    isTelegram = id in telegramIds,
+                    accountType = accountPair?.first,
+                    accountName = accountPair?.second
                 )
             }
         }
@@ -373,10 +379,10 @@ class ContactsProviderSource(
                 val number = cursor.getString(numIdx)  // RAW number
                 val normalized = cursor.getString(normIdx)
                 contactsMap[id]?.let { contact ->
-                    // Store RAW number for format detection
-                    (contact.numbers as MutableList).add(number ?: "")
-                    // Set normalizedNumber if not already set
-                    if (normalized != null && contact.normalizedNumber == null) {
+                    if (!number.isNullOrBlank()) {
+                        (contact.numbers as MutableList).add(number)
+                    }
+                    if (!normalized.isNullOrBlank() && contact.normalizedNumber == null) {
                         contactsMap[id] = contact.copy(normalizedNumber = normalized)
                     }
                 }
@@ -514,9 +520,9 @@ class ContactsProviderSource(
                             batch.clear()
                         }
                     }
-                    // Reset for new contact
+                    // Reset for new contact — only StructuredName rows may populate currentName
                     currentId = id
-                    currentName = if (data1Idx >= 0) cursor.getString(data1Idx) else null
+                    currentName = null
                     currentNumbers.clear()
                     currentEmails.clear()
                     currentNormalizedNumber = null
@@ -525,12 +531,17 @@ class ContactsProviderSource(
                     currentAccountName = null
                 }
 
-                // 2026 Best Practice: Extract account info from first row of each contact (atomic)
-                if (currentAccountType == null && accountTypeIdx >= 0) {
+                // Prefer editable non-WhatsApp/Telegram account metadata when an aggregated contact
+                // links an editable Google/Local raw contact with a read-only messenger raw contact.
+                if (accountTypeIdx >= 0) {
                     val accType = cursor.getString(accountTypeIdx)
                     if (!accType.isNullOrBlank()) {
-                        currentAccountType = accType
-                        currentAccountName = if (accountNameIdx >= 0) cursor.getString(accountNameIdx) else null
+                        val shouldAssign = currentAccountType == null ||
+                            (isReadOnlySyncedAccount(currentAccountType) && !isReadOnlySyncedAccount(accType))
+                        if (shouldAssign) {
+                            currentAccountType = accType
+                            currentAccountName = if (accountNameIdx >= 0) cursor.getString(accountNameIdx) else null
+                        }
                     }
                 }
 
@@ -773,10 +784,25 @@ class ContactsProviderSource(
                 .withValue(Rules.TYPE, if (linking) Rules.TYPE_KEEP_TOGETHER else Rules.TYPE_AUTOMATIC)
                 .withExpectedCount(1).build()
         }
-        if (linking) journal(raw)
-        if (changes.isNotEmpty()) contentResolver.applyBatch(ContactsContract.AUTHORITY, operations.apply { addAll(changes) })
+        try {
+            if (changes.isNotEmpty()) {
+                contentResolver.applyBatch(ContactsContract.AUTHORITY, operations.apply { addAll(changes) })
+            }
+        } catch (_: OperationApplicationException) {
+            return false
+        } catch (e: RemoteException) {
+            Logger.e("ContactsProviderSource", "RemoteException during changeLinks", e)
+            return false
+        } catch (e: SecurityException) {
+            Logger.e("ContactsProviderSource", "SecurityException during changeLinks", e)
+            return false
+        }
         val after = parents(raw) ?: return false
-        return after.distinct().size == if (linking) 1 else raw.size
+        val succeeded = after.distinct().size == if (linking) 1 else raw.size
+        if (succeeded && linking) {
+            journal(raw)
+        }
+        return succeeded
     }
 
     suspend fun updateMultipleContactNumbers(updates: Map<Long, String>): Boolean = withContext(Dispatchers.IO) {
@@ -892,7 +918,8 @@ class ContactsProviderSource(
                         ContactsContract.Data._ID,
                         ContactsContract.Data.CONTACT_ID,
                         ContactsContract.CommonDataKinds.Phone.NUMBER,
-                        ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER
+                        ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER,
+                        ContactsContract.RawContacts.ACCOUNT_TYPE
                     ),
                     selection,
                     selectionArgs,
@@ -902,6 +929,7 @@ class ContactsProviderSource(
                     val contactIdIdx = cursor.getColumnIndex(ContactsContract.Data.CONTACT_ID)
                     val numberIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
                     val normalizedIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER)
+                    val accountTypeIdx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
 
                     if (dataIdIdx < 0 || contactIdIdx < 0 || numberIdx < 0) {
                         Logger.e(
@@ -912,6 +940,8 @@ class ContactsProviderSource(
                     }
 
                     while (cursor.moveToNext()) {
+                        val accountType = if (accountTypeIdx >= 0) cursor.getString(accountTypeIdx) else null
+                        if (isReadOnlySyncedAccount(accountType)) continue
                         rows.add(
                             PhoneNumberUpdatePlanner.PhoneRow(
                                 dataId = cursor.getLong(dataIdIdx),
@@ -1241,12 +1271,23 @@ class ContactsProviderSource(
     /**
      * Update display names in-place for existing editable contacts (e.g. number-only saved contacts).
      */
-    suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean = withContext(Dispatchers.IO) {
+    suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean {
+        val nonBlank = updates.mapValues { (_, v) -> v.trim().takeIf { it.isNotEmpty() } }
+            .filterValues { it != null }
+        if (nonBlank.isEmpty()) return updates.isEmpty()
+        return restoreContactDisplayNames(nonBlank)
+    }
+
+    /**
+     * Restore or update display names in-place for editable contacts.
+     * Null or blank target names delete StructuredName rows so originally unnamed contacts can be restored.
+     */
+    suspend fun restoreContactDisplayNames(updates: Map<Long, String?>): Boolean = withContext(Dispatchers.IO) {
         if (updates.isEmpty()) return@withContext true
-        if (!hasReadWritePermissions("updateContactDisplayNames")) return@withContext false
+        if (!hasReadWritePermissions("restoreContactDisplayNames")) return@withContext false
 
         try {
-            val rawContactToNewName = LinkedHashMap<Long, String>()
+            val rawContactToNewName = LinkedHashMap<Long, String?>()
 
             for (idChunk in updates.keys.chunked(MAX_PROVIDER_BATCH)) {
                 currentCoroutineContext().ensureActive()
@@ -1274,8 +1315,9 @@ class ContactsProviderSource(
                         val contactId = cursor.getLong(contactIdIdx)
                         val accountType = if (accountTypeIdx >= 0) cursor.getString(accountTypeIdx) else null
                         if (isReadOnlySyncedAccount(accountType)) continue
+                        if (!updates.containsKey(contactId)) continue
 
-                        val targetName = updates[contactId]?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                        val targetName = updates[contactId]?.trim()?.takeIf { it.isNotEmpty() }
                         rawContactToNewName[rawId] = targetName
                     }
                 }
@@ -1318,7 +1360,21 @@ class ContactsProviderSource(
             for ((rawId, newName) in rawContactToNewName) {
                 currentCoroutineContext().ensureActive()
                 val existingDataIds = existingNameDataIdsByRawId[rawId]
-                if (!existingDataIds.isNullOrEmpty()) {
+                if (newName == null) {
+                    if (!existingDataIds.isNullOrEmpty()) {
+                        for (dataId in existingDataIds) {
+                            if (operations.size >= MAX_PROVIDER_BATCH) {
+                                contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
+                                operations.clear()
+                            }
+                            operations.add(
+                                android.content.ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                                    .withSelection("${ContactsContract.Data._ID} = ?", arrayOf(dataId.toString()))
+                                    .build()
+                            )
+                        }
+                    }
+                } else if (!existingDataIds.isNullOrEmpty()) {
                     for (dataId in existingDataIds) {
                         if (operations.size >= MAX_PROVIDER_BATCH) {
                             contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
@@ -1657,7 +1713,7 @@ class ContactsProviderSource(
         assignments: List<BusinessCategoryLabelAssignment>
     ): Int = withContext(Dispatchers.IO) {
         if (assignments.isEmpty()) return@withContext 0
-        if (!hasReadWritePermissions("assignBusinessCategoryLabels")) return@withContext 0
+        if (!hasReadWritePermissions("assignBusinessCategoryLabels")) return@withContext -1
 
         try {
             val rawByContactId = resolveEditableRawContacts(assignments.map { it.contactId })
@@ -1791,13 +1847,13 @@ class ContactsProviderSource(
             throw e
         } catch (e: Exception) {
             Logger.e("ContactsProviderSource", "Error assigning business category labels", e)
-            0
+            -1
         }
     }
 
     /**
      * Prune specified inactive secondary phone numbers while guaranteeing at least one
-     * phone number row remains on every modified contact.
+     * phone number row remains on every modified editable raw contact.
      */
     suspend fun pruneSecondaryNumbers(
         removalsByContactId: Map<Long, List<String>>
@@ -1816,7 +1872,12 @@ class ContactsProviderSource(
                 }
             }
 
-            data class PhoneDataRow(val dataId: Long, val rawNumber: String, val digits: String)
+            data class PhoneDataRow(
+                val dataId: Long,
+                val rawId: Long,
+                val rawNumber: String,
+                val digits: String
+            )
             val phoneRowsByContactId = HashMap<Long, MutableList<PhoneDataRow>>()
 
             for (rawChunk in rawIdToContactId.keys.chunked(MAX_PROVIDER_BATCH)) {
@@ -1849,7 +1910,7 @@ class ContactsProviderSource(
                         val contactId = rawIdToContactId[rawId] ?: continue
                         val num = cursor.getString(numIdx)?.trim().orEmpty()
                         phoneRowsByContactId.getOrPut(contactId) { ArrayList() }
-                            .add(PhoneDataRow(dataId, num, num.extractDigits()))
+                            .add(PhoneDataRow(dataId, rawId, num, num.extractDigits()))
                     }
                 }
             }
@@ -1864,24 +1925,26 @@ class ContactsProviderSource(
                 val targetRawSet = numbersToRemove.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
                 val targetDigitSet = targetRawSet.map { it.extractDigits() }.filter { it.isNotEmpty() }.toSet()
 
-                val (toDelete, toKeep) = rows.partition { row ->
-                    row.rawNumber in targetRawSet || (row.digits.isNotEmpty() && row.digits in targetDigitSet)
-                }
-
-                // Safety invariant: NEVER delete all numbers on a contact
-                if (toDelete.isEmpty() || toKeep.isEmpty()) continue
-
-                for (row in toDelete) {
-                    if (operations.size >= MAX_PROVIDER_BATCH) {
-                        contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
-                        operations.clear()
+                // Enforce per-raw-contact safety so no editable raw contact is stripped of its sole phone number.
+                for ((_, rowsForRaw) in rows.groupBy { it.rawId }) {
+                    if (rowsForRaw.size < 2) continue
+                    val (toDelete, toKeep) = rowsForRaw.partition { row ->
+                        row.rawNumber in targetRawSet || (row.digits.isNotEmpty() && row.digits in targetDigitSet)
                     }
-                    operations.add(
-                        ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
-                            .withSelection("${ContactsContract.Data._ID} = ?", arrayOf(row.dataId.toString()))
-                            .build()
-                    )
-                    anyPruned = true
+                    if (toDelete.isEmpty() || toKeep.isEmpty()) continue
+
+                    for (row in toDelete) {
+                        if (operations.size >= MAX_PROVIDER_BATCH) {
+                            contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
+                            operations.clear()
+                        }
+                        operations.add(
+                            ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                                .withSelection("${ContactsContract.Data._ID} = ?", arrayOf(row.dataId.toString()))
+                                .build()
+                        )
+                        anyPruned = true
+                    }
                 }
             }
 

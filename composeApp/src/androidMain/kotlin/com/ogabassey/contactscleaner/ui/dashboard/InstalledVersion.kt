@@ -8,3 +8,13 @@ internal actual fun installedVersion(): String {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "Unknown"
     }
 }
+
+@androidx.compose.runtime.Composable
+internal actual fun isBetaChannel(): Boolean {
+    val version = installedVersion()
+    return androidx.compose.runtime.remember(version) {
+        version.contains("-beta", ignoreCase = true) ||
+            version.contains("-alpha", ignoreCase = true) ||
+            version.contains("-internal", ignoreCase = true)
+    }
+}

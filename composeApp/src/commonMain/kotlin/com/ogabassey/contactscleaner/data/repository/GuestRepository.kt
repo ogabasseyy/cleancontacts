@@ -61,6 +61,7 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     private val ignored = MutableStateFlow(emptyList<IgnoredContact>())
     private val originals = MutableStateFlow(guestCards())
     private var nextId = 1
+    private var nextSampleContactId = 1000L
 
     private fun visible(): List<Contact> {
         var cards = originals.value.filterNot { card -> ignored.value.any { it.id == card.id.toString() } }
@@ -301,7 +302,22 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     // No native writes, third-party sessions in this fixture.
     override suspend fun refreshContacts(contacts: List<Contact>) = true
     override suspend fun restoreContacts(contacts: List<Contact>) = false
-    override suspend fun saveContacts(contacts: List<Contact>) = false
+    override suspend fun saveContacts(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty()) return true
+        val created = contacts.map { incoming ->
+            val assignedId = nextSampleContactId++
+            incoming.copy(
+                id = assignedId,
+                isWhatsApp = true,
+                accountType = incoming.accountType ?: "com.google",
+                accountName = incoming.accountName ?: "work@example.com",
+                platform_uid = "sample-$assignedId"
+            )
+        }
+        originals.value = originals.value + created
+        publish()
+        return true
+    }
     override suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean {
         if (updates.isEmpty()) return true
         val before = getContactsSnapshotByIds(updates.keys.toList())

@@ -86,11 +86,10 @@ class SensitiveDataDetector(
         }
         
         // 4. LibPhonenumber Validation (Global Fallback)
-        // Try forcing international format check
-        // ⚡ Bolt Optimization: Cache the boolean to avoid redundant method calls
+        // Only run global "ZZ" check when explicitly '+'-prefixed so bare 11-digit Nigerian NINs
+        // starting with '1' or '22x' are not falsely dismissed as foreign international numbers.
         val startsWithPlus = cleanValue.isNotEmpty() && cleanValue[0] == '+'
-        val potentialIntl = if (startsWithPlus) cleanValue else "+$cleanValue"
-        if (phoneNumberHandler.isValidNumber(potentialIntl, "ZZ")) {
+        if (startsWithPlus && phoneNumberHandler.isValidNumber(cleanValue, "ZZ")) {
             return null
         }
 
@@ -146,9 +145,8 @@ class SensitiveDataDetector(
         }
 
         // 6. Check for Nigeria NIN / BVN (The Tricky One)
-        // 2026 Fix: Redundant phone validation removed - already checked at line 62
-        // Bolt Optimization: NIN must be exactly 11 digits and strictly numeric
-        if (digitCount == 11 && letterCount == 0 && otherCount == 0) {
+        // Scoped to NG region so 11-digit UK/CN/BR local phone numbers outside Nigeria are not false-flagged
+        if (region.equals("NG", ignoreCase = true) && digitCount == 11 && letterCount == 0 && otherCount == 0) {
             // ⚡ Bolt Optimization: Fast-path to avoid StringBuilder instantiation.
             // Check if string contains spaces before attempting to remove them.
             val cleanedForNIN = if (cleanValue.contains(' ')) {

@@ -49,7 +49,8 @@ import org.koin.compose.viewmodel.koinViewModel
 fun WhatsAppContactsScreen(
     viewModel: WhatsAppContactsViewModel = koinViewModel(),
     onNavigateBack: () -> Unit,
-    onNavigateToLink: () -> Unit
+    onNavigateToLink: () -> Unit,
+    onNavigateToPaywall: () -> Unit = {}
 ) {
     val state by viewModel.state.collectAsState()
     val selectedTab by viewModel.selectedTab.collectAsState()
@@ -66,8 +67,21 @@ fun WhatsAppContactsScreen(
     val exportPayload by viewModel.exportPayload.collectAsState()
     val saveNamesState by viewModel.saveNamesState.collectAsState()
     val cloudSuiteActionState by viewModel.cloudSuiteActionState.collectAsState()
+    val showPaywall by viewModel.showPaywall.collectAsState()
     val clipboard = LocalClipboardManager.current
     val shareLauncher = rememberShareLauncher()
+
+    LaunchedEffect(showPaywall) {
+        if (showPaywall) {
+            showSaveNamesConfirmDialog = false
+            showNicknameUpgradeDialog = false
+            showBusinessEnrichmentDialog = false
+            showCategoryLabelsDialog = false
+            showDeadNumbersDialog = false
+            viewModel.consumeShowPaywall()
+            onNavigateToPaywall()
+        }
+    }
 
     // Handle export data when available
     LaunchedEffect(exportPayload) {

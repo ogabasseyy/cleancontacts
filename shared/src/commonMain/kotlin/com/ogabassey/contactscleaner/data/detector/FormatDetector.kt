@@ -15,6 +15,10 @@ class FormatDetector(
     private val regionProvider: RegionProvider
 ) {
 
+    fun getDefaultRegionIso(): String {
+        return regionProvider.getRegionIso()
+    }
+
     /**
      * Checks if a number technically works as an international number but is missing the '+' prefix.
      * @param rawNumber The number from the contact (e.g. "23480...", "080...", "+234...")

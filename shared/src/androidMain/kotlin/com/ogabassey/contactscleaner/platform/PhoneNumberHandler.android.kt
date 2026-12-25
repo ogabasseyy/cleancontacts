@@ -47,10 +47,11 @@ actual class PhoneNumberHandler actual constructor() {
     }
 
     actual fun analyzeFormatIssue(rawNumber: String, defaultRegion: String): FormatAnalysis? {
-        if (rawNumber.isBlank()) return null
+        val trimmed = rawNumber.trim()
+        if (trimmed.isEmpty()) return null
 
         // If it already starts with +, it's already international format
-        if (rawNumber.startsWith("+")) return null
+        if (trimmed.startsWith("+")) return null
 
         // ⚡ Bolt Optimization: Single pass character loop
         // Combines first digit check (O(N) search) and digit filtering (O(N) + allocations) into one pass.

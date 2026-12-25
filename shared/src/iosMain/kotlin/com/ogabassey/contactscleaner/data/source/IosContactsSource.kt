@@ -207,7 +207,7 @@ class IosContactsSource {
         val cnPhoneNumbers = cnContact.phoneNumbers as? List<CNLabeledValue> ?: emptyList()
         for (labeledValue in cnPhoneNumbers) {
             val phoneNumber = labeledValue.value as? CNPhoneNumber
-            phoneNumber?.let { phoneNumbers.add(it.stringValue) }
+            phoneNumber?.stringValue?.takeIf { it.isNotBlank() }?.let { phoneNumbers.add(it) }
 
             // 2. Check phone number labels for WhatsApp/Telegram
             val label = labeledValue.label?.lowercase() ?: ""
@@ -221,7 +221,7 @@ class IosContactsSource {
         val cnEmails = cnContact.emailAddresses as? List<CNLabeledValue> ?: emptyList()
         for (labeledValue in cnEmails) {
             // NSString.toString() converts to Kotlin String
-            labeledValue.value?.toString()?.let { emails.add(it) }
+            labeledValue.value?.toString()?.takeIf { it.isNotBlank() }?.let { emails.add(it) }
         }
 
         // 3. Check Instant Message Addresses
@@ -405,9 +405,9 @@ class IosContactsSource {
 
             memScoped {
                 val errorPtr = alloc<ObjCObjectVar<NSError?>>()
-                contactStore.executeSaveRequest(saveRequest, error = errorPtr.ptr)
-                errorPtr.value?.let { error ->
-                    Logger.e("Logger", "Error saving contacts: ${error.localizedDescription}")
+                val saved = contactStore.executeSaveRequest(saveRequest, error = errorPtr.ptr)
+                if (!saved || errorPtr.value != null) {
+                    Logger.e("Logger", "Error saving contacts: ${errorPtr.value?.localizedDescription}")
                     return@withContext false
                 }
             }
@@ -470,9 +470,9 @@ class IosContactsSource {
                 saveRequest.updateContact(mutableContact)
 
                 val saveErrorPtr = alloc<ObjCObjectVar<NSError?>>()
-                contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)
+                val saved = contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)
 
-                saveErrorPtr.value == null
+                saved && saveErrorPtr.value == null
             }
             success
         } catch (e: CancellationException) {
@@ -519,11 +519,11 @@ class IosContactsSource {
 
                 @Suppress("UNCHECKED_CAST")
                 val existingNumbers = cnContact.phoneNumbers as? List<CNLabeledValue> ?: emptyList()
-                if (existingNumbers.isEmpty()) return@memScoped true // No numbers = no-op success
+                if (existingNumbers.isEmpty()) return@memScoped false
 
                 val (updatedNumbers, anyChanged) = mapNormalizedNumbers(existingNumbers, normalizer)
 
-                if (!anyChanged) return@memScoped true // Nothing to update
+                if (!anyChanged) return@memScoped false
 
                 mutableContact.setPhoneNumbers(updatedNumbers)
 
@@ -531,13 +531,11 @@ class IosContactsSource {
                 saveRequest.updateContact(mutableContact)
 
                 val saveErrorPtr = alloc<ObjCObjectVar<NSError?>>()
-                contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)
+                val saved = contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)
 
-                saveErrorPtr.value == null
+                saved && saveErrorPtr.value == null
             }
             success
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -658,7 +656,18 @@ class IosContactsSource {
     /**
      * Update display names in-place for existing iOS contacts by CNContact identifier.
      */
-    suspend fun updateContactDisplayNames(uidToName: Map<String, String>): Boolean = withContext(Dispatchers.IO) {
+    suspend fun updateContactDisplayNames(uidToName: Map<String, String>): Boolean {
+        val nonBlank = uidToName.mapValues { (_, v) -> v.trim().takeIf { it.isNotEmpty() } }
+            .filterValues { it != null }
+        if (nonBlank.isEmpty()) return uidToName.isEmpty()
+        return restoreContactDisplayNames(nonBlank)
+    }
+
+    /**
+     * Restore or update display names in-place for iOS contacts by CNContact identifier.
+     * Null or blank target names clear given/family/middle name fields so originally unnamed contacts can be restored.
+     */
+    suspend fun restoreContactDisplayNames(uidToName: Map<String, String?>): Boolean = withContext(Dispatchers.IO) {
         if (uidToName.isEmpty()) return@withContext true
         if (!ensureWritePermission()) return@withContext false
 
@@ -687,12 +696,19 @@ class IosContactsSource {
                 var queued = 0
                 fetched?.forEach { obj ->
                     val cnContact = obj as? CNContact ?: return@forEach
-                    val newName = uidToName[cnContact.identifier]?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+                    if (!uidToName.containsKey(cnContact.identifier)) return@forEach
+                    val newName = uidToName[cnContact.identifier]?.trim()?.takeIf { it.isNotEmpty() }
                     val mutable = cnContact.mutableCopy() as? CNMutableContact ?: return@forEach
-                    val parts = newName.split(" ", limit = 2)
-                    mutable.setGivenName(parts.getOrNull(0) ?: newName)
-                    mutable.setFamilyName(parts.getOrNull(1) ?: "")
-                    mutable.setMiddleName("")
+                    if (newName == null) {
+                        mutable.setGivenName("")
+                        mutable.setFamilyName("")
+                        mutable.setMiddleName("")
+                    } else {
+                        val parts = newName.split(" ", limit = 2)
+                        mutable.setGivenName(parts.getOrNull(0) ?: newName)
+                        mutable.setFamilyName(parts.getOrNull(1) ?: "")
+                        mutable.setMiddleName("")
+                    }
                     saveRequest.updateContact(mutable)
                     queued++
                 }
@@ -700,8 +716,8 @@ class IosContactsSource {
                 if (queued == 0) return@withContext false
 
                 val saveErrorPtr = alloc<ObjCObjectVar<NSError?>>()
-                contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)
-                if (saveErrorPtr.value != null) {
+                val saved = contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)
+                if (!saved || saveErrorPtr.value != null) {
                     Logger.e("Logger", "Error updating contact names: ${saveErrorPtr.value?.localizedDescription}")
                     return@withContext false
                 }
@@ -770,7 +786,7 @@ class IosContactsSource {
                     @Suppress("UNCHECKED_CAST")
                     val existingEmails = (cnContact.emailAddresses as? List<CNLabeledValue>).orEmpty()
                     val existingEmailSet = existingEmails
-                        .mapNotNull { (it.value as? String)?.trim()?.lowercase() }
+                        .mapNotNull { it.value?.toString()?.trim()?.lowercase()?.takeIf { s -> s.isNotEmpty() } }
                         .toMutableSet()
 
                     val emailToAdd = enrichment.emailToAdd?.trim()?.takeIf { it.isNotEmpty() }
@@ -786,7 +802,7 @@ class IosContactsSource {
                     @Suppress("UNCHECKED_CAST")
                     val existingUrls = (cnContact.urlAddresses as? List<CNLabeledValue>).orEmpty()
                     val existingUrlSet = existingUrls
-                        .mapNotNull { (it.value as? String)?.trim()?.lowercase() }
+                        .mapNotNull { it.value?.toString()?.trim()?.lowercase()?.takeIf { s -> s.isNotEmpty() } }
                         .toMutableSet()
 
                     val addedUrls = ArrayList<CNLabeledValue>()
@@ -832,8 +848,8 @@ class IosContactsSource {
 
                 if (queued > 0) {
                     val saveErrorPtr = alloc<ObjCObjectVar<NSError?>>()
-                    contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)
-                    if (saveErrorPtr.value != null) {
+                    val saved = contactStore.executeSaveRequest(saveRequest, error = saveErrorPtr.ptr)
+                    if (!saved || saveErrorPtr.value != null) {
                         Logger.e("Logger", "Error saving business enrichments: ${saveErrorPtr.value?.localizedDescription}")
                         return@withContext false
                     }
@@ -849,95 +865,108 @@ class IosContactsSource {
     }
 
     /**
-     * Create or reuse native iOS CNGroup labels and assign contacts to them.
+     * Create or reuse native iOS CNGroup labels per container and assign contacts safely.
+     * Container-scoped group creation avoids cross-container and Exchange CNErrorDomain failures.
      */
     suspend fun assignBusinessCategoryLabels(
         labelsByUid: Map<String, Set<String>>
     ): Int = withContext(Dispatchers.IO) {
         if (labelsByUid.isEmpty()) return@withContext 0
-        if (!ensureWritePermission()) return@withContext 0
+        if (!ensureWritePermission()) return@withContext -1
 
         try {
             memScoped {
-                val groupErrPtr = alloc<ObjCObjectVar<NSError?>>()
-                val existingGroupsList = contactStore.groupsMatchingPredicate(null, error = groupErrPtr.ptr)
-                val groupsByLowerName = HashMap<String, CNGroup>()
-                existingGroupsList?.forEach { obj ->
-                    val group = obj as? CNGroup ?: return@forEach
-                    val name = group.name.trim()
-                    if (name.isNotEmpty()) {
-                        groupsByLowerName[name.lowercase()] = group
-                    }
+                val containerErrPtr = alloc<ObjCObjectVar<NSError?>>()
+                val containers = contactStore.containersMatchingPredicate(null, containerErrPtr.ptr)
+                    ?.mapNotNull { it as? CNContainer }
+                    .orEmpty()
+                if (containerErrPtr.value != null || containers.isEmpty()) {
+                    return@withContext -1
                 }
 
-                val desiredLabels = labelsByUid.values.flatten()
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .distinctBy { it.lowercase() }
+                val assignedUids = HashSet<String>()
 
-                val missingLabels = desiredLabels.filter { it.lowercase() !in groupsByLowerName }
-                if (missingLabels.isNotEmpty()) {
-                    val createGroupReq = CNSaveRequest()
-                    for (label in missingLabels) {
-                        val mutableGroup = CNMutableGroup().apply {
-                            setName(label)
+                for (container in containers) {
+                    if (container.type == CNContainerTypeExchange) continue
+
+                    val containerContactPred = CNContact.predicateForContactsInContainerWithIdentifier(container.identifier)
+                    val containerContactsErr = alloc<ObjCObjectVar<NSError?>>()
+                    val containerContacts = contactStore.unifiedContactsMatchingPredicate(
+                        containerContactPred,
+                        keysToFetch = listOf(CNContactIdentifierKey),
+                        error = containerContactsErr.ptr
+                    )?.mapNotNull { it as? CNContact }
+                        ?.filter { it.identifier in labelsByUid }
+                        .orEmpty()
+
+                    if (containerContactsErr.value != null || containerContacts.isEmpty()) continue
+
+                    val groupPred = CNGroup.predicateForGroupsInContainerWithIdentifier(container.identifier)
+                    val groupErrPtr = alloc<ObjCObjectVar<NSError?>>()
+                    val groupsByLowerName = HashMap<String, CNGroup>()
+                    contactStore.groupsMatchingPredicate(groupPred, error = groupErrPtr.ptr)?.forEach { obj ->
+                        val group = obj as? CNGroup ?: return@forEach
+                        val name = group.name.trim()
+                        if (name.isNotEmpty()) {
+                            groupsByLowerName[name.lowercase()] = group
                         }
-                        createGroupReq.addGroup(mutableGroup, toContainerWithIdentifier = null)
                     }
-                    val createErrPtr = alloc<ObjCObjectVar<NSError?>>()
-                    contactStore.executeSaveRequest(createGroupReq, error = createErrPtr.ptr)
-                    if (createErrPtr.value == null) {
-                        val refreshErrPtr = alloc<ObjCObjectVar<NSError?>>()
-                        contactStore.groupsMatchingPredicate(null, error = refreshErrPtr.ptr)?.forEach { obj ->
-                            val group = obj as? CNGroup ?: return@forEach
-                            val name = group.name.trim()
-                            if (name.isNotEmpty()) {
-                                groupsByLowerName[name.lowercase()] = group
+
+                    val neededLabels = containerContacts
+                        .flatMap { labelsByUid[it.identifier].orEmpty() }
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinctBy { it.lowercase() }
+
+                    val missingLabels = neededLabels.filter { it.lowercase() !in groupsByLowerName }
+                    if (missingLabels.isNotEmpty()) {
+                        val createGroupReq = CNSaveRequest()
+                        for (label in missingLabels) {
+                            val mutableGroup = CNMutableGroup().apply { setName(label) }
+                            createGroupReq.addGroup(mutableGroup, toContainerWithIdentifier = container.identifier)
+                        }
+                        val createErrPtr = alloc<ObjCObjectVar<NSError?>>()
+                        val created = contactStore.executeSaveRequest(createGroupReq, error = createErrPtr.ptr)
+                        if (created && createErrPtr.value == null) {
+                            val refreshErrPtr = alloc<ObjCObjectVar<NSError?>>()
+                            contactStore.groupsMatchingPredicate(groupPred, error = refreshErrPtr.ptr)?.forEach { obj ->
+                                val group = obj as? CNGroup ?: return@forEach
+                                val name = group.name.trim()
+                                if (name.isNotEmpty()) {
+                                    groupsByLowerName[name.lowercase()] = group
+                                }
+                            }
+                        } else {
+                            continue
+                        }
+                    }
+
+                    for (cnContact in containerContacts) {
+                        val labels = labelsByUid[cnContact.identifier] ?: continue
+                        val memberReq = CNSaveRequest()
+                        var queuedForContact = false
+                        for (label in labels) {
+                            val group = groupsByLowerName[label.trim().lowercase()] ?: continue
+                            memberReq.addMember(cnContact, toGroup = group)
+                            queuedForContact = true
+                        }
+                        if (queuedForContact) {
+                            val memberErrPtr = alloc<ObjCObjectVar<NSError?>>()
+                            val saved = contactStore.executeSaveRequest(memberReq, error = memberErrPtr.ptr)
+                            if (saved && memberErrPtr.value == null) {
+                                assignedUids.add(cnContact.identifier)
                             }
                         }
                     }
                 }
 
-                val predicate = CNContact.predicateForContactsWithIdentifiers(labelsByUid.keys.toList())
-                val fetchErrPtr = alloc<ObjCObjectVar<NSError?>>()
-                val fetched = contactStore.unifiedContactsMatchingPredicate(
-                    predicate,
-                    keysToFetch = listOf(CNContactIdentifierKey),
-                    error = fetchErrPtr.ptr
-                )
-                if (fetchErrPtr.value != null) return@withContext 0
-
-                val memberReq = CNSaveRequest()
-                var assignedContacts = 0
-                fetched?.forEach { obj ->
-                    val cnContact = obj as? CNContact ?: return@forEach
-                    val labels = labelsByUid[cnContact.identifier] ?: return@forEach
-                    var addedForContact = false
-                    for (label in labels) {
-                        val group = groupsByLowerName[label.trim().lowercase()] ?: continue
-                        memberReq.addMember(cnContact, toGroup = group)
-                        addedForContact = true
-                    }
-                    if (addedForContact) {
-                        assignedContacts++
-                    }
-                }
-
-                if (assignedContacts > 0) {
-                    val memberErrPtr = alloc<ObjCObjectVar<NSError?>>()
-                    contactStore.executeSaveRequest(memberReq, error = memberErrPtr.ptr)
-                    if (memberErrPtr.value != null) {
-                        Logger.e("Logger", "Error assigning iOS contacts to groups: ${memberErrPtr.value?.localizedDescription}")
-                        return@withContext 0
-                    }
-                }
-                assignedContacts
+                assignedUids.size
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Logger.e("Logger", "Error assigning iOS category labels: ${e.message}")
-            0
+            -1
         }
     }
 
@@ -994,8 +1023,8 @@ class IosContactsSource {
                 if (queued == 0) return@withContext false
 
                 val saveErrPtr = alloc<ObjCObjectVar<NSError?>>()
-                contactStore.executeSaveRequest(saveRequest, error = saveErrPtr.ptr)
-                saveErrPtr.value == null
+                val saved = contactStore.executeSaveRequest(saveRequest, error = saveErrPtr.ptr)
+                saved && saveErrPtr.value == null
             }
         } catch (e: CancellationException) {
             throw e
@@ -1064,8 +1093,8 @@ class IosContactsSource {
 
                 if (queued > 0) {
                     val saveErrPtr = alloc<ObjCObjectVar<NSError?>>()
-                    contactStore.executeSaveRequest(saveRequest, error = saveErrPtr.ptr)
-                    if (saveErrPtr.value != null) return@withContext false
+                    val saved = contactStore.executeSaveRequest(saveRequest, error = saveErrPtr.ptr)
+                    if (!saved || saveErrPtr.value != null) return@withContext false
                 }
                 true
             }

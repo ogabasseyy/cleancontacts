@@ -1,6 +1,7 @@
 package com.ogabassey.contactscleaner.domain.usecase
 
 import com.ogabassey.contactscleaner.domain.repository.Snapshot
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.ogabassey.contactscleaner.domain.repository.BackupRepository
@@ -10,9 +11,18 @@ class UndoUseCase(
     private val backupRepository: BackupRepository,
     private val contactRepository: ContactRepository
 ) {
+    private suspend fun getLatestUndoableSnapshot(): Snapshot? {
+        val last = backupRepository.getLastSnapshot()
+        if (last != null && last.actionType in UNDOABLE_ACTION_TYPES) {
+            return last
+        }
+        return backupRepository.getAllSnapshots().first().firstOrNull {
+            it.actionType in UNDOABLE_ACTION_TYPES
+        }
+    }
+
     suspend fun undoLastAction(): Result<String> {
-        val snapshot = backupRepository.getLastSnapshot() ?: return Result.failure(Exception("Nothing to undo"))
-        
+        val snapshot = getLatestUndoableSnapshot() ?: return Result.failure(Exception("Nothing to undo"))
         return undo(snapshot)
     }
 
@@ -61,6 +71,6 @@ class UndoUseCase(
     }
     
     suspend fun hasPendingUndo(): Boolean {
-        return backupRepository.getLastSnapshot()?.let { hasPendingUndoFor(it) } == true
+        return getLatestUndoableSnapshot()?.let { hasPendingUndoFor(it) } == true
     }
 }

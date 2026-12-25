@@ -24,12 +24,14 @@ class JunkDetector(
 
     // 2026 Optimization: O(N) character checks instead of regex engine overhead
 
-    /** Valid phone number chars: digits, whitespace, +, -, parentheses */
+    /** Valid phone number chars: digits, whitespace, +, -, parentheses, dot, dial pauses (, ;), and carrier codes (* #) */
     private fun isValidNumberChar(c: Char): Boolean =
-        c in '0'..'9' || c.isWhitespace() || c == '+' || c == '-' || c == '(' || c == ')'
+        c in '0'..'9' || c.isWhitespace() || c == '+' || c == '-' || c == '(' || c == ')' ||
+            c == '.' || c == ',' || c == ';' || c == '*' || c == '#'
 
-    /** Valid numerical name chars - same as phone number chars */
-    private fun isNumericalNameChar(c: Char): Boolean = isValidNumberChar(c)
+    /** Valid numerical name chars: digits and basic phone punctuation (excluding '.' so "..." stays SYMBOL_NAME) */
+    private fun isNumericalNameChar(c: Char): Boolean =
+        c in '0'..'9' || c.isWhitespace() || c == '+' || c == '-' || c == '(' || c == ')'
 
     fun detectJunk(contacts: List<Contact>): List<JunkContact> {
         val junkContacts = mutableListOf<JunkContact>()
@@ -144,6 +146,7 @@ class JunkDetector(
             if (!hasFancyFont) {
                 if (c == '\uD835' ||
                     (c >= '\u2460' && c <= '\u24FF') || // Enclosed Alphanumerics
+                    (c >= '\uFF10' && c <= '\uFF19') || // Fullwidth Digits 0-9
                     (c >= '\uFF21' && c <= '\uFF3A') || // Fullwidth Latin A-Z
                     (c >= '\uFF41' && c <= '\uFF5A')) { // Fullwidth Latin a-z
                     hasFancyFont = true

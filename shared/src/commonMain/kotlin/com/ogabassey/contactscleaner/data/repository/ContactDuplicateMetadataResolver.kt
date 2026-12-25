@@ -10,14 +10,21 @@ import com.ogabassey.contactscleaner.util.splitAndFilterNotBlank
 
 object ContactDuplicateMetadataResolver {
 
-    fun apply(contacts: List<LocalContact>, duplicateDetector: DuplicateDetector): List<LocalContact> {
+    fun apply(
+        contacts: List<LocalContact>,
+        duplicateDetector: DuplicateDetector,
+        ignoredIds: Set<Long> = emptySet()
+    ): List<LocalContact> {
         if (contacts.isEmpty()) return contacts
 
-        // ⚡ Bolt Optimization: Replace full mapping with a pre-sized ArrayList
-        // and eliminate the secondary O(N) map pass by applying assignments directly.
+        // Exclude read-only synced accounts (WhatsApp/Telegram) and Safe List contacts BEFORE
+        // running DuplicateDetector so synced rows never hijack/poison editable duplicate groups.
         val domainContacts = ArrayList<Contact>(contacts.size)
         for (i in contacts.indices) {
-            domainContacts.add(contacts[i].toDuplicateContact())
+            val entity = contacts[i]
+            if (entity.id in ignoredIds) continue
+            if (WhatsAppNameSyncPlanner.isReadOnlySyncedAccount(entity.accountType)) continue
+            domainContacts.add(entity.toDuplicateContact())
         }
 
         val duplicateGroups = duplicateDetector.detectDuplicates(domainContacts) +
@@ -28,11 +35,13 @@ object ContactDuplicateMetadataResolver {
         val result = ArrayList<LocalContact>(contacts.size)
         for (i in contacts.indices) {
             val contact = contacts[i]
-            val assignment = assignments[contact.id]
+            val isExcluded = contact.id in ignoredIds ||
+                WhatsAppNameSyncPlanner.isReadOnlySyncedAccount(contact.accountType)
+            val assignment = if (isExcluded) null else assignments[contact.id]
             result.add(
                 contact.copy(
                     duplicateType = assignment?.first?.name,
-                    matchingKey = assignment?.second ?: defaultMatchingKey(contact)
+                    matchingKey = if (isExcluded) null else (assignment?.second ?: defaultMatchingKey(contact))
                 )
             )
         }

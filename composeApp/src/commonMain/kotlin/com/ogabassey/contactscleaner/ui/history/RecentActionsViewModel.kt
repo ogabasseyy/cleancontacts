@@ -29,6 +29,9 @@ class RecentActionsViewModel(
     private val _undoState = MutableStateFlow<UndoState>(UndoState.Idle)
     val undoState: StateFlow<UndoState> = _undoState.asStateFlow()
 
+    private val _loadingSnapshotId = MutableStateFlow<Int?>(null)
+    val loadingSnapshotId: StateFlow<Int?> = _loadingSnapshotId.asStateFlow()
+
     init {
         // Cleanup old snapshots on ViewModel init
         viewModelScope.launch {
@@ -38,6 +41,7 @@ class RecentActionsViewModel(
 
     fun undoAction(snapshot: Snapshot, permanent: Boolean = false) {
         viewModelScope.launch {
+            _loadingSnapshotId.value = snapshot.id
             _undoState.value = UndoState.Loading
             try {
                 val result = com.ogabassey.contactscleaner.domain.usecase.UndoUseCase(
@@ -49,12 +53,17 @@ class RecentActionsViewModel(
                     contactRepository.updateScanResultSummary()
                     _undoState.value = UndoState.Success(if (permanent) "Permanently deleted" else "Action undone")
                 } else {
-                    _undoState.value = UndoState.Error(if (permanent) "Could not delete. Check permissions or changed cards." else "Could not undo. Scan again.")
+                    val reason = result.exceptionOrNull()?.message
+                    _undoState.value = UndoState.Error(
+                        reason ?: if (permanent) "Could not delete. Check permissions or changed cards." else "Could not undo. Scan again."
+                    )
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _undoState.value = UndoState.Error(e.message ?: "Unknown error")
+            } finally {
+                _loadingSnapshotId.value = null
             }
         }
     }

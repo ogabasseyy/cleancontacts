@@ -95,7 +95,10 @@ fun ResultsScreen(
     val uiState by viewModel.uiState.collectAsState()
     val scanResult by viewModel.scanResult.collectAsState()
     val allIssuesCount by viewModel.allIssuesCount.collectAsState(initial = 0)
-    val freeActions by viewModel.freeActionsRemaining.collectAsState(initial = 2)
+    val freeActions by viewModel.freeActionsRemaining.collectAsState(
+        initial = com.ogabassey.contactscleaner.domain.repository.UsageRepository.MAX_FREE_ACTIONS
+    )
+    val isPremium by viewModel.isPremium.collectAsState()
 
     // 2026 Best Practice: Pull-to-refresh state for rescan with progress
     val isRefreshing by viewModel.isRefreshing.collectAsState()
@@ -191,49 +194,6 @@ fun ResultsScreen(
             val scanResult = currentResult // Local shadow for smart cast
             val listState = rememberLazyListState()
 
-            // ⚡ Bolt Optimization: Memoize list to prevent reallocation/sorting during animations
-            val sortedIssues = remember(scanResult) {
-                val issues = listOfNotNull(
-                    if (scanResult.junkCount > 0) ResultItem(
-                        "Junk Contacts", scanResult.junkCount, Icons.Default.Error, ErrorNeon, "Contacts with missing or invalid data", ContactType.JUNK
-                    ) else null,
-                    if (scanResult.noNameCount > 0) ResultItem(
-                        "Missing Names", scanResult.noNameCount, Icons.Default.Person, ErrorNeon, "Contacts without a display name", ContactType.JUNK_NO_NAME
-                    ) else null,
-                    if (scanResult.noNumberCount > 0) ResultItem(
-                        "Missing Numbers", scanResult.noNumberCount, Icons.Default.Phone, ErrorNeon, "Contacts without any phone numbers", ContactType.JUNK_NO_NUMBER
-                    ) else null,
-                    if (scanResult.duplicateCount > 0) ResultItem(
-                        "Duplicates", scanResult.duplicateCount, Icons.Default.Person, WarningNeon, "Contacts that appear multiple times", ContactType.DUPLICATE
-                    ) else null,
-                    if (scanResult.invalidCharCount > 0) ResultItem(
-                        "Invalid Characters", scanResult.invalidCharCount, Icons.Default.Warning, ErrorNeon, "Contacts with unusual characters", ContactType.JUNK_INVALID_CHAR
-                    ) else null,
-                    if (scanResult.repetitiveNumberCount > 0) ResultItem(
-                        "Repetitive Numbers", scanResult.repetitiveNumberCount, Icons.Default.Refresh, ErrorNeon, "Numbers with repeating sequences", ContactType.JUNK_REPETITIVE
-                    ) else null,
-                    if (scanResult.symbolNameCount > 0) ResultItem(
-                        "Symbol-only Names", scanResult.symbolNameCount, Icons.Default.Edit, ErrorNeon, "Names consisting only of symbols", ContactType.JUNK_SYMBOL
-                    ) else null,
-                    if (scanResult.numericalNameCount > 0) ResultItem(
-                        "Numerical Names", scanResult.numericalNameCount, Icons.AutoMirrored.Filled.List, ErrorNeon, "Names consisting only of digits", ContactType.JUNK_NUMERICAL_NAME
-                    ) else null,
-                    if (scanResult.emojiNameCount > 0) ResultItem(
-                        "Emoji-only Names", scanResult.emojiNameCount, Icons.Default.Face, ErrorNeon, "Names consisting only of emojis", ContactType.JUNK_EMOJI_NAME
-                    ) else null,
-                    if (scanResult.fancyFontCount > 0) ResultItem(
-                        "Fancy Fonts", scanResult.fancyFontCount, Icons.Default.FontDownload, ErrorNeon, "Stylized or mathematical scripts", ContactType.JUNK_FANCY_FONT
-                    ) else null,
-                    if (scanResult.longNumberCount > 0) ResultItem(
-                        "Long Numbers", scanResult.longNumberCount, Icons.Default.Info, WarningNeon, "Numbers that are unusually long", ContactType.JUNK_LONG_NUMBER
-                    ) else null,
-                    if (scanResult.shortNumberCount > 0) ResultItem(
-                        "Short Numbers", scanResult.shortNumberCount, Icons.Default.Info, WarningNeon, "Numbers that are unusually short", ContactType.JUNK_SHORT_NUMBER
-                    ) else null
-                )
-                issues.sortedBy { it.title }
-            }
-
             val pullToRefreshState = rememberPullToRefreshState()
             val accountsCount by viewModel.accountsCount.collectAsState(initial = 0)
             val accountGroups by viewModel.accountGroups.collectAsState()
@@ -271,6 +231,7 @@ fun ResultsScreen(
             ) {
                 // 2026 Optimization: remember prevents recreating list on every recomposition
                 val sortedIssues = remember(scanResult) {
+                    val effectiveDuplicateCount = maxOf(scanResult.duplicateCount, scanResult.crossAccountDuplicateCount)
                     listOfNotNull(
                         if (scanResult.junkCount > 0) ResultItem(
                             "Junk Contacts", scanResult.junkCount, Icons.Default.Error, ErrorNeon, "Contacts with missing or invalid data", ContactType.JUNK
@@ -281,8 +242,8 @@ fun ResultsScreen(
                         if (scanResult.noNumberCount > 0) ResultItem(
                             "Missing Numbers", scanResult.noNumberCount, Icons.Default.Phone, ErrorNeon, "Contacts without any phone numbers", ContactType.JUNK_NO_NUMBER
                         ) else null,
-                        if (scanResult.duplicateCount > 0) ResultItem(
-                            "Duplicates", scanResult.duplicateCount, Icons.Default.Person, WarningNeon, "Contacts that appear multiple times", ContactType.DUPLICATE
+                        if (effectiveDuplicateCount > 0) ResultItem(
+                            "Duplicates", effectiveDuplicateCount, Icons.Default.Person, WarningNeon, "Contacts that appear multiple times", ContactType.DUPLICATE
                         ) else null,
                         if (scanResult.invalidCharCount > 0) ResultItem(
                             "Invalid Characters", scanResult.invalidCharCount, Icons.Default.Warning, ErrorNeon, "Contacts with unusual characters", ContactType.JUNK_INVALID_CHAR
@@ -332,8 +293,8 @@ fun ResultsScreen(
                             }
                         )
                             
-                            // Trial Actions Pill
-                            if (guest == null && freeActions > 0) {
+                            // Trial Actions Pill (hidden for Pro users)
+                            if (guest == null && !isPremium && freeActions > 0) {
                                 Box(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
                                     Surface(
                                         shape = CircleShape,
@@ -514,6 +475,11 @@ fun ResultsScreen(
                                         actionLabel = "Simulate check"
                                     )
                                 }
+                                item {
+                                    WhatsAppContactsCard(
+                                        onViewContacts = onNavigateToWhatsAppContacts
+                                    )
+                                }
                             } else if (WhatsAppDetectorConfig.isConfigured) {
                                 val cloudConnected = whatsAppState == WhatsAppLinkState.Connected
 
@@ -523,15 +489,28 @@ fun ResultsScreen(
                                             .fillMaxWidth()
                                             .padding(top = 18.dp, bottom = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
                                             "WHATSAPP CLOUD SUITE",
                                             style = MaterialTheme.typography.labelLarge,
                                             color = SecondaryNeon,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.weight(1f)
+                                            fontWeight = FontWeight.Bold
                                         )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = SecondaryNeon.copy(alpha = 0.16f),
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, SecondaryNeon.copy(alpha = 0.45f))
+                                        ) {
+                                            Text(
+                                                "BETA",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SecondaryNeon,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.weight(1f))
 
                                         if (cloudConnected) {
                                             WhatsAppDisconnectButton(
@@ -614,6 +593,32 @@ fun ResultsScreen(
                                         WhatsAppContactsCard(
                                             onViewContacts = onNavigateToWhatsAppContacts
                                         )
+                                    }
+
+                                    if (guest == null) {
+                                        val isIosCloudSyncing = syncState is SyncState.Syncing
+                                        item {
+                                            WhatsAppAccuracyCard(
+                                                state = accuracyState,
+                                                onImproveClick = {
+                                                    whatsAppViewModel?.improveAccuracy(
+                                                        com.ogabassey.contactscleaner.ui.whatsapp.AccuracyCheckMode.FAST_DELTA
+                                                    )
+                                                },
+                                                onFullAuditClick = {
+                                                    whatsAppViewModel?.improveAccuracy(
+                                                        com.ogabassey.contactscleaner.ui.whatsapp.AccuracyCheckMode.FULL_AUDIT
+                                                    )
+                                                },
+                                                enabled = !isIosCloudSyncing,
+                                                idleMessage = if (isIosCloudSyncing) {
+                                                    "Finishing WhatsApp cloud sync before accuracy check"
+                                                } else {
+                                                    "Verify remaining non-WhatsApp & unformatted contacts against WhatsApp Cloud"
+                                                },
+                                                actionLabel = null
+                                            )
+                                        }
                                     }
 
                                     // Show sync progress or WhatsApp breakdown based on sync state

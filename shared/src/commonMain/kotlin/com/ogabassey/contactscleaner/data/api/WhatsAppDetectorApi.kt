@@ -573,13 +573,24 @@ data class WhatsAppContact(
 ) {
     /**
      * Best non-phone-like WhatsApp profile or verified business name.
-     * Prioritizes WhatsApp's self-chosen pushName / verifiedName over raw phone-number placeholders.
+     * Prioritizes verifiedName for Business accounts and requires at least 2 chars with a letter
+     * so single-emoji/punctuation pushNames are never saved as new Junk contacts.
      */
     val preferredWhatsAppName: String?
-        get() = listOf(pushName, verifiedName, name)
-            .firstNotNullOfOrNull { candidate ->
-                candidate?.trim()?.takeIf { it.isNotEmpty() && !isPhoneLikeDisplayName(it) }
+        get() {
+            val ordered = if (isBusiness) {
+                listOf(verifiedName, pushName, name)
+            } else {
+                listOf(pushName, verifiedName, name)
             }
+            return ordered.firstNotNullOfOrNull { candidate ->
+                candidate?.trim()?.takeIf { cleaned ->
+                    cleaned.length >= 2 &&
+                        !isPhoneLikeDisplayName(cleaned) &&
+                        cleaned.any { it.isLetter() }
+                }
+            }
+        }
 
     /**
      * Display name suitable for UI cards and exports.

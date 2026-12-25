@@ -4,6 +4,7 @@ on:
   push:
     branches: [ "main" ]
     paths:
+      - 'VERSION'
       - 'androidApp/**'
       - 'composeApp/**'
       - 'shared/**'
@@ -18,7 +19,7 @@ on:
       track:
         description: 'Play Store track'
         required: true
-        default: 'production'
+        default: 'beta'
         type: choice
         options:
           - alpha
@@ -65,7 +66,8 @@ jobs:
         WHATSAPP_DETECTOR_BASE_URL: ${{ secrets.WHATSAPP_DETECTOR_BASE_URL }}
       run: |
         VERSION_CODE=$((1000 + ${{ github.run_number }}))
-        ./gradlew :androidApp:bundleRelease -PciVersionCode=$VERSION_CODE
+        TRACK="${{ github.event_name == 'push' && 'beta' || github.event.inputs.track || 'beta' }}"
+        ./gradlew :androidApp:bundleRelease -PciVersionCode=$VERSION_CODE -PreleaseChannel="$TRACK"
 
     - name: Verify release optimization
       run: ./scripts/verify-android-release-quality.sh androidApp/build/outputs/bundle/release/androidApp-release.aab
@@ -82,7 +84,7 @@ jobs:
         serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
         packageName: com.ogabassey.contactscleaner
         releaseFiles: androidApp/build/outputs/bundle/release/androidApp-release.aab
-        tracks: ${{ github.event_name == 'push' && 'production' || github.event.inputs.track || 'production' }}
+        tracks: ${{ github.event_name == 'push' && 'beta' || github.event.inputs.track || 'beta' }}
         status: completed
         # Play requires explicit submission from Publishing overview after rejection.
         changesNotSentForReview: 'true'

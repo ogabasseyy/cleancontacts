@@ -41,6 +41,18 @@ actual class PhoneNumberHandler actual constructor() {
         "NE" to CountryRule("227", listOf(8)),  // Niger
         
         // Others
+        "AU" to CountryRule("61", listOf(9)),
+        "ES" to CountryRule("34", listOf(9)),
+        "IT" to CountryRule("39", listOf(9, 10)),
+        "NL" to CountryRule("31", listOf(9)),
+        "SE" to CountryRule("46", listOf(9)),
+        "CH" to CountryRule("41", listOf(9)),
+        "IE" to CountryRule("353", listOf(9)),
+        "MX" to CountryRule("52", listOf(10)),
+        "SG" to CountryRule("65", listOf(8)),
+        "EG" to CountryRule("20", listOf(10)),
+        "TZ" to CountryRule("255", listOf(9)),
+        "UG" to CountryRule("256", listOf(9)),
         "CN" to CountryRule("86", listOf(11)),
         "JP" to CountryRule("81", listOf(10, 11)), // 090...
         "DE" to CountryRule("49", listOf(10, 11)),
@@ -67,6 +79,11 @@ actual class PhoneNumberHandler actual constructor() {
         // 2. If already starts with +, return as is
         if (firstChar == '+') return cleaned
 
+        // 2b. International 00 dialing prefix (e.g. 00447700900123 -> +447700900123)
+        if (cleaned.startsWith("00") && cleaned.length >= 9) {
+            return "+${cleaned.substring(2)}"
+        }
+
         // 3. Handle local format (starting with 0)
         if (firstChar == '0') {
             // NANP (+1) never uses a leading '0' trunk prefix; 11-digit 0[789][01]... is Nigerian (+234)
@@ -77,8 +94,17 @@ actual class PhoneNumberHandler actual constructor() {
             ) {
                 return "+234${cleaned.substring(1)}"
             }
-            val code = countryRules[defaultRegion]?.countryCode ?: "234"
+            val code = countryRules[defaultRegion]?.countryCode ?: return cleaned
             return "+$code${cleaned.substring(1)}"
+        }
+
+        // 3b. Valid 10-digit US/CA NANP local number (e.g. 2025550118 -> +12025550118)
+        if ((defaultRegion == "US" || defaultRegion == "CA") &&
+            cleaned.length == 10 &&
+            cleaned[0] in '2'..'9' &&
+            cleaned[3] in '2'..'9'
+        ) {
+            return "+1$cleaned"
         }
 
         // 4. Fallback: Assume it's already international without +
@@ -181,10 +207,40 @@ actual class PhoneNumberHandler actual constructor() {
 
     // Helper for analysis tool
     actual fun analyzeFormatIssue(rawNumber: String, defaultRegion: String): FormatAnalysis? {
-         // ⚡ Bolt Optimization: Use primitive Char checks instead of startsWith to avoid allocations
-         if (rawNumber.isBlank() || rawNumber[0] == '+') return null
-         val cleanedNumber = rawNumber.extractDigits()
-         
+         val trimmed = rawNumber.trim()
+         if (trimmed.isEmpty() || trimmed[0] == '+') return null
+         val cleanedNumber = trimmed.extractDigits()
+         if (cleanedNumber.length !in 7..15) return null
+
+         // 0. International 00 dialing prefix (e.g. 00 44 7700 900000 -> +447700900000)
+         if (cleanedNumber.startsWith("00") && cleanedNumber.length >= 9) {
+             val withoutIdd = cleanedNumber.substring(2)
+             for ((iso, rule) in countryRules) {
+                 if (withoutIdd.startsWith(rule.countryCode)) {
+                     val localPart = withoutIdd.substring(rule.countryCode.length)
+                     if (localPart.length in rule.nationalNumberLengths) {
+                         return FormatAnalysis(
+                             normalizedNumber = "+$withoutIdd",
+                             countryCode = rule.countryCode.toInt(),
+                             regionCode = iso,
+                             displayCountry = getCountryNameForIso(iso)
+                         )
+                     }
+                 }
+             }
+             return null
+         }
+
+         // Guard valid 10-digit US/CA NANP local numbers so Ohio (220) / Michigan (231) area codes
+         // are never misclassified as Gambia (+220) or Liberia (+231).
+         val isNanp10DigitLocal = (defaultRegion == "US" || defaultRegion == "CA") &&
+             cleanedNumber.length == 10 &&
+             cleanedNumber[0] in '2'..'9' &&
+             cleanedNumber[3] in '2'..'9'
+         if (isNanp10DigitLocal) {
+             return null
+         }
+
          // 1. Missing + check
          for ((iso, rule) in countryRules) {
              if (cleanedNumber.startsWith(rule.countryCode)) {
@@ -199,16 +255,30 @@ actual class PhoneNumberHandler actual constructor() {
                  }
              }
          }
-         // ... (rest of method same) ...
-         // 2. Local numbers (starts with 0)
-         if (cleanedNumber.startsWith("0") && cleanedNumber.length >= 10) {
-            val iso = defaultRegion
-            val code = countryRules[iso]?.countryCode ?: "234"
+
+         // 2. Local numbers (starts with single 0 trunk prefix)
+         if (cleanedNumber.startsWith("0") && !cleanedNumber.startsWith("00") && cleanedNumber.length in 9..12) {
+            // Nigerian 11-digit mobile stored on a US/CA device
+            if ((defaultRegion == "US" || defaultRegion == "CA") &&
+                cleanedNumber.length == 11 &&
+                (cleanedNumber[1] == '7' || cleanedNumber[1] == '8' || cleanedNumber[1] == '9') &&
+                (cleanedNumber[2] == '0' || cleanedNumber[2] == '1')
+            ) {
+                return FormatAnalysis(
+                    normalizedNumber = "+234${cleanedNumber.substring(1)}",
+                    countryCode = 234,
+                    regionCode = "NG",
+                    displayCountry = getCountryNameForIso("NG")
+                )
+            }
+            val rule = countryRules[defaultRegion] ?: return null
+            val localPart = cleanedNumber.substring(1)
+            if (localPart.length !in rule.nationalNumberLengths) return null
             return FormatAnalysis(
-                normalizedNumber = "+$code${cleanedNumber.substring(1)}",
-                countryCode = code.toInt(),
-                regionCode = iso,
-                displayCountry = getCountryNameForIso(iso)
+                normalizedNumber = "+${rule.countryCode}$localPart",
+                countryCode = rule.countryCode.toInt(),
+                regionCode = defaultRegion,
+                displayCountry = getCountryNameForIso(defaultRegion)
             )
          }
          return null

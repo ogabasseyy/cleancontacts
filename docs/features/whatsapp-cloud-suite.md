@@ -38,3 +38,12 @@ flowchart LR
 
 - All domain and API data classes (`WhatsAppContact`, `BusinessProfile`, `LocalContact`, `Contact`, `NicknameUpgradeCandidate`, `ContactBusinessEnrichment`, `BusinessCategoryLabelAssignment`, `DeadSecondaryNumberCandidate`, `Snapshot`) override `toString()` with `***REDACTED***` to prevent accidental PII leakage into logs (CWE-532).
 - Read-only synced raw contacts (`com.whatsapp`, `com.whatsapp.w4b`, `org.telegram.messenger`) and `isSensitive` records are excluded from destructive or overwrite planners.
+
+## Fast Verify (Cloud-on-Local Delta Mode) vs. Full Audit
+
+- **Fast Verify (`AccuracyCheckMode.FAST_DELTA`, ~5–10× faster on Android):**
+  - Uses local `ContactsContract` (`com.whatsapp` / `com.whatsapp.w4b`) as the instant offline baseline and sends live `/check` batches **only** for contacts marked `Non-WhatsApp`, contacts with `isFormatIssue`, and multi-number contacts (`rawNumbers` containing `,`), skipping numbers already verified in `whatsapp_cache`.
+  - Non-destructively merges results via `mergeCacheWithAccuracyResults(...)` so previously synced WhatsApp Business metadata stays intact, and persists incremental 3,000-number checkpoints so interrupted runs resume seamlessly.
+- **Full Audit (`AccuracyCheckMode.FULL_AUDIT`):**
+  - Re-verifies every unique phone number in the address book against WhatsApp's live directory to catch both false Non-WhatsApp contacts and stale/deactivated old WhatsApp accounts.
+

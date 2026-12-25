@@ -1121,6 +1121,31 @@ class IosContactRepository(
         }
     }
 
+    override suspend fun getDeltaPhoneNumbersForWhatsAppAccuracy(
+        alreadyVerifiedDigits: Set<String>
+    ): List<String> = withContext(Dispatchers.Default) {
+        val numbers = LinkedHashSet<String>()
+        val batchSize = 1000
+        val totalContacts = contactDao.countTotal()
+        var offset = 0
+
+        while (offset < totalContacts) {
+            val batch = contactDao.getContactsBatch(batchSize, offset)
+            if (batch.isEmpty()) break
+            numbers.addAll(
+                WhatsAppAccuracyMatcher.extractDeltaPhoneNumbersForFastCheck(
+                    contacts = batch,
+                    alreadyVerifiedDigits = alreadyVerifiedDigits
+                ) { raw ->
+                    formatDetector.normalizeToE164(raw)
+                }
+            )
+            offset += batchSize
+        }
+
+        numbers.toList()
+    }
+
     override suspend fun applyWhatsAppAccuracyResults(results: Map<String, Boolean>): Int = withContext(Dispatchers.Default) {
         if (results.isEmpty()) return@withContext 0
 

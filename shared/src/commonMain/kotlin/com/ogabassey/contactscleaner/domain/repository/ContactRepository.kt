@@ -179,6 +179,15 @@ interface ContactRepository {
     suspend fun getUniquePhoneNumbersForWhatsAppAccuracy(): List<String>
 
     /**
+     * Fast delta mode: get unique checkable phone numbers only for contacts currently marked
+     * Non-WhatsApp, contacts with format issues, and multi-number contacts, excluding
+     * numbers already verified in [alreadyVerifiedDigits].
+     */
+    suspend fun getDeltaPhoneNumbersForWhatsAppAccuracy(
+        alreadyVerifiedDigits: Set<String> = emptySet()
+    ): List<String> = getUniquePhoneNumbersForWhatsAppAccuracy().filterNot { it in alreadyVerifiedDigits }
+
+    /**
      * Apply explicit WhatsApp number-check results to local contact flags.
      *
      * @return Number of contacts whose WhatsApp flag changed.

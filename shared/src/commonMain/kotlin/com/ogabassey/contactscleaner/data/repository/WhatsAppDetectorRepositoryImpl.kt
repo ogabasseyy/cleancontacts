@@ -80,9 +80,10 @@ class WhatsAppDetectorRepositoryImpl(
             return@flow
         }
 
-        // 2026 Fix: Match VPS validation limit so large local address books finish in minutes, not hours.
+        // 2026 Speed Optimization: 1,000-number batches with 200ms inter-batch pacing
+        // (each USync HTTP round-trip already takes ~400-600ms, keeping safe ~700ms cadence without 35s of idle sleep)
         val effectiveBatchSize = batchSize.coerceIn(10, 1000)
-        val delayMs = 750L
+        val delayMs = 200L
         val allResults = mutableMapOf<String, Boolean>()
         var whatsappCount = 0
 
@@ -97,8 +98,10 @@ class WhatsAppDetectorRepositoryImpl(
                 return@flow
             }
 
+            val batchMap = LinkedHashMap<String, Boolean>(response.results.size)
             for (result in response.results) {
                 allResults[result.number] = result.hasWhatsApp
+                batchMap[result.number] = result.hasWhatsApp
                 if (result.hasWhatsApp) whatsappCount++
             }
 
@@ -106,7 +109,8 @@ class WhatsAppDetectorRepositoryImpl(
             emit(WhatsAppCheckProgress.InProgress(
                 checked = checkedCount,
                 total = numbers.size,
-                whatsappCount = whatsappCount
+                whatsappCount = whatsappCount,
+                latestBatchResults = batchMap
             ))
 
             // Rate limiting between batches
@@ -362,6 +366,43 @@ class WhatsAppDetectorRepositoryImpl(
                 lastSynced = now
             )
         }
+        val businessCount = entries.count { it.hasWhatsApp && it.isBusiness }
+        val personalCount = entries.count { it.hasWhatsApp && !it.isBusiness }
+        val meta = WhatsAppCacheMeta(
+            key = "sync_status",
+            lastFullSync = now,
+            totalCount = businessCount + personalCount,
+            businessCount = businessCount,
+            personalCount = personalCount,
+            syncInProgress = false
+        )
+        dao.replaceAllEntries(entries, meta)
+    }
+
+    override suspend fun mergeCacheWithAccuracyResults(results: Map<String, Boolean>) = withContext(Dispatchers.Default) {
+        val dao = cacheDao ?: return@withContext
+        if (results.isEmpty()) return@withContext
+        val now = Clock.System.now().toEpochMilliseconds()
+
+        val mergedByDigits = LinkedHashMap<String, WhatsAppCacheEntry>()
+        for (existing in dao.getAllEntries()) {
+            mergedByDigits[existing.normalizedNumber] = existing
+        }
+
+        for ((number, hasWhatsApp) in results) {
+            val normalizedNumber = number.extractDigits()
+            if (normalizedNumber.length in 8..15) {
+                val existing = mergedByDigits[normalizedNumber]
+                mergedByDigits[normalizedNumber] = WhatsAppCacheEntry(
+                    normalizedNumber = normalizedNumber,
+                    hasWhatsApp = hasWhatsApp,
+                    isBusiness = hasWhatsApp && (existing?.isBusiness == true),
+                    lastSynced = now
+                )
+            }
+        }
+
+        val entries = mergedByDigits.values.toList()
         val businessCount = entries.count { it.hasWhatsApp && it.isBusiness }
         val personalCount = entries.count { it.hasWhatsApp && !it.isBusiness }
         val meta = WhatsAppCacheMeta(

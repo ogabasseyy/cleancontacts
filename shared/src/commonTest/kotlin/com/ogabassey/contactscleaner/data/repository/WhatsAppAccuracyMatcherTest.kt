@@ -115,10 +115,42 @@ class WhatsAppAccuracyMatcherTest {
         assertEquals(false, updated[1].isWhatsApp)
     }
 
+    @Test
+    fun fastDeltaExtractionSkipsSingleNumberConfirmedWhatsAppAndAlreadyCachedDigits() {
+        val contacts = listOf(
+            // 1. Single-number confirmed WhatsApp contact (no format issue) -> SKIPPED in Fast Verify!
+            contact(id = 1, rawNumbers = "+234 801 111 1111", isWhatsApp = true),
+            // 2. Non-WhatsApp contact -> INCLUDED to rescue false negatives!
+            contact(id = 2, rawNumbers = "+234 802 222 2222", isWhatsApp = false),
+            // 3. Confirmed WhatsApp contact WITH format issue -> INCLUDED!
+            contact(id = 3, rawNumbers = "2348033333333", isWhatsApp = true, isFormatIssue = true),
+            // 4. Multi-number WhatsApp contact -> INCLUDED (only unverified secondary number extracted)!
+            contact(id = 4, rawNumbers = "+234 804 444 4444, +234 805 555 5555", isWhatsApp = true),
+            // 5. Non-WhatsApp contact ALREADY verified in cache -> SKIPPED!
+            contact(id = 5, rawNumbers = "+234 806 666 6666", isWhatsApp = false),
+            // 6. Read-only com.whatsapp raw contact -> SKIPPED!
+            contact(id = 6, rawNumbers = "+234 807 777 7777", isWhatsApp = false, accountType = "com.whatsapp")
+        )
+
+        val alreadyVerified = setOf("2348044444444", "2348066666666")
+
+        val deltaNumbers = WhatsAppAccuracyMatcher.extractDeltaPhoneNumbersForFastCheck(
+            contacts = contacts,
+            alreadyVerifiedDigits = alreadyVerified
+        )
+
+        assertEquals(
+            listOf("2348022222222", "2348033333333", "2348055555555"),
+            deltaNumbers
+        )
+    }
+
     private fun contact(
         id: Long,
         rawNumbers: String,
-        isWhatsApp: Boolean = false
+        isWhatsApp: Boolean = false,
+        isFormatIssue: Boolean = false,
+        accountType: String? = "Local"
     ) = LocalContact(
         id = id,
         displayName = "Contact $id",
@@ -127,12 +159,12 @@ class WhatsAppAccuracyMatcherTest {
         rawEmails = "",
         isWhatsApp = isWhatsApp,
         isTelegram = false,
-        accountType = "Local",
+        accountType = accountType,
         accountName = null,
         isJunk = false,
         junkType = null,
         duplicateType = null,
-        isFormatIssue = false,
+        isFormatIssue = isFormatIssue,
         detectedRegion = null,
         isSensitive = false,
         sensitiveDescription = null,

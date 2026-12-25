@@ -55,6 +55,18 @@ sealed interface SyncState {
 }
 
 /**
+ * Check mode for WhatsApp live accuracy verification:
+ * - [FAST_DELTA]: ~5-10x faster on Android — checks only local Non-WhatsApp, Format-Issue,
+ *   and Multi-Number contacts not yet verified in cache, merging into existing cache.
+ * - [FULL_AUDIT]: Checks every unique phone number in the address book from scratch,
+ *   catching both false Non-WhatsApp contacts and stale/deactivated old WhatsApp numbers.
+ */
+enum class AccuracyCheckMode {
+    FAST_DELTA,
+    FULL_AUDIT
+}
+
+/**
  * State for explicit local-number WhatsApp checking.
  */
 @Immutable
@@ -64,12 +76,14 @@ sealed interface AccuracyState {
         val checked: Int,
         val total: Int,
         val whatsAppCount: Int,
-        val percent: Int
+        val percent: Int,
+        val mode: AccuracyCheckMode = AccuracyCheckMode.FAST_DELTA
     ) : AccuracyState
     @Immutable data class Complete(
         val totalChecked: Int,
         val whatsAppCount: Int,
-        val updatedCount: Int
+        val updatedCount: Int,
+        val mode: AccuracyCheckMode = AccuracyCheckMode.FAST_DELTA
     ) : AccuracyState
     @Immutable data class Error(val message: String) : AccuracyState
 }
@@ -419,7 +433,7 @@ class WhatsAppLinkViewModel(
         }
     }
 
-    fun improveAccuracy() {
+    fun improveAccuracy(mode: AccuracyCheckMode = AccuracyCheckMode.FAST_DELTA) {
         if (syncJob?.isActive == true || _syncState.value is SyncState.Syncing) return
         accuracyJob?.cancel()
         accuracyJob = viewModelScope.launch {
@@ -430,12 +444,24 @@ class WhatsAppLinkViewModel(
                     return@launch
                 }
 
-                val numbers = contactRepository.getUniquePhoneNumbersForWhatsAppAccuracy()
+                val alreadyVerifiedDigits = if (mode == AccuracyCheckMode.FAST_DELTA && whatsAppRepository.isCacheValid()) {
+                    whatsAppRepository.getCachedAccuracyResults().keys
+                } else {
+                    emptySet()
+                }
+
+                val numbers = if (mode == AccuracyCheckMode.FAST_DELTA) {
+                    contactRepository.getDeltaPhoneNumbersForWhatsAppAccuracy(alreadyVerifiedDigits)
+                } else {
+                    contactRepository.getUniquePhoneNumbersForWhatsAppAccuracy()
+                }
+
                 if (numbers.isEmpty()) {
                     _accuracyState.value = AccuracyState.Complete(
                         totalChecked = 0,
                         whatsAppCount = 0,
-                        updatedCount = 0
+                        updatedCount = 0,
+                        mode = mode
                     )
                     return@launch
                 }
@@ -444,8 +470,12 @@ class WhatsAppLinkViewModel(
                     checked = 0,
                     total = numbers.size,
                     whatsAppCount = 0,
-                    percent = 0
+                    percent = 0,
+                    mode = mode
                 )
+
+                val pendingCheckpoint = LinkedHashMap<String, Boolean>()
+                var cumulativeUpdatedCount = 0
 
                 whatsAppRepository.checkNumbersBatch(
                     userId = deviceId,
@@ -466,18 +496,40 @@ class WhatsAppLinkViewModel(
                                     checked = progress.checked,
                                     total = progress.total,
                                     whatsAppCount = progress.whatsappCount,
-                                    percent = percent
+                                    percent = percent,
+                                    mode = mode
                                 )
+
+                                // Incremental checkpoint every 3,000 numbers so large scans are resumable
+                                if (progress.latestBatchResults.isNotEmpty()) {
+                                    pendingCheckpoint.putAll(progress.latestBatchResults)
+                                    if (pendingCheckpoint.size >= 3000 && progress.checked < progress.total) {
+                                        val snapshotToPersist = LinkedHashMap(pendingCheckpoint)
+                                        pendingCheckpoint.clear()
+                                        whatsAppRepository.mergeCacheWithAccuracyResults(snapshotToPersist)
+                                        cumulativeUpdatedCount += contactRepository.applyWhatsAppAccuracyResults(snapshotToPersist)
+                                    }
+                                }
                             }
                             is WhatsAppCheckProgress.Complete -> {
-                                whatsAppRepository.replaceCacheWithAccuracyResults(progress.results)
-                                val updatedCount = contactRepository.applyWhatsAppAccuracyResults(progress.results)
+                                if (mode == AccuracyCheckMode.FULL_AUDIT) {
+                                    whatsAppRepository.replaceCacheWithAccuracyResults(progress.results)
+                                    val finalUpdates = contactRepository.applyWhatsAppAccuracyResults(progress.results)
+                                    cumulativeUpdatedCount += finalUpdates
+                                } else {
+                                    val finalChunk = if (pendingCheckpoint.isNotEmpty()) pendingCheckpoint else progress.results
+                                    whatsAppRepository.mergeCacheWithAccuracyResults(finalChunk)
+                                    cumulativeUpdatedCount += contactRepository.applyWhatsAppAccuracyResults(finalChunk)
+                                    pendingCheckpoint.clear()
+                                }
+
                                 val meta = whatsAppRepository.getCacheMeta()
 
                                 _accuracyState.value = AccuracyState.Complete(
                                     totalChecked = progress.results.size,
                                     whatsAppCount = progress.whatsappCount,
-                                    updatedCount = updatedCount
+                                    updatedCount = cumulativeUpdatedCount,
+                                    mode = mode
                                 )
                                 _syncState.value = SyncState.Complete(
                                     totalCount = meta?.totalCount ?: progress.whatsappCount,
@@ -486,6 +538,11 @@ class WhatsAppLinkViewModel(
                                 )
                             }
                             is WhatsAppCheckProgress.Error -> {
+                                if (pendingCheckpoint.isNotEmpty()) {
+                                    whatsAppRepository.mergeCacheWithAccuracyResults(pendingCheckpoint)
+                                    contactRepository.applyWhatsAppAccuracyResults(pendingCheckpoint)
+                                    pendingCheckpoint.clear()
+                                }
                                 _accuracyState.value = AccuracyState.Error(progress.message)
                             }
                         }

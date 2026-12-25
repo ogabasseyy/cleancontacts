@@ -7,6 +7,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -445,8 +446,9 @@ fun WhatsAppAccuracyCard(
     state: AccuracyState,
     onImproveClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onFullAuditClick: (() -> Unit)? = null,
     enabled: Boolean = true,
-    idleMessage: String = "Checks local phone numbers against WhatsApp",
+    idleMessage: String = "Fast-checks Non-WhatsApp, unformatted & multi-number contacts (~5× faster)",
     actionLabel: String? = null
 ) {
     Surface(
@@ -470,7 +472,7 @@ fun WhatsAppAccuracyCard(
                     Icon(
                         imageVector = when (state) {
                             is AccuracyState.Complete -> Icons.Default.Verified
-                            else -> Icons.Default.GpsFixed
+                            else -> Icons.Default.Bolt
                         },
                         contentDescription = null,
                         tint = SecondaryNeon,
@@ -500,6 +502,7 @@ fun WhatsAppAccuracyCard(
 
             when (state) {
                 is AccuracyState.Checking -> {
+                    val modeBadge = if (state.mode == AccuracyCheckMode.FAST_DELTA) "Fast Delta Check" else "Full Audit"
                     LinearProgressIndicator(
                         progress = { state.percent / 100f },
                         color = SecondaryNeon,
@@ -508,7 +511,7 @@ fun WhatsAppAccuracyCard(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        "${state.checked.formatWithCommas()} of ${state.total.formatWithCommas()} checked",
+                        "$modeBadge • ${state.checked.formatWithCommas()} of ${state.total.formatWithCommas()} (${state.percent}%)",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextMedium
                     )
@@ -518,42 +521,70 @@ fun WhatsAppAccuracyCard(
                     val resolvedLabel = when {
                         isSyncWaiting -> "Syncing Cloud Contacts..."
                         actionLabel != null -> actionLabel
-                        state is AccuracyState.Complete -> "Run Again"
-                        else -> "Improve Accuracy"
+                        state is AccuracyState.Complete -> "Fast Verify"
+                        else -> "Fast Verify"
                     }
                     val buttonIcon = when {
                         actionLabel != null && actionLabel.contains("Link", ignoreCase = true) -> Icons.Default.CloudSync
-                        state is AccuracyState.Complete -> Icons.Default.Refresh
-                        else -> Icons.Default.GpsFixed
+                        state is AccuracyState.Complete -> Icons.Default.Bolt
+                        else -> Icons.Default.Bolt
                     }
-                    Button(
-                        onClick = onImproveClick,
-                        enabled = enabled && state !is AccuracyState.Checking,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SecondaryNeon,
-                            contentColor = SpaceBlack
-                        ),
-                        shape = RoundedCornerShape(8.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isSyncWaiting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = TextMedium
-                            )
-                        } else {
-                            Icon(
-                                imageVector = buttonIcon,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                        Button(
+                            onClick = onImproveClick,
+                            enabled = enabled && state !is AccuracyState.Checking,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SecondaryNeon,
+                                contentColor = SpaceBlack
+                            ),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            if (isSyncWaiting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = TextMedium
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = buttonIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                resolvedLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            resolvedLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
-                        )
+
+                        if (!isSyncWaiting && onFullAuditClick != null) {
+                            OutlinedButton(
+                                onClick = onFullAuditClick,
+                                enabled = enabled && state !is AccuracyState.Checking,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, SecondaryNeon.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.GpsFixed,
+                                    contentDescription = null,
+                                    tint = SecondaryNeon,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    "Full Audit",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = SecondaryNeon,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -565,9 +596,16 @@ private fun accuracyMessage(state: AccuracyState, idleMessage: String): String {
     return when (state) {
         is AccuracyState.Idle -> idleMessage
         is AccuracyState.Checking ->
-            "${state.whatsAppCount.formatWithCommas()} WhatsApp numbers found"
-        is AccuracyState.Complete ->
-            "${state.whatsAppCount.formatWithCommas()} WhatsApp numbers found from ${state.totalChecked.formatWithCommas()} checked"
+            "${state.whatsAppCount.formatWithCommas()} active WhatsApp numbers verified so far"
+        is AccuracyState.Complete -> {
+            if (state.totalChecked == 0) {
+                "All Non-WhatsApp & unformatted contacts are already verified!"
+            } else if (state.mode == AccuracyCheckMode.FAST_DELTA) {
+                "Fast check verified ${state.totalChecked.formatWithCommas()} numbers • ${state.whatsAppCount.formatWithCommas()} active on WhatsApp (${state.updatedCount.formatWithCommas()} updated)"
+            } else {
+                "Full audit checked ${state.totalChecked.formatWithCommas()} numbers • ${state.whatsAppCount.formatWithCommas()} active on WhatsApp (${state.updatedCount.formatWithCommas()} updated)"
+            }
+        }
         is AccuracyState.Error -> state.message
     }
 }

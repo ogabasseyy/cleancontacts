@@ -578,12 +578,21 @@ fun ResultsScreen(
                                     item {
                                         WhatsAppAccuracyCard(
                                             state = accuracyState,
-                                            onImproveClick = { whatsAppViewModel?.improveAccuracy() },
+                                            onImproveClick = {
+                                                whatsAppViewModel?.improveAccuracy(
+                                                    com.ogabassey.contactscleaner.ui.whatsapp.AccuracyCheckMode.FAST_DELTA
+                                                )
+                                            },
+                                            onFullAuditClick = {
+                                                whatsAppViewModel?.improveAccuracy(
+                                                    com.ogabassey.contactscleaner.ui.whatsapp.AccuracyCheckMode.FULL_AUDIT
+                                                )
+                                            },
                                             enabled = !isCloudSyncing,
                                             idleMessage = if (isCloudSyncing) {
                                                 "Finishing WhatsApp cloud sync before accuracy check"
                                             } else {
-                                                "Verify local & unformatted phone numbers against WhatsApp"
+                                                "Fast-checks Non-WhatsApp, unformatted & multi-number contacts (~5× faster)"
                                             },
                                             actionLabel = null
                                         )

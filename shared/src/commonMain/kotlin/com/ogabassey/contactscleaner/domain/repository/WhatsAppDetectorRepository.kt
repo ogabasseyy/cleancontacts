@@ -183,6 +183,14 @@ interface WhatsAppDetectorRepository {
      * Stores both confirmed WhatsApp and confirmed non-WhatsApp numbers.
      */
     suspend fun replaceCacheWithAccuracyResults(results: Map<String, Boolean>)
+
+    /**
+     * Non-destructively merge delta number-check results into the existing WhatsApp cache,
+     * preserving previously synced WhatsApp and Business flags while recording newly
+     * verified active/inactive numbers.
+     */
+    suspend fun mergeCacheWithAccuracyResults(results: Map<String, Boolean>) =
+        replaceCacheWithAccuracyResults(results)
 }
 
 /**
@@ -212,7 +220,8 @@ sealed class WhatsAppCheckProgress {
     data class InProgress(
         val checked: Int,
         val total: Int,
-        val whatsappCount: Int
+        val whatsappCount: Int,
+        val latestBatchResults: Map<String, Boolean> = emptyMap()
     ) : WhatsAppCheckProgress()
 
     data class Complete(

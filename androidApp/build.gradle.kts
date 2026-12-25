@@ -39,7 +39,11 @@ val baseAppVersion = providers.fileContents(rootProject.layout.projectDirectory.
 
 android {
     namespace = "com.ogabassey.contactscleaner"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.ogabassey.contactscleaner"
@@ -152,8 +156,7 @@ dependencies {
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
 
-    // Navigation
-    implementation(libs.androidx.navigation.compose)
+    // Serialization
     implementation(libs.kotlinx.serialization.json)
 
     // Coroutines
@@ -174,12 +177,7 @@ dependencies {
     // Room Persistence - runtime only, KSP is handled by :shared module
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
-    implementation(libs.androidx.room.paging)
-    // Note: Room compiler KSP removed - :shared generates DAO implementations
-
-    // Paging 3
-    implementation(libs.androidx.paging.runtime)
-    implementation(libs.androidx.paging.compose)
+    // Note: Room compiler KSP and multiplatform Paging 3 are handled by :shared and :composeApp
 
     // WorkManager
     implementation(libs.androidx.work.runtime.ktx)
@@ -197,9 +195,6 @@ dependencies {
     
     // Format Detection
     implementation(libs.libphonenumber)
-
-    // DataStore Persistence
-    implementation(libs.androidx.datastore.preferences)
 
     // Note: protobuf-bom removed - it overrides force() directives
     // Protobuf security pins handled via resolutionStrategy.force() in root build.gradle.kts

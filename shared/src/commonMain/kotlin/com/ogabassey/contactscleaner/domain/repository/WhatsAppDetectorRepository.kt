@@ -2,7 +2,6 @@ package com.ogabassey.contactscleaner.domain.repository
 
 import com.ogabassey.contactscleaner.data.api.BatchCheckResponse
 import com.ogabassey.contactscleaner.data.api.NumberCheckResult
-import com.ogabassey.contactscleaner.data.api.PairingEvent
 import com.ogabassey.contactscleaner.data.api.SessionStatus
 import com.ogabassey.contactscleaner.data.api.WhatsAppContactsResponse
 import com.ogabassey.contactscleaner.data.db.entity.WhatsAppCacheMeta
@@ -69,16 +68,6 @@ interface WhatsAppDetectorRepository {
      * @return Flow emitting progress updates and final results
      */
     fun checkNumbersBatch(userId: String, numbers: List<String>, batchSize: Int = 50): Flow<WhatsAppCheckProgress>
-
-    /**
-     * Connect via WebSocket for real-time pairing events.
-     * Provides instant notifications instead of polling.
-     *
-     * @param userId Unique identifier for the user's session
-     * @param phoneNumber User's phone number in international format
-     * @return Flow emitting pairing events (code, connected, error)
-     */
-    fun connectForPairing(userId: String, phoneNumber: String): Flow<PairingEvent>
 
     /**
      * Get all WhatsApp contacts with business detection.

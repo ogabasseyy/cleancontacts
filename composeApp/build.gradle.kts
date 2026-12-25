@@ -11,11 +11,20 @@ kotlin {
     // 2026 Kotlin KMP: use the current Android target DSL
     android {
         namespace = "com.ogabassey.contactscleaner.composeapp"
-        compileSdk = 37
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = 26
         withHostTest {}
         // Required for CMP resources with AGP 9 KMP library plugin (CMP-9547)
         androidResources { enable = true }
+    }
+
+    // 2026 Best Practice: Suppress expect/actual beta warning across all targets
+    compilerOptions {
+        freeCompilerArgs.add("-Xexpect-actual-classes")
     }
 
     // iOS targets with 2026 Best Practice compiler flags
@@ -30,37 +39,23 @@ kotlin {
         }
     }
 
-    // 2026 Best Practice: Suppress expect/actual beta warning
-    targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget> {
-        compilations.all {
-            compileTaskProvider.configure {
-                compilerOptions {
-                    freeCompilerArgs.add("-Xexpect-actual-classes")
-                }
-            }
-        }
-    }
-
     sourceSets {
         commonMain.dependencies {
             // Shared module
             implementation(project(":shared"))
 
-            // Compose Multiplatform
-            @Suppress("DEPRECATION")
-            implementation(compose.components.resources)
-            @Suppress("DEPRECATION")
-            implementation(compose.runtime)
-            @Suppress("DEPRECATION")
-            implementation(compose.foundation)
-            @Suppress("DEPRECATION")
-            implementation(compose.material3)
-            @Suppress("DEPRECATION")
-            implementation(compose.materialIconsExtended)
-            @Suppress("DEPRECATION")
-            implementation(compose.ui)
-            @Suppress("DEPRECATION")
-            implementation(compose.components.uiToolingPreview)
+            // Compose Multiplatform (explicit Maven coordinates)
+            implementation(libs.compose.components.resources)
+            implementation(libs.compose.runtime)
+            implementation(libs.compose.foundation)
+            implementation(libs.compose.material3)
+            implementation(libs.compose.material.icons.core)
+            implementation(libs.compose.ui)
+            implementation(libs.compose.ui.tooling.preview)
+
+            // Paging KMP
+            implementation(libs.androidx.paging.common)
+            implementation(libs.androidx.paging.compose)
 
             // Navigation - JetBrains Compose Multiplatform version
             implementation(libs.navigation.compose.multiplatform)
@@ -93,8 +88,7 @@ kotlin {
 
         androidMain.dependencies {
             // Android-specific Compose
-            @Suppress("DEPRECATION")
-            implementation(compose.preview)
+            implementation(libs.compose.ui.tooling.preview)
             implementation(libs.androidx.activity.compose)
 
             // Accompanist Permissions
@@ -102,9 +96,6 @@ kotlin {
 
             // Android Koin
             implementation(libs.koin.android)
-
-            // Android Paging
-            implementation(libs.androidx.paging.compose)
         }
 
         iosMain.dependencies {

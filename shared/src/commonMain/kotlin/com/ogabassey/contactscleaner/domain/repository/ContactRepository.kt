@@ -1,5 +1,6 @@
 package com.ogabassey.contactscleaner.domain.repository
 
+import androidx.paging.PagingData
 import com.ogabassey.contactscleaner.data.db.entity.IgnoredContact
 import com.ogabassey.contactscleaner.domain.model.AccountGroupSummary
 import com.ogabassey.contactscleaner.domain.model.BusinessCategoryLabelAssignment
@@ -11,6 +12,7 @@ import com.ogabassey.contactscleaner.domain.model.DuplicateGroupSummary
 import com.ogabassey.contactscleaner.domain.model.ScanStatus
 import com.ogabassey.contactscleaner.domain.model.CrossAccountContact
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 /**
  * Repository interface for contact operations.
@@ -131,6 +133,26 @@ interface ContactRepository {
      * Get contacts of a specific type as a snapshot.
      */
     suspend fun getContactsSnapshotByType(type: ContactType): List<Contact>
+
+    /**
+     * Whether this repository supports Room Paging 3 streaming for [type].
+     * Defaults to false so Guest mode, mock, and test repositories retain snapshot behavior.
+     */
+    fun supportsPaging(type: ContactType): Boolean = false
+
+    /**
+     * Stream contacts of [type] via Paging 3.
+     * Defaults to emitting a single in-memory page backed by [getContactsSnapshotByType].
+     */
+    fun getContactsPager(type: ContactType): Flow<PagingData<Contact>> = flow {
+        emit(PagingData.from(getContactsSnapshotByType(type)))
+    }
+
+    /**
+     * Fast count of contacts matching [type] without materializing all rows.
+     * Defaults to [getContactsSnapshotByType].size.
+     */
+    suspend fun countContactsByType(type: ContactType): Int = getContactsSnapshotByType(type).size
 
     /**
      * Restore deleted contacts.

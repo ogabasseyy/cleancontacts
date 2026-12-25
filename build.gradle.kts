@@ -32,9 +32,6 @@ buildscript {
         "io.opentelemetry:opentelemetry-api",
         "io.opentelemetry:opentelemetry-context"
     ).map { "$it:$openTelemetryVersion" }
-    project.extra["forcedBouncyCastleModules"] = forcedBouncyCastleModules
-    project.extra["forcedNettyModules"] = forcedNettyModules
-    project.extra["forcedOpenTelemetryModules"] = forcedOpenTelemetryModules
 
     configurations.all {
         resolutionStrategy {
@@ -73,13 +70,6 @@ plugins {
 }
 
 subprojects {
-    @Suppress("UNCHECKED_CAST")
-    val forcedBouncyCastleModules = rootProject.extra["forcedBouncyCastleModules"] as List<String>
-    @Suppress("UNCHECKED_CAST")
-    val forcedNettyModules = rootProject.extra["forcedNettyModules"] as List<String>
-    @Suppress("UNCHECKED_CAST")
-    val forcedOpenTelemetryModules = rootProject.extra["forcedOpenTelemetryModules"] as List<String>
-
     configurations.all {
         resolutionStrategy {
             val jose4jVersion = libs.versions.jose4j.get()
@@ -88,7 +78,32 @@ subprojects {
             val commonsCompressVersion = libs.versions.commonsCompress.get()
             val commonsLang3Version = libs.versions.commonsLang3.get()
             val httpClientVersion = libs.versions.httpClient.get()
+            val bouncyCastleVersion = libs.versions.bouncyCastle.get()
+            val nettyVersion = libs.versions.netty.get()
+            val openTelemetryVersion = libs.versions.openTelemetry.get()
             val guavaBaseVersion = libs.versions.guavaBase.get()
+            val forcedBouncyCastleModules = listOf(
+                "org.bouncycastle:bcpkix-jdk18on",
+                "org.bouncycastle:bcprov-jdk18on",
+                "org.bouncycastle:bcutil-jdk18on"
+            ).map { "$it:$bouncyCastleVersion" }
+            val forcedNettyModules = listOf(
+                "io.netty:netty-codec-http",
+                "io.netty:netty-codec-http2",
+                "io.netty:netty-codec",
+                "io.netty:netty-buffer",
+                "io.netty:netty-common",
+                "io.netty:netty-handler",
+                "io.netty:netty-handler-proxy",
+                "io.netty:netty-resolver",
+                "io.netty:netty-transport",
+                "io.netty:netty-transport-native-unix-common",
+                "io.netty:netty-codec-socks"
+            ).map { "$it:$nettyVersion" }
+            val forcedOpenTelemetryModules = listOf(
+                "io.opentelemetry:opentelemetry-api",
+                "io.opentelemetry:opentelemetry-context"
+            ).map { "$it:$openTelemetryVersion" }
 
             // Guava: GHSA / Dependabot #148 deserialization memory allocation fix (preserve -android vs -jre flavor)
             eachDependency {

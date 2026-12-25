@@ -1,6 +1,5 @@
 package com.ogabassey.contactscleaner.data.repository
 
-import com.ogabassey.contactscleaner.data.api.PairingEvent
 import com.ogabassey.contactscleaner.data.api.SessionStatus
 import com.ogabassey.contactscleaner.data.api.WhatsAppContactsResponse
 import com.ogabassey.contactscleaner.data.api.WhatsAppDetectorApi
@@ -55,14 +54,6 @@ class WhatsAppDetectorRepositoryImpl(
     override suspend fun disconnect(userId: String): Boolean {
         val response = api.disconnect(userId)
         return response.success
-    }
-
-    /**
-     * Connect via WebSocket for real-time pairing events.
-     * Provides instant notifications instead of polling.
-     */
-    override fun connectForPairing(userId: String, phoneNumber: String): Flow<PairingEvent> {
-        return api.connectForPairing(userId, phoneNumber)
     }
 
     override suspend fun checkNumbers(userId: String, numbers: List<String>): Map<String, Boolean> {

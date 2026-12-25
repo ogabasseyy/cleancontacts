@@ -58,9 +58,18 @@ kotlin {
     // 2026 Kotlin KMP: use the current Android target DSL
     android {
         namespace = "com.ogabassey.contactscleaner.shared"
-        compileSdk = 37
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = 26
         withHostTest {}
+    }
+
+    // 2026 Best Practice: Suppress expect/actual beta warning across all targets
+    compilerOptions {
+        freeCompilerArgs.add("-Xexpect-actual-classes")
     }
 
     sourceSets {
@@ -79,10 +88,11 @@ kotlin {
 
             // Room KMP
             implementation(libs.androidx.room.runtime)
+            implementation(libs.androidx.room.paging)
             implementation(libs.sqlite.bundled)
 
             // Paging KMP
-            implementation("androidx.paging:paging-common:3.5.1")
+            implementation(libs.androidx.paging.common)
 
             // Multiplatform Settings
             implementation(libs.multiplatform.settings)
@@ -92,7 +102,6 @@ kotlin {
             implementation(libs.ktor.client.core)
             implementation(libs.ktor.client.content.negotiation)
             implementation(libs.ktor.serialization.kotlinx.json)
-            implementation(libs.ktor.client.websockets)
 
             // RevenueCat KMP (in-app purchases - await functions included in core)
             implementation(libs.purchases.kmp.core)
@@ -109,9 +118,6 @@ kotlin {
 
                 // Android Coroutines
                 implementation(libs.kotlinx.coroutines.android)
-
-                // Room Paging (Android)
-                implementation(libs.androidx.room.paging)
 
                 // Phone number formatting
                 implementation(libs.libphonenumber)
@@ -132,28 +138,9 @@ kotlin {
         }
     }
 
-    // iOS targets with 2026 Best Practice compiler flags
-    listOf(
-        iosArm64(),
-        iosSimulatorArm64()
-    ).forEach { iosTarget ->
-        iosTarget.binaries.framework {
-            baseName = "shared"
-            isStatic = true
-            binaryOption("bundleId", "com.ogabassey.contactscleaner.shared")
-        }
-    }
-
-    // 2026 Best Practice: Suppress expect/actual beta warning
-    targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget> {
-        compilations.all {
-            compileTaskProvider.configure {
-                compilerOptions {
-                    freeCompilerArgs.add("-Xexpect-actual-classes")
-                }
-            }
-        }
-    }
+    // iOS targets (linked via :composeApp static framework)
+    iosArm64()
+    iosSimulatorArm64()
 }
 
 // 2026 AGP 9.0: Configure JVM target for all Kotlin compilations

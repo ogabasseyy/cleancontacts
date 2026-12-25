@@ -35,6 +35,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.paging.LoadState
+import androidx.paging.compose.collectAsLazyPagingItems
 import com.ogabassey.contactscleaner.domain.model.Contact
 import com.ogabassey.contactscleaner.domain.model.ContactType
 import com.ogabassey.contactscleaner.domain.model.DuplicateGroupSummary
@@ -73,6 +75,9 @@ fun CategoryDetailScreen(
     val shareLauncher = rememberShareLauncher()
     val uiState by viewModel.uiState.collectAsState()
     val contacts by viewModel.contacts.collectAsState()
+    val categoryCount by viewModel.categoryCount.collectAsState()
+    val isPagedMode by viewModel.isPagedMode.collectAsState()
+    val lazyPagingItems = viewModel.pagedContacts.collectAsLazyPagingItems()
     val duplicateGroups by viewModel.duplicateGroups.collectAsState()
     val groupContacts by viewModel.groupContacts.collectAsState()
     val deletingContactId by viewModel.deletingContactId.collectAsState()
@@ -227,10 +232,11 @@ fun CategoryDetailScreen(
         }
     }
 
+    val displayCount = if (isPagedMode) categoryCount else contacts.size
     val countLabel = if (isDuplicateType) {
         "${duplicateGroups.size} Groups"
     } else {
-        "${contacts.size} Items"
+        "${displayCount.formatWithCommas()} Items"
     }
 
     Scaffold(
@@ -314,7 +320,13 @@ fun CategoryDetailScreen(
                 // ACTIONS Utility Bar at TOP (not in a separate tab)
                 ResultsUtilityBar(
                     contactType = type,
-                    hasActionItems = if (isDuplicateType) duplicateGroups.isNotEmpty() else contacts.isNotEmpty(),
+                    hasActionItems = if (isDuplicateType) {
+                        duplicateGroups.isNotEmpty()
+                    } else if (isPagedMode) {
+                        categoryCount > 0
+                    } else {
+                        contacts.isNotEmpty()
+                    },
                     onDeleteAll = { showConfirmationDialog = true },
                     onMergeAll = { showConfirmationDialog = true },
                     onExportAll = {
@@ -353,6 +365,127 @@ fun CategoryDetailScreen(
                                         .align(Alignment.CenterEnd)
                                         .padding(end = 4.dp, top = 8.dp, bottom = 8.dp)
                                 )
+                            }
+                        }
+                        isPagedMode -> {
+                            val refreshState = lazyPagingItems.loadState.refresh
+                            val awaitingInitialPage = lazyPagingItems.itemCount == 0 &&
+                                (refreshState is LoadState.Loading ||
+                                    (refreshState is LoadState.NotLoading &&
+                                        categoryCount > 0 &&
+                                        !refreshState.endOfPaginationReached))
+                            when {
+                                awaitingInitialPage -> {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(color = accentColor)
+                                    }
+                                }
+                                refreshState is LoadState.NotLoading &&
+                                    lazyPagingItems.itemCount == 0 -> {
+                                    EmptyCategoryState(type = type, accentColor = accentColor)
+                                }
+                                refreshState is LoadState.Error &&
+                                    lazyPagingItems.itemCount == 0 -> {
+                                    val errorState = refreshState
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Text(
+                                                errorState.error.message ?: "Failed to load contacts",
+                                                color = ErrorNeon,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Button(
+                                                onClick = { lazyPagingItems.retry() },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = PrimaryNeon,
+                                                    contentColor = SpaceBlack
+                                                )
+                                            ) {
+                                                Text("RETRY", fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    val listState = rememberLazyListState()
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        LazyColumn(
+                                            state = listState,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            contentPadding = PaddingValues(bottom = 20.dp),
+                                            modifier = Modifier.fillMaxSize()
+                                        ) {
+                                            items(
+                                                count = lazyPagingItems.itemCount,
+                                                key = { index ->
+                                                    lazyPagingItems.peek(index)?.id ?: "placeholder_$index"
+                                                },
+                                                contentType = { "contact_row" }
+                                            ) { index ->
+                                                lazyPagingItems[index]?.let { contact ->
+                                                    ContactListItem(
+                                                        contact = contact,
+                                                        accentColor = accentColor,
+                                                        isFormatType = type == ContactType.FORMAT_ISSUE,
+                                                        onContactClick = { c ->
+                                                            openCard(c)
+                                                        },
+                                                        onDeleteContact = { contactToDelete = it },
+                                                        onEditContact = { c ->
+                                                            openCard(c)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            if (lazyPagingItems.loadState.append is LoadState.Loading) {
+                                                item(key = "append_loading", contentType = "loading_row") {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 16.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(24.dp),
+                                                            color = accentColor,
+                                                            strokeWidth = 2.dp
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (lazyPagingItems.loadState.append is LoadState.Error) {
+                                                item(key = "append_error", contentType = "error_row") {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 12.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        TextButton(onClick = { lazyPagingItems.retry() }) {
+                                                            Text("Tap to retry loading more", color = ErrorNeon)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        VerticalScrollBar(
+                                            listState = listState,
+                                            modifier = Modifier
+                                                .align(Alignment.CenterEnd)
+                                                .padding(end = 4.dp, top = 8.dp, bottom = 8.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                         contacts.isEmpty() && uiState is CategoryUiState.Success -> {

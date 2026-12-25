@@ -2,6 +2,8 @@ package com.ogabassey.contactscleaner.ui.category
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.paging.PagingData
+import androidx.paging.cachedIn
 import com.ogabassey.contactscleaner.domain.model.CleanupStatus
 import com.ogabassey.contactscleaner.domain.model.Contact
 import com.ogabassey.contactscleaner.domain.model.ContactType
@@ -16,12 +18,16 @@ import com.ogabassey.contactscleaner.util.OperationStatus
 import com.ogabassey.contactscleaner.util.OperationType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -53,6 +59,29 @@ class CategoryViewModel(
 
     private val _contacts = MutableStateFlow<List<Contact>>(emptyList())
     val contacts: StateFlow<List<Contact>> = _contacts.asStateFlow()
+
+    private val _categoryCount = MutableStateFlow(0)
+    val categoryCount: StateFlow<Int> = _categoryCount.asStateFlow()
+
+    private val _isPagedMode = MutableStateFlow(false)
+    val isPagedMode: StateFlow<Boolean> = _isPagedMode.asStateFlow()
+
+    private var activeType: ContactType? = null
+    private var pagingGeneration = 0
+
+    private data class PagingRequest(val type: ContactType, val generation: Int)
+    private val _pagingRequest = MutableStateFlow<PagingRequest?>(null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val pagedContacts: Flow<PagingData<Contact>> = _pagingRequest
+        .flatMapLatest { request ->
+            if (request == null) {
+                emptyFlow()
+            } else {
+                contactRepository.getContactsPager(request.type)
+            }
+        }
+        .cachedIn(viewModelScope)
 
     private val _duplicateGroups = MutableStateFlow<List<DuplicateGroupSummary>>(emptyList())
     val duplicateGroups: StateFlow<List<DuplicateGroupSummary>> = _duplicateGroups.asStateFlow()
@@ -112,18 +141,34 @@ class CategoryViewModel(
                 pendingAction = null
             }
             _uiState.value = CategoryUiState.Loading
+            activeType = type
             try {
+                val isDuplicateType = type.name.startsWith("DUP_") || type == ContactType.DUPLICATE
+                val usePaging = !isDuplicateType && contactRepository.supportsPaging(type)
+                _isPagedMode.value = usePaging
+
                 // For duplicate types, load groups instead of flat list
-                if (type.name.startsWith("DUP_") || type == ContactType.DUPLICATE) {
+                if (isDuplicateType) {
+                    _pagingRequest.value = null
                     val groups = contactRepository.getDuplicateGroups(type)
                     _duplicateGroups.value = groups
                     // Also load flat list for count purposes
                     val result = contactRepository.getContactsSnapshotByType(type)
                     _contacts.value = result
+                    _categoryCount.value = result.size
+                } else if (usePaging) {
+                    // Stream rows via Room Paging 3 instead of materializing 50k+ rows in UI state
+                    _contacts.value = emptyList()
+                    val totalCount = contactRepository.countContactsByType(type)
+                    _categoryCount.value = totalCount
+                    pagingGeneration += 1
+                    _pagingRequest.value = PagingRequest(type, pagingGeneration)
                 } else {
-                    // Fetch actual contacts from repository
+                    // Guest mode & snapshot-backed repositories
+                    _pagingRequest.value = null
                     val result = contactRepository.getContactsSnapshotByType(type)
                     _contacts.value = result
+                    _categoryCount.value = result.size
                 }
                 _uiState.value = CategoryUiState.Success(successMessage)
             } catch (e: CancellationException) {
@@ -158,17 +203,35 @@ class CategoryViewModel(
                 contactRepository.refreshContacts(listOf(contact))
 
                 // 2. Silently reload list (no Loading state)
+                val isDuplicateType = type.name.startsWith("DUP_") || type == ContactType.DUPLICATE
+                val usePaging = !isDuplicateType && contactRepository.supportsPaging(type)
                 // For duplicate types, load groups instead of flat list
-                if (type.name.startsWith("DUP_") || type == ContactType.DUPLICATE) {
+                if (isDuplicateType) {
+                    _isPagedMode.value = false
+                    _pagingRequest.value = null
                     val groups = contactRepository.getDuplicateGroups(type)
                     _duplicateGroups.value = groups
                     // Also load flat list for count purposes
                     val result = contactRepository.getContactsSnapshotByType(type)
                     _contacts.value = result
+                    _categoryCount.value = result.size
+                } else if (usePaging) {
+                    // Room invalidation refreshes the visible page in place; update count silently
+                    val wasSamePager = _isPagedMode.value && _pagingRequest.value?.type == type
+                    _isPagedMode.value = true
+                    _contacts.value = emptyList()
+                    _categoryCount.value = contactRepository.countContactsByType(type)
+                    if (!wasSamePager) {
+                        pagingGeneration += 1
+                        _pagingRequest.value = PagingRequest(type, pagingGeneration)
+                    }
                 } else {
+                    _isPagedMode.value = false
+                    _pagingRequest.value = null
                     // Fetch actual contacts from repository
                     val result = contactRepository.getContactsSnapshotByType(type)
                     _contacts.value = result
+                    _categoryCount.value = result.size
                 }
             } catch (e: CancellationException) {
                 // 2026 Fix: Propagate cancellation properly
@@ -225,7 +288,7 @@ class CategoryViewModel(
     fun performAction(type: ContactType) {
         Logger.i(
             TAG,
-            "performAction requested type=$type contacts=${_contacts.value.size} duplicateGroups=${_duplicateGroups.value.size} currentOperation=${backgroundOperationForLogs()}"
+            "performAction requested type=$type contacts=${_contacts.value.size} categoryCount=${_categoryCount.value} paged=${_isPagedMode.value} duplicateGroups=${_duplicateGroups.value.size} currentOperation=${backgroundOperationForLogs()}"
         )
 
         viewModelScope.launch {
@@ -309,6 +372,7 @@ class CategoryViewModel(
     private fun actionItemCount(type: ContactType): Int {
         return when {
             type.name.startsWith("DUP") || type == ContactType.DUPLICATE -> _duplicateGroups.value.size
+            _isPagedMode.value -> _categoryCount.value
             else -> _contacts.value.size
         }
     }
@@ -424,11 +488,18 @@ class CategoryViewModel(
                     val success = result.isSuccess
                     Logger.d(TAG, "deleteContacts result: $success")
                     if (success) {
-                        // 2026 Fix: Use optimistic update - remove from local list directly
-                        // instead of calling loadCategory() which triggers Loading state
-                        // This prevents the visible layout shift on Android
-                        _contacts.value = _contacts.value.filter { it.id != contact.id }
-                        _groupContacts.value = _groupContacts.value.filter { it.id != contact.id }
+                        if (_isPagedMode.value) {
+                            // Room's PagingSource invalidation automatically refreshes the visible page
+                            _categoryCount.value = (_categoryCount.value - 1).coerceAtLeast(0)
+                            _groupContacts.value = _groupContacts.value.filter { it.id != contact.id }
+                        } else {
+                            // 2026 Fix: Use optimistic update - remove from local list directly
+                            // instead of calling loadCategory() which triggers Loading state
+                            // This prevents the visible layout shift on Android
+                            _contacts.value = _contacts.value.filter { it.id != contact.id }
+                            _groupContacts.value = _groupContacts.value.filter { it.id != contact.id }
+                            _categoryCount.value = _contacts.value.size
+                        }
 
                         // Update duplicate groups if applicable
                         if (type.name.startsWith("DUP_") || type == ContactType.DUPLICATE) {
@@ -554,19 +625,34 @@ class CategoryViewModel(
      * - Runs export on Default dispatcher to avoid UI jank with large contact lists (50k+)
      * - Handles exceptions gracefully
      */
-    private fun performExport(contacts: List<Contact>, exporter: (List<Contact>) -> String) {
+    private fun performExport(
+        contacts: List<Contact>,
+        exporter: (List<Contact>) -> String,
+        lazyFetchType: ContactType? = null
+    ) {
         // Cancel previous job FIRST, before any other logic
         exportJob?.cancel()
 
-        if (contacts.isEmpty()) {
+        if (contacts.isEmpty() && lazyFetchType == null) {
             _exportData.value = null
             return
         }
 
         exportJob = viewModelScope.launch {
             try {
+                val targetContacts = if (contacts.isEmpty() && lazyFetchType != null) {
+                    withContext(Dispatchers.IO) {
+                        contactRepository.getContactsSnapshotByType(lazyFetchType)
+                    }
+                } else {
+                    contacts
+                }
+                if (targetContacts.isEmpty()) {
+                    _exportData.value = null
+                    return@launch
+                }
                 val result = withContext(Dispatchers.Default) {
-                    exporter(contacts)
+                    exporter(targetContacts)
                 }
                 _exportData.value = result
             } catch (e: CancellationException) {
@@ -579,10 +665,18 @@ class CategoryViewModel(
     }
 
     /** Export current contacts to CSV format. */
-    fun exportToCsv() = performExport(_contacts.value, ExportUtils::contactsToCsv)
+    fun exportToCsv() = performExport(
+        contacts = _contacts.value,
+        exporter = ExportUtils::contactsToCsv,
+        lazyFetchType = if (_isPagedMode.value || _contacts.value.isEmpty()) activeType else null
+    )
 
     /** Export current contacts to vCard format. */
-    fun exportToVCard() = performExport(_contacts.value, ExportUtils::contactsToVCard)
+    fun exportToVCard() = performExport(
+        contacts = _contacts.value,
+        exporter = ExportUtils::contactsToVCard,
+        lazyFetchType = if (_isPagedMode.value || _contacts.value.isEmpty()) activeType else null
+    )
 
     /** Export group contacts to CSV format. */
     fun exportGroupToCsv() = performExport(_groupContacts.value, ExportUtils::contactsToCsv)

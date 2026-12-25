@@ -1,20 +1,13 @@
 package com.ogabassey.contactscleaner.data.api
 
-import com.ogabassey.contactscleaner.platform.Logger
-
 import io.ktor.client.*
 import io.ktor.client.call.*
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.*
-import io.ktor.client.plugins.websocket.*
 import io.ktor.client.request.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
-import io.ktor.websocket.*
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -42,7 +35,6 @@ class WhatsAppDetectorApi(
         install(ContentNegotiation) {
             json(json)
         }
-        install(WebSockets)
         // 2026 Security: Enforce timeouts to prevent DoS/hanging connections
         install(HttpTimeout) {
             requestTimeoutMillis = 30_000
@@ -56,8 +48,6 @@ class WhatsAppDetectorApi(
             }
         }
     }
-
-    private val wsUrl = baseUrl.replace("https://", "wss://").replace("http://", "ws://")
 
     private companion object {
         const val API_KEY_HEADER = "X-API-Key"
@@ -282,139 +272,9 @@ class WhatsAppDetectorApi(
         }
     }
 
-    /**
-     * Connect via WebSocket for real-time pairing events.
-     * This provides instant notification when pairing code is generated
-     * and when WhatsApp connects, instead of polling.
-     *
-     * @param userId Unique identifier for the user's session
-     * @param phoneNumber Phone number in international format
-     * @return Flow of PairingEvent for real-time updates
-     */
-    fun connectForPairing(userId: String, phoneNumber: String): Flow<PairingEvent> = callbackFlow {
-        // 2026 Security: Validate input lengths early
-        if (!isValidUserId(userId) || phoneNumber.length > MAX_PHONE_NUMBER_LENGTH) {
-            trySend(PairingEvent.Error("Invalid input parameters"))
-            channel.close()
-            return@callbackFlow
-        }
-        try {
-            client.webSocket(
-                urlString = "$wsUrl/ws/pairing",
-                request = { header(API_KEY_HEADER, apiKey) }
-            ) {
-                // Send start_pairing message with userId
-                val startMessage = json.encodeToString(
-                    WebSocketMessage.serializer(),
-                    WebSocketMessage(type = "start_pairing", phoneNumber = phoneNumber, userId = userId)
-                )
-                send(Frame.Text(startMessage))
-
-                // Now request the pairing code via HTTP (this triggers the WebSocket push)
-                val pairingResponse = requestPairingCode(userId, phoneNumber)
-                if (!pairingResponse.success) {
-                    // 2026 Fix: Use trySend to avoid exception if channel is closed
-                    trySend(PairingEvent.Error(pairingResponse.error ?: "Failed to request pairing code"))
-                    // 2026 Fix: Explicitly close channel after terminal event
-                    channel.close()
-                    return@webSocket
-                }
-
-                // Listen for WebSocket events
-                for (frame in incoming) {
-                    if (frame is Frame.Text) {
-                        val text = frame.readText()
-                        val event = parsePairingEvent(text)
-                        // 2026 Fix: Use trySend for safety - channel might be closed if collector cancelled
-                        trySend(event)
-
-                        // Close connection when we get a terminal event
-                        if (event is PairingEvent.Connected || event is PairingEvent.Error) {
-                            // 2026 Fix: Explicitly close channel after terminal event so Flow completes
-                            channel.close()
-                            break
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            // 2026 Fix: Use trySend to safely emit error even if channel is closing
-            trySend(PairingEvent.Error(e.message ?: "WebSocket connection failed"))
-            // 2026 Fix: Explicitly close channel after error so Flow completes
-            channel.close()
-        }
-
-        awaitClose {
-            // 2026 Best Practice: Log cleanup for debugging, no active resources to close
-            // WebSocket session is already closed by the time we reach here
-            Logger.d("Logger", "WhatsApp pairing WebSocket connection closed")
-        }
-    }
-
-    private fun parsePairingEvent(jsonText: String): PairingEvent {
-        return try {
-            val parsed = json.decodeFromString<WebSocketEvent>(jsonText)
-            when (parsed.type) {
-                "session_created" -> PairingEvent.SessionCreated(parsed.phoneNumber ?: "")
-                "pairing_code" -> PairingEvent.PairingCode(parsed.code ?: "")
-                "connected" -> PairingEvent.Connected
-                "error" -> PairingEvent.Error(parsed.error ?: "Unknown error")
-                else -> PairingEvent.Error("Unknown event type: ${parsed.type}")
-            }
-        } catch (e: Exception) {
-            PairingEvent.Error("Failed to parse event: ${e.message}")
-        }
-    }
-
     fun close() {
         client.close()
     }
-}
-
-/**
- * WebSocket message sent to server
- */
-@Serializable
-private data class WebSocketMessage(
-    val type: String,
-    val phoneNumber: String? = null,
-    val userId: String? = null
-) {
-    // 2026 Security Fix: Override toString to prevent accidental logging of PII (CWE-532)
-    override fun toString(): String {
-        return "WebSocketMessage(type=$type, userId=***REDACTED***, phoneNumber=***REDACTED***)"
-    }
-}
-
-/**
- * WebSocket event received from server
- */
-@Serializable
-private data class WebSocketEvent(
-    val type: String,
-    val phoneNumber: String? = null,
-    val code: String? = null,
-    val error: String? = null,
-    val timestamp: Long? = null
-) {
-    // 2026 Security Fix: Override toString to prevent accidental logging of PII (CWE-532)
-    override fun toString(): String {
-        return "WebSocketEvent(type=$type, code=***REDACTED***, error=$error, timestamp=$timestamp, phoneNumber=***REDACTED***)"
-    }
-}
-
-/**
- * Pairing events for real-time updates
- */
-sealed class PairingEvent {
-    data class SessionCreated(val phoneNumber: String) : PairingEvent() {
-        override fun toString(): String = "SessionCreated(phoneNumber=***REDACTED***)"
-    }
-    data class PairingCode(val code: String) : PairingEvent() {
-        override fun toString(): String = "PairingCode(code=***REDACTED***)"
-    }
-    data object Connected : PairingEvent()
-    data class Error(val message: String) : PairingEvent()
 }
 
 // Request/Response DTOs

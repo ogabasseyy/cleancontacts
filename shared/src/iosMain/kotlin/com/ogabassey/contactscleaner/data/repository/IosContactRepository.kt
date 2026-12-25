@@ -231,18 +231,13 @@ class IosContactRepository(
 
     override suspend fun mergeContacts(contactIds: List<Long>, customName: String?): Boolean {
         val success = performProviderMerge(contactIds, customName)
-        if (success) {
-            rebuildLocalCacheFromProvider()
-        }
-        return success
+        return if (success) rebuildLocalCacheFromProvider() else false
     }
 
     override suspend fun saveContacts(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty()) return true
         val success = contactsSource.restoreContacts(contacts)
-        if (success) {
-            rebuildLocalCacheFromProvider()
-        }
-        return success
+        return if (success) rebuildLocalCacheFromProvider() else false
     }
 
     override suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean {
@@ -267,9 +262,9 @@ class IosContactRepository(
                 actionType = "WHATSAPP_NAME_SYNC",
                 description = "Updated ${uidToName.size} contacts with WhatsApp names"
             )
-            rebuildLocalCacheFromProvider()
+            return rebuildLocalCacheFromProvider()
         }
-        return updated
+        return false
     }
 
     override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
@@ -296,10 +291,7 @@ class IosContactRepository(
         }
         if (uidToName.isEmpty()) return false
         val updated = contactsSource.restoreContactDisplayNames(uidToName)
-        if (updated) {
-            rebuildLocalCacheFromProvider()
-        }
-        return updated
+        return if (updated) rebuildLocalCacheFromProvider() else false
     }
 
     override suspend fun enrichContactsWithBusinessProfiles(
@@ -327,9 +319,9 @@ class IosContactRepository(
                 actionType = "BUSINESS_ENRICH",
                 description = "Enriched ${enrichmentsByUid.size} contacts with WhatsApp Business profiles"
             )
-            rebuildLocalCacheFromProvider()
+            return rebuildLocalCacheFromProvider()
         }
-        return enriched
+        return false
     }
 
     override suspend fun assignBusinessCategoryLabels(
@@ -382,9 +374,9 @@ class IosContactRepository(
                 actionType = "PRUNE_NUMBERS",
                 description = "Pruned inactive secondary numbers on ${removalsByUid.size} contacts"
             )
-            rebuildLocalCacheFromProvider()
+            return rebuildLocalCacheFromProvider()
         }
-        return pruned
+        return false
     }
 
     override suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean {
@@ -409,10 +401,7 @@ class IosContactRepository(
         }
         if (numbersByUid.isEmpty()) return false
         val restored = contactsSource.restoreContactNumbers(numbersByUid)
-        if (restored) {
-            rebuildLocalCacheFromProvider()
-        }
-        return restored
+        return if (restored) rebuildLocalCacheFromProvider() else false
     }
 
     override suspend fun mergeDuplicateGroups(type: ContactType): Flow<CleanupStatus> = flow {

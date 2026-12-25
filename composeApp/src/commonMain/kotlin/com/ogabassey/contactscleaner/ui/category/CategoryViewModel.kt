@@ -488,30 +488,39 @@ class CategoryViewModel(
                     val success = result.isSuccess
                     Logger.d(TAG, "deleteContacts result: $success")
                     if (success) {
-                        if (_isPagedMode.value) {
-                            // Room's PagingSource invalidation automatically refreshes the visible page
-                            _categoryCount.value = (_categoryCount.value - 1).coerceAtLeast(0)
-                            _groupContacts.value = _groupContacts.value.filter { it.id != contact.id }
-                        } else {
-                            // 2026 Fix: Use optimistic update - remove from local list directly
-                            // instead of calling loadCategory() which triggers Loading state
-                            // This prevents the visible layout shift on Android
-                            _contacts.value = _contacts.value.filter { it.id != contact.id }
-                            _groupContacts.value = _groupContacts.value.filter { it.id != contact.id }
-                            _categoryCount.value = _contacts.value.size
-                        }
-
-                        // Update duplicate groups if applicable
-                        if (type.name.startsWith("DUP_") || type == ContactType.DUPLICATE) {
-                            // Reload groups in background without changing UI state
+                        val isDuplicateCategory = type.name.startsWith("DUP_") || type == ContactType.DUPLICATE
+                        if (isDuplicateCategory) {
+                            // Deleting 1 member of a 2-contact duplicate group dissolves the group
+                            // on the surviving card too, so reload groups & count from repository.
                             try {
                                 val groups = contactRepository.getDuplicateGroups(type)
                                 _duplicateGroups.value = groups
+                                val refreshedSnapshot = contactRepository.getContactsSnapshotByType(type)
+                                _contacts.value = refreshedSnapshot
+                                _categoryCount.value = refreshedSnapshot.size
+                                val activeGroupKey = _groupContacts.value
+                                    .firstOrNull { it.id != contact.id }
+                                    ?.matchingKey
+                                _groupContacts.value = if (activeGroupKey != null && groups.any { it.groupKey == activeGroupKey }) {
+                                    contactRepository.getContactsInGroup(activeGroupKey, type)
+                                } else {
+                                    emptyList()
+                                }
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
                                 Logger.e(TAG, "Failed to refresh duplicate groups: ${e.message}", e)
                             }
+                        } else if (_isPagedMode.value) {
+                            // Room's PagingSource invalidation refreshes the visible page; query authoritative SQLite count
+                            _categoryCount.value = contactRepository.countContactsByType(type)
+                            _groupContacts.value = _groupContacts.value.filter { it.id != contact.id }
+                        } else {
+                            // 2026 Fix: Use optimistic update - remove from local list directly
+                            // instead of calling loadCategory() which triggers Loading state
+                            _contacts.value = _contacts.value.filter { it.id != contact.id }
+                            _groupContacts.value = _groupContacts.value.filter { it.id != contact.id }
+                            _categoryCount.value = _contacts.value.size
                         }
 
                         // Update scan result summaries in background

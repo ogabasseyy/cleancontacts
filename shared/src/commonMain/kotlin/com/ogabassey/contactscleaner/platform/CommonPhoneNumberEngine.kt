@@ -390,11 +390,13 @@ object CommonPhoneNumberEngine {
             return if (resolveInternational(withoutIdd) != null) "+$withoutIdd" else digits
         }
 
-        // 3. Try local/national rules for defaultRegion FIRST so NANP area codes
-        //    (220, 231, 234, 242, etc.) are never hijacked by foreign country codes.
+        // 3. Primary local/national rules for defaultRegion (NANP, explicit trunk prefix,
+        //    trunkless numbering plans, same-country bare international, and IN/CN/BR mobile)
+        //    run BEFORE foreign calling-code resolution so NANP 220/231/234/242 and IN 960 / CN 138
+        //    are never hijacked by foreign country codes.
         val spec = byRegionIso[region]
         if (spec != null) {
-            val localNormalized = normalizeLocalForSpec(digits, spec)
+            val localNormalized = normalizePrimaryLocalForSpec(digits, spec)
             if (localNormalized != null) return localNormalized
         }
 
@@ -404,11 +406,20 @@ object CommonPhoneNumberEngine {
         }
 
         // 5. Bare international number matching a valid country calling code + length
+        //    (runs before trunk-omitted fallback so e.g. FR "33612345678" or GB "447700900123"
+        //    on a German DE 6..12 device resolves to +33 / +44 rather than +49).
         if (resolveInternational(digits) != null) {
             return "+$digits"
         }
 
-        // 6. Never silently fall back to "234" when defaultRegion is unknown
+        // 6. Fallback: trunk-omitted local number in a trunk-prefix country (e.g. GB "7700900123")
+        if (spec != null && spec.trunkPrefix != null && spec.countryCode != "1" && spec.regionIso != "NG") {
+            if (!digits.startsWith("0") && digits.length in spec.nationalLengths) {
+                return "+${spec.countryCode}$digits"
+            }
+        }
+
+        // 7. Never silently fall back to "234" when defaultRegion is unknown
         return digits
     }
 
@@ -545,9 +556,9 @@ object CommonPhoneNumberEngine {
             return resolveInternational(withoutIdd)?.regionIso ?: UNKNOWN_REGION
         }
 
-        // 3. Check local rules for defaultRegion FIRST (protects NANP 220/231/234/242)
+        // 3. Check primary local rules for defaultRegion FIRST (protects NANP 220/231/234/242 and IN/CN/BR)
         val spec = byRegionIso[region]
-        if (spec != null && isValidLocalForSpec(digits, spec)) {
+        if (spec != null && isPrimaryLocalForSpec(digits, spec)) {
             return if (spec.countryCode == "1") {
                 val national = if (digits.length == 11 && digits[0] == '1') digits.substring(1) else digits
                 resolveNanpRegion(national)
@@ -566,6 +577,11 @@ object CommonPhoneNumberEngine {
 
         // 5. Bare international number
         resolveInternational(digits)?.let { return it.regionIso }
+
+        // 6. Trunk-omitted local fallback
+        if (spec != null && isValidLocalForSpec(digits, spec)) {
+            return spec.regionIso
+        }
 
         return normalizeDefaultOrUnknown(region)
     }
@@ -690,7 +706,7 @@ object CommonPhoneNumberEngine {
     private fun resolvePlus47Region(national: String): String =
         if (national.startsWith("79")) "SJ" else "NO"
 
-    private fun normalizeLocalForSpec(digits: String, spec: CountryPhoneSpec): String? {
+    private fun normalizePrimaryLocalForSpec(digits: String, spec: CountryPhoneSpec): String? {
         if (spec.countryCode == "1") {
             if (digits.length == 10 && isValidNanpNational(digits)) return "+1$digits"
             if (digits.length == 11 && digits[0] == '1' && isValidNanpNational(digits.substring(1))) {
@@ -729,12 +745,31 @@ object CommonPhoneNumberEngine {
             }
         }
 
-        // Local number without trunk prefix (e.g. BR 11987654321, CN 13800138000, IN 9876543210)
-        if (!digits.startsWith("0") && digits.length in spec.nationalLengths) {
+        // Verified trunkless national mobile/DDD formats (BR, CN, IN)
+        if (isUnprefixedLocalNationalNumber(digits, spec)) {
             return "+${spec.countryCode}$digits"
         }
 
         return null
+    }
+
+    private fun isPrimaryLocalForSpec(digits: String, spec: CountryPhoneSpec): Boolean {
+        if (spec.countryCode == "1") {
+            val national = if (digits.length == 11 && digits[0] == '1') digits.substring(1) else digits
+            return isValidNanpNational(national)
+        }
+        if (spec.regionIso == "NG") {
+            return isNigerianLocalMobile(digits) ||
+                (digits.length == 10 && isValidNigerianNationalNumber(digits))
+        }
+        val trunk = spec.trunkPrefix
+        if (trunk != null && digits.startsWith(trunk)) {
+            return (digits.length - trunk.length) in spec.nationalLengths
+        }
+        if (trunk == null) {
+            return digits.length in spec.nationalLengths
+        }
+        return isUnprefixedLocalNationalNumber(digits, spec)
     }
 
     private fun isValidLocalForSpec(digits: String, spec: CountryPhoneSpec): Boolean {

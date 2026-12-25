@@ -369,12 +369,15 @@ fun CategoryDetailScreen(
                         }
                         isPagedMode -> {
                             val refreshState = lazyPagingItems.loadState.refresh
-                            val awaitingInitialPage = lazyPagingItems.itemCount == 0 &&
+                            val awaitingInitialPage = categoryCount > 0 &&
+                                lazyPagingItems.itemCount == 0 &&
                                 (refreshState is LoadState.Loading ||
                                     (refreshState is LoadState.NotLoading &&
-                                        categoryCount > 0 &&
                                         !refreshState.endOfPaginationReached))
                             when {
+                                categoryCount == 0 && refreshState !is LoadState.Error -> {
+                                    EmptyCategoryState(type = type, accentColor = accentColor)
+                                }
                                 awaitingInitialPage -> {
                                     Box(
                                         modifier = Modifier.fillMaxSize(),

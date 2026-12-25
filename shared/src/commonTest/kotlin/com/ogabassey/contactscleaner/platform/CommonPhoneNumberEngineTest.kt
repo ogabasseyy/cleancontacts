@@ -191,6 +191,17 @@ class CommonPhoneNumberEngineTest {
         assertEquals("+919601234567", CommonPhoneNumberEngine.analyzeFormatIssue("919601234567", "IN")?.normalizedNumber)
         assertEquals("+8613825550123", CommonPhoneNumberEngine.analyzeFormatIssue("8613825550123", "CN")?.normalizedNumber)
         assertEquals("+34678123456", CommonPhoneNumberEngine.analyzeFormatIssue("34678123456", "ES")?.normalizedNumber)
+
+        // Bare foreign international numbers on wide-range trunk-prefix countries (DE 6..12, AT 7..13)
+        // must resolve to the foreign country rather than being hijacked as trunkless local numbers
+        assertEquals("+33612345678", CommonPhoneNumberEngine.normalizeToE164("33612345678", "DE"))
+        assertEquals("FR", CommonPhoneNumberEngine.getRegionCode("33612345678", "DE"))
+        assertEquals("+447700900123", CommonPhoneNumberEngine.normalizeToE164("447700900123", "DE"))
+        assertEquals("GB", CommonPhoneNumberEngine.getRegionCode("447700900123", "DE"))
+        assertEquals("+2348031234567", CommonPhoneNumberEngine.normalizeToE164("2348031234567", "AT"))
+        assertEquals("NG", CommonPhoneNumberEngine.getRegionCode("2348031234567", "AT"))
+        // Trunk-omitted local fallback still works when not matching a foreign country code
+        assertEquals("+447700900123", CommonPhoneNumberEngine.normalizeToE164("7700900123", "GB"))
     }
 
     @Test

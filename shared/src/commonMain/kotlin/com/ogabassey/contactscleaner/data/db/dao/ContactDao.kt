@@ -386,14 +386,14 @@ interface ContactDao {
     suspend fun getFormatIssueIds(): List<Long>
 
     // --- Multiplatform Room Paging 3 Queries (Android + iOS KMP) ---
-    // Ordered by COALESCE(display_name, '') ASC, id ASC for deterministic SQLite paging.
-    @Query("SELECT * FROM contacts ORDER BY COALESCE(display_name, '') ASC, id ASC")
+    // Case-insensitive A-Z ordering with unnamed contacts placed after named contacts and id tie-breaker.
+    @Query("SELECT * FROM contacts ORDER BY CASE WHEN TRIM(COALESCE(display_name, '')) = '' THEN 1 ELSE 0 END ASC, COALESCE(display_name, '') COLLATE NOCASE ASC, id ASC")
     fun getAllContactsPagingSource(): PagingSource<Int, LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_whatsapp = 1 ORDER BY COALESCE(display_name, '') ASC, id ASC")
+    @Query("SELECT * FROM contacts WHERE is_whatsapp = 1 ORDER BY CASE WHEN TRIM(COALESCE(display_name, '')) = '' THEN 1 ELSE 0 END ASC, COALESCE(display_name, '') COLLATE NOCASE ASC, id ASC")
     fun getWhatsAppContactsPagingSource(): PagingSource<Int, LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_telegram = 1 ORDER BY COALESCE(display_name, '') ASC, id ASC")
+    @Query("SELECT * FROM contacts WHERE is_telegram = 1 ORDER BY CASE WHEN TRIM(COALESCE(display_name, '')) = '' THEN 1 ELSE 0 END ASC, COALESCE(display_name, '') COLLATE NOCASE ASC, id ASC")
     fun getTelegramContactsPagingSource(): PagingSource<Int, LocalContact>
 
     @Query("""
@@ -406,7 +406,7 @@ interface ContactDao {
         AND TRIM(raw_numbers) NOT LIKE '#%'
         AND (junk_type IS NULL OR junk_type NOT IN ('NO_NUMBER', 'SHORT_NUMBER'))
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
-        ORDER BY COALESCE(display_name, '') ASC, id ASC
+        ORDER BY CASE WHEN TRIM(COALESCE(display_name, '')) = '' THEN 1 ELSE 0 END ASC, COALESCE(display_name, '') COLLATE NOCASE ASC, id ASC
     """)
     fun getNonWhatsAppContactsPagingSource(): PagingSource<Int, LocalContact>
 
@@ -415,7 +415,7 @@ interface ContactDao {
         WHERE is_junk = 1
         AND is_sensitive = 0
         AND CAST(id AS TEXT) NOT IN (SELECT id FROM ignored_contacts)
-        ORDER BY COALESCE(display_name, '') ASC, id ASC
+        ORDER BY CASE WHEN TRIM(COALESCE(display_name, '')) = '' THEN 1 ELSE 0 END ASC, COALESCE(display_name, '') COLLATE NOCASE ASC, id ASC
     """)
     fun getJunkContactsPagingSource(): PagingSource<Int, LocalContact>
 
@@ -423,7 +423,7 @@ interface ContactDao {
         SELECT * FROM contacts
         WHERE is_format_issue = 1
         AND CAST(id AS TEXT) NOT IN (SELECT id FROM ignored_contacts)
-        ORDER BY COALESCE(display_name, '') ASC, id ASC
+        ORDER BY CASE WHEN TRIM(COALESCE(display_name, '')) = '' THEN 1 ELSE 0 END ASC, COALESCE(display_name, '') COLLATE NOCASE ASC, id ASC
     """)
     fun getFormatIssueContactsPagingSource(): PagingSource<Int, LocalContact>
 
@@ -431,7 +431,7 @@ interface ContactDao {
         SELECT * FROM contacts
         WHERE is_sensitive = 1
         AND CAST(id AS TEXT) NOT IN (SELECT id FROM ignored_contacts)
-        ORDER BY COALESCE(display_name, '') ASC, id ASC
+        ORDER BY CASE WHEN TRIM(COALESCE(display_name, '')) = '' THEN 1 ELSE 0 END ASC, COALESCE(display_name, '') COLLATE NOCASE ASC, id ASC
     """)
     fun getSensitiveContactsPagingSource(): PagingSource<Int, LocalContact>
 
@@ -441,7 +441,7 @@ interface ContactDao {
         AND is_sensitive = 0
         AND junk_type = :junkType
         AND CAST(id AS TEXT) NOT IN (SELECT id FROM ignored_contacts)
-        ORDER BY COALESCE(display_name, '') ASC, id ASC
+        ORDER BY CASE WHEN TRIM(COALESCE(display_name, '')) = '' THEN 1 ELSE 0 END ASC, COALESCE(display_name, '') COLLATE NOCASE ASC, id ASC
     """)
     fun getJunkByTypePagingSource(junkType: String): PagingSource<Int, LocalContact>
 

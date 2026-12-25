@@ -452,26 +452,34 @@ fun ResultsScreen(
                                     idleMessage = "Check fictional numbers only. No account or network needed.",
                                     actionLabel = "Simulate check"
                                 )
-                            } else if (WhatsAppDetectorConfig.isConfigured) item {
-                                val cloudConnected = whatsAppState == WhatsAppLinkState.Connected
-                                val isCloudSyncing = cloudConnected && syncState is SyncState.Syncing
-                                WhatsAppAccuracyCard(
-                                    state = if (cloudConnected) accuracyState else AccuracyState.Idle,
-                                    onImproveClick = {
-                                        if (cloudConnected) {
-                                            whatsAppViewModel?.improveAccuracy()
-                                        } else {
-                                            onNavigateToWhatsAppLink()
-                                        }
-                                    },
-                                    enabled = !isCloudSyncing,
-                                    idleMessage = when {
-                                        !cloudConnected -> "Optional • Link WhatsApp for cloud checks"
-                                        isCloudSyncing -> "Finishing WhatsApp cloud sync before accuracy check"
-                                        else -> "Checks local phone numbers against WhatsApp"
-                                    },
-                                    actionLabel = if (cloudConnected) null else "Link to Cloud"
-                                )
+                            } else if (WhatsAppDetectorConfig.isConfigured) {
+                                item {
+                                    val cloudConnected = whatsAppState == WhatsAppLinkState.Connected
+                                    val isCloudSyncing = cloudConnected && syncState is SyncState.Syncing
+                                    WhatsAppAccuracyCard(
+                                        state = if (cloudConnected) accuracyState else AccuracyState.Idle,
+                                        onImproveClick = {
+                                            if (cloudConnected) {
+                                                whatsAppViewModel?.improveAccuracy()
+                                            } else {
+                                                onNavigateToWhatsAppLink()
+                                            }
+                                        },
+                                        enabled = !isCloudSyncing,
+                                        idleMessage = when {
+                                            !cloudConnected -> "Optional • Link WhatsApp for cloud checks"
+                                            isCloudSyncing -> "Finishing WhatsApp cloud sync before accuracy check"
+                                            else -> "Checks local phone numbers against WhatsApp"
+                                        },
+                                        actionLabel = if (cloudConnected) null else "Link to Cloud"
+                                    )
+                                }
+
+                                item {
+                                    WhatsAppContactsCard(
+                                        onViewContacts = onNavigateToWhatsAppContacts
+                                    )
+                                }
                             }
 
                             // Android: Show native WhatsApp counts (detected via account_type)

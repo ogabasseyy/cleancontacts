@@ -41,6 +41,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ogabassey.contactscleaner.platform.RegionProvider
 import com.ogabassey.contactscleaner.ui.theme.*
 import com.ogabassey.contactscleaner.ui.components.*
@@ -64,6 +67,20 @@ fun WhatsAppLinkScreen(
     val syncState by viewModel.syncState.collectAsState()
     val accuracyState by viewModel.accuracyState.collectAsState()
     val shouldRunCloudAccuracy = WhatsAppAccuracyPolicy.shouldRunCloudAccuracyAfterLink(isAndroid)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Re-check session status immediately whenever user returns from WhatsApp / WhatsApp Business
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.checkConnectionStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(syncState, accuracyState) {
         if (syncState is SyncState.Complete) {
@@ -139,12 +156,14 @@ fun WhatsAppLinkScreen(
                     is WhatsAppLinkState.WaitingForPairing -> PairingCodeContent(
                         code = currentState.code,
                         phoneNumber = currentState.phoneNumber,
+                        onCheckNow = { viewModel.checkConnectionStatus() },
                         onCancel = { viewModel.cancelLinking() }
                     )
                     is WhatsAppLinkState.Connected -> SuccessContent(
                         syncState = syncState,
                         accuracyState = accuracyState,
                         showAccuracyProgress = shouldRunCloudAccuracy,
+                        onContinue = onConnected,
                         onRetrySync = { viewModel.startWhatsAppSync() },
                         onRetryAccuracy = { viewModel.improveAccuracy() },
                         onDisconnect = { viewModel.disconnect() }
@@ -358,6 +377,7 @@ private fun PhoneInputContent(
 private fun PairingCodeContent(
     code: String,
     phoneNumber: String,
+    onCheckNow: () -> Unit,
     onCancel: () -> Unit,
     viewModel: WhatsAppLinkViewModel = koinViewModel()
 ) {
@@ -456,9 +476,45 @@ private fun PairingCodeContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
-        // Instructions
+        // Guidance banner explaining why WhatsApp push notifications often do not pop up
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = SecondaryNeon.copy(alpha = 0.12f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Icon(
+                    Icons.Default.NotificationsOff,
+                    contentDescription = null,
+                    tint = SecondaryNeon,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        "Didn't get a WhatsApp notification?",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SecondaryNeon,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "WhatsApp often silences pairing notifications (especially in Silent/DND mode or when both WhatsApp and WhatsApp Business are installed). You don't need to wait for the alert — open WhatsApp manually and follow the steps below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextHigh
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Step-by-step manual instructions (including 'Link with phone number instead')
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = Color.White.copy(alpha = 0.05f),
@@ -466,21 +522,40 @@ private fun PairingCodeContent(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    "How to link:",
+                    "How to enter your code manually:",
                     style = MaterialTheme.typography.titleSmall,
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(12.dp))
 
-                InstructionStep(1, "Open WhatsApp on your phone")
-                InstructionStep(2, "Go to Settings > Linked Devices")
-                InstructionStep(3, "Tap \"Link a Device\"")
-                InstructionStep(4, "Enter the code shown above")
+                InstructionStep(1, "Tap \"Copy Code\" above")
+                InstructionStep(2, "Open WhatsApp or WhatsApp Business on your phone")
+                InstructionStep(3, "Tap \u22EE (Android) or Settings (iOS) > Linked devices > Link a device")
+                InstructionStep(4, "Tap \"Link with phone number instead\" at the bottom of the QR scanner")
+                InstructionStep(5, "Paste the 8-character code, then return to Contacts Cleaner")
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Button(
+            onClick = onCheckNow,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = PrimaryNeon,
+                contentColor = SpaceBlack
+            ),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("I've Linked It — Check Connection", fontWeight = FontWeight.Bold)
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         TextButton(onClick = onCancel) {
             Text("Cancel", color = TextMedium)
@@ -522,6 +597,7 @@ private fun SuccessContent(
     syncState: SyncState,
     accuracyState: AccuracyState,
     showAccuracyProgress: Boolean,
+    onContinue: () -> Unit,
     onRetrySync: () -> Unit,
     onRetryAccuracy: () -> Unit,
     onDisconnect: () -> Unit
@@ -617,6 +693,22 @@ private fun SuccessContent(
         }
 
         Spacer(modifier = Modifier.height(24.dp))
+
+        Button(
+            onClick = onContinue,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = PrimaryNeon,
+                contentColor = SpaceBlack
+            ),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            Text("Continue to Results", fontWeight = FontWeight.Bold)
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
 
         WhatsAppDisconnectButton(
             onClick = onDisconnect,
@@ -744,7 +836,7 @@ private fun ErrorContent(
             ),
             shape = RoundedCornerShape(12.dp)
         ) {
-            Text("Try Again", fontWeight = FontWeight.Bold)
+            Text("Check Connection / Try Again", fontWeight = FontWeight.Bold)
         }
     }
 }

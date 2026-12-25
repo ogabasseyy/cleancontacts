@@ -143,9 +143,17 @@ class WhatsAppLinkViewModel(
             try {
                 val status = whatsAppRepository.getSessionStatus(deviceId)
                 if (status.connected) {
+                    timerJob?.cancel()
+                    timerJob = null
+                    pollingJob?.cancel()
+                    pollingJob = null
+                    _pairingCodeExpiration.value = null
                     wasConnected = true
+                    val alreadyConnected = _state.value is WhatsAppLinkState.Connected
                     _state.update { WhatsAppLinkState.Connected }
-                    restoreCacheStateOrSync()
+                    if (!alreadyConnected || _syncState.value is SyncState.Idle || _syncState.value is SyncState.Error) {
+                        restoreCacheStateOrSync()
+                    }
                 } else if (status.error == null && shouldClearDisconnectedState()) {
                     clearStaleConnectedState()
                 }
@@ -307,7 +315,7 @@ class WhatsAppLinkViewModel(
 
         pollingJob = viewModelScope.launch {
             var attempts = 0
-            val maxAttempts = 40 // ~2 minutes with backoff
+            val maxAttempts = 240 // Full 20-minute pairing code window at <=5s intervals
             var delayMs = 2000L
 
             while (isActive && attempts < maxAttempts) {
@@ -332,16 +340,30 @@ class WhatsAppLinkViewModel(
                     // 2026 Best Practice: Always rethrow CancellationException for cooperative cancellation
                     throw e
                 } catch (e: Exception) {
-                    // Continue polling on transient errors
+                    // Continue polling on transient errors (e.g., while app is backgrounded in WhatsApp)
                 }
 
-                // Exponential backoff: 2s -> 4s -> 8s (max)
-                delayMs = (delayMs * 1.5).toLong().coerceAtMost(8000L)
+                // Smooth backoff: 2s -> 3s -> 5s (max) for snappy detection on app switch
+                delayMs = (delayMs * 1.5).toLong().coerceAtMost(5000L)
             }
 
-            // Only show timeout if we weren't cancelled
+            // Final check before reporting timeout in case pairing finished while backgrounded
             if (isActive) {
-                _state.update { WhatsAppLinkState.Error("Connection timed out. Please try again.") }
+                val finalConnected = runCatching { whatsAppRepository.getSessionStatus(deviceId).connected }.getOrDefault(false)
+                if (finalConnected) {
+                    timerJob?.cancel()
+                    timerJob = null
+                    _pairingCodeExpiration.value = null
+                    wasConnected = true
+                    _state.update { WhatsAppLinkState.Connected }
+                    startWhatsAppSync()
+                } else {
+                    _state.update {
+                        WhatsAppLinkState.Error(
+                            "Pairing check timed out while waiting for WhatsApp. If you already linked in WhatsApp, tap Check Connection below."
+                        )
+                    }
+                }
             }
         }
     }
@@ -521,10 +543,26 @@ class WhatsAppLinkViewModel(
     }
 
     /**
-     * Clear any error and return to not linked state.
+     * Re-check whether the session actually connected in the background before resetting to NotLinked.
      */
     fun clearError() {
-        _state.update { WhatsAppLinkState.NotLinked }
+        viewModelScope.launch {
+            _state.update { WhatsAppLinkState.Checking }
+            try {
+                val status = whatsAppRepository.getSessionStatus(deviceId)
+                if (status.connected) {
+                    wasConnected = true
+                    _state.update { WhatsAppLinkState.Connected }
+                    restoreCacheStateOrSync()
+                    return@launch
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Fall through to NotLinked so user can request a new code
+            }
+            _state.update { WhatsAppLinkState.NotLinked }
+        }
     }
 
     /**

@@ -6,8 +6,11 @@ package com.ogabassey.contactscleaner.ui.whatsapp
 import com.ogabassey.contactscleaner.util.extractDigits
 
 import androidx.compose.animation.*
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,8 +25,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
@@ -103,26 +108,19 @@ fun WhatsAppLinkScreen(
             )
         }
     ) { paddingValues ->
+        val scrollState = rememberScrollState()
+        val isKeyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .padding(horizontal = 24.dp)
-                .verticalScroll(rememberScrollState())
-                .imePadding(),
+                .consumeWindowInsets(paddingValues)
+                .imePadding()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (state is WhatsAppLinkState.NotLinked || state is WhatsAppLinkState.Error) {
-                TextButton(onClick = {
-                    viewModel.cancelLinking()
-                    onNavigateBack()
-                }) { Text("Continue without WhatsApp", color = PrimaryNeon) }
-                Text("Linking is optional. You can clean contacts without it.",
-                    color = TextHigh, textAlign = TextAlign.Center)
-                WhatsAppSample()
-            }
-            Spacer(modifier = Modifier.height(24.dp))
-
             // 2026 Best Practice: Simple fade transitions, no conflicting slides with navigation
             AnimatedContent(
                 targetState = state,
@@ -132,6 +130,7 @@ fun WhatsAppLinkScreen(
                 when (currentState) {
                     is WhatsAppLinkState.Checking -> LoadingContent()
                     is WhatsAppLinkState.NotLinked -> PhoneInputContent(
+                        isKeyboardOpen = isKeyboardOpen,
                         onSubmit = { viewModel.requestPairingCode(it) }
                     )
                     is WhatsAppLinkState.RequestingCode -> LoadingContent(
@@ -173,9 +172,15 @@ private fun LoadingContent(message: String = "Checking connection...") {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PhoneInputContent(onSubmit: (String) -> Unit) {
+private fun PhoneInputContent(
+    isKeyboardOpen: Boolean = false,
+    onSubmit: (String) -> Unit
+) {
     var phoneNumber by remember { mutableStateOf("") }
+    var isInputFocused by remember { mutableStateOf(false) }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
 
     // Auto-detect user's region for default country selection
     val regionProvider = koinInject<RegionProvider>()
@@ -209,25 +214,37 @@ private fun PhoneInputContent(onSubmit: (String) -> Unit) {
         selectedCountry.code + phoneNumber
     }
 
+    LaunchedEffect(isKeyboardOpen, isInputFocused) {
+        if (isKeyboardOpen && isInputFocused) {
+            bringIntoViewRequester.bringIntoView()
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Header icon
-        Box(
-            modifier = Modifier
-                .size(80.dp)
-                .clip(CircleShape)
-                .background(PrimaryNeon.copy(alpha = 0.15f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "\uD83D\uDCAC",
-                fontSize = 36.sp
-            )
-        }
+        // Hide decorative hero icon while typing so input + CTA stay comfortably visible above keyboard
+        AnimatedVisibility(visible = !isKeyboardOpen) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .size(80.dp)
+                        .clip(CircleShape)
+                        .background(PrimaryNeon.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PhonelinkSetup,
+                        contentDescription = null,
+                        tint = PrimaryNeon,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
 
-        Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
 
         Text(
             "Link Your WhatsApp",
@@ -245,82 +262,92 @@ private fun PhoneInputContent(onSubmit: (String) -> Unit) {
             textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(if (isKeyboardOpen) 16.dp else 32.dp))
 
-        // Phone input - limit to country-specific digit count
-        OutlinedTextField(
-            value = phoneNumber,
-            onValueChange = { newValue: String ->
-                val digitsOnly = newValue.extractDigits()
-                if (digitsOnly.length <= expectedDigits) {
-                    phoneNumber = digitsOnly
-                }
-            },
-            label = { Text("Phone Number") },
-            placeholder = { Text("812 345 6789") },
-            leadingIcon = {
-                CountryCodePicker(
-                    selectedCountry = selectedCountry,
-                    onCountrySelected = { selectedCountry = it }
-                )
-            },
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Phone,
-                imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(
-                onDone = { 
-                    if (isValid) {
-                        keyboardController?.hide()
-                        onSubmit(fullPhoneNumber)
-                    }
-                }
-            ),
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = PrimaryNeon,
-                unfocusedBorderColor = TextLow,
-                focusedLabelColor = PrimaryNeon,
-                unfocusedLabelColor = TextMedium,
-                cursorColor = PrimaryNeon,
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White
-            ),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Enter phone number" }
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            "Enter $expectedDigits digits for ${selectedCountry.name} (${phoneNumber.length}/$expectedDigits)",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isValid) PrimaryNeon else TextLow
-        )
-
-        Spacer(modifier = Modifier.height(32.dp))
-
-        Button(
-            onClick = { 
-                keyboardController?.hide()
-                onSubmit(fullPhoneNumber) 
-            },
-            enabled = isValid,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = PrimaryNeon,
-                contentColor = SpaceBlack
-            ),
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
-            shape = RoundedCornerShape(12.dp)
+                .bringIntoViewRequester(bringIntoViewRequester),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                "Get Pairing Code",
-                fontWeight = FontWeight.Bold
+            // Phone input - limit to country-specific digit count
+            OutlinedTextField(
+                value = phoneNumber,
+                onValueChange = { newValue: String ->
+                    val digitsOnly = newValue.extractDigits()
+                    if (digitsOnly.length <= expectedDigits) {
+                        phoneNumber = digitsOnly
+                    }
+                },
+                label = { Text("Phone Number") },
+                placeholder = { Text("812 345 6789") },
+                leadingIcon = {
+                    CountryCodePicker(
+                        selectedCountry = selectedCountry,
+                        onCountrySelected = { selectedCountry = it }
+                    )
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Phone,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (isValid) {
+                            keyboardController?.hide()
+                            onSubmit(fullPhoneNumber)
+                        }
+                    }
+                ),
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = PrimaryNeon,
+                    unfocusedBorderColor = TextLow,
+                    focusedLabelColor = PrimaryNeon,
+                    unfocusedLabelColor = TextMedium,
+                    cursorColor = PrimaryNeon,
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { isInputFocused = it.isFocused }
+                    .semantics { contentDescription = "Enter phone number" }
             )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                "Enter $expectedDigits digits for ${selectedCountry.name} (${phoneNumber.length}/$expectedDigits)",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isValid) PrimaryNeon else TextLow
+            )
+
+            Spacer(modifier = Modifier.height(if (isKeyboardOpen) 16.dp else 32.dp))
+
+            Button(
+                onClick = {
+                    keyboardController?.hide()
+                    onSubmit(fullPhoneNumber)
+                },
+                enabled = isValid,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PrimaryNeon,
+                    contentColor = SpaceBlack
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(
+                    "Get Pairing Code",
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(if (isKeyboardOpen) 16.dp else 32.dp))
 
         // Privacy info
         PrivacyInfoCard()

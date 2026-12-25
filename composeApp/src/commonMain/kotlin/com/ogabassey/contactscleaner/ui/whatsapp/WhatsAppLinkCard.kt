@@ -9,10 +9,13 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -331,9 +334,9 @@ fun WhatsAppAccuracyCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        when (state) {
-                            is AccuracyState.Complete -> Icons.Default.CheckCircle
-                            else -> Icons.Default.Refresh
+                        imageVector = when (state) {
+                            is AccuracyState.Complete -> Icons.Default.Verified
+                            else -> Icons.Default.GpsFixed
                         },
                         contentDescription = null,
                         tint = SecondaryNeon,
@@ -377,6 +380,12 @@ fun WhatsAppAccuracyCard(
                     )
                 }
                 else -> {
+                    val resolvedLabel = actionLabel ?: if (state is AccuracyState.Complete) "Run Again" else "Improve Accuracy"
+                    val buttonIcon = when {
+                        actionLabel != null && actionLabel.contains("Link", ignoreCase = true) -> Icons.Default.CloudSync
+                        state is AccuracyState.Complete -> Icons.Default.Refresh
+                        else -> Icons.Default.GpsFixed
+                    }
                     Button(
                         onClick = onImproveClick,
                         enabled = enabled && state !is AccuracyState.Checking,
@@ -387,13 +396,13 @@ fun WhatsAppAccuracyCard(
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Icon(
-                            Icons.Default.Refresh,
+                            imageVector = buttonIcon,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            actionLabel ?: if (state is AccuracyState.Complete) "Run Again" else "Improve Accuracy",
+                            resolvedLabel,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold
                         )

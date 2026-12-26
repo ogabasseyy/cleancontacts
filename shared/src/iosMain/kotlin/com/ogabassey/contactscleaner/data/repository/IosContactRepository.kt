@@ -749,7 +749,7 @@ class IosContactRepository(
 
         if (successfulEntities.isNotEmpty()) {
             recordBackupSafely(
-                contacts = successfulEntities.map { it.toDomainContact() },
+                contacts = formatHistoryEntries(successfulEntities.map { it.id }),
                 actionType = "FORMAT",
                 description = "Standardized ${successfulEntities.size} ${if (successfulEntities.size == 1) "number" else "numbers"}"
             )
@@ -820,7 +820,7 @@ class IosContactRepository(
 
         if (updatedContacts.isNotEmpty()) {
             recordBackupSafely(
-                contacts = updatedContacts,
+                contacts = formatHistoryEntries(updatedContacts.map { it.id }),
                 actionType = "FORMAT",
                 description = "Standardized ${updatedContacts.size} numbers"
             )

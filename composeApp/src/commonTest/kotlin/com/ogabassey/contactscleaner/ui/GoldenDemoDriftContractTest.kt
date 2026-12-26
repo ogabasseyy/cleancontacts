@@ -1,12 +1,8 @@
 package com.ogabassey.contactscleaner.ui
 
 import androidx.lifecycle.viewModelScope
-import com.ogabassey.contactscleaner.data.api.BusinessProfile
-import com.ogabassey.contactscleaner.data.api.WhatsAppContact
-import com.ogabassey.contactscleaner.data.db.entity.LocalContact
 import com.ogabassey.contactscleaner.data.repository.GuestRepository
-import com.ogabassey.contactscleaner.data.repository.WhatsAppCloudSuitePlanner
-import com.ogabassey.contactscleaner.data.repository.WhatsAppNameSyncPlanner
+import com.ogabassey.contactscleaner.di.loadGuestWhatsAppContactsState
 import com.ogabassey.contactscleaner.domain.model.CleanupStatus
 import com.ogabassey.contactscleaner.domain.model.ContactType
 import com.ogabassey.contactscleaner.domain.model.ScanResult
@@ -15,7 +11,6 @@ import com.ogabassey.contactscleaner.ui.whatsapp.CloudSuiteActionState
 import com.ogabassey.contactscleaner.ui.whatsapp.SaveWhatsAppNamesState
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsState
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsViewModel
-import com.ogabassey.contactscleaner.util.encodeRawContactList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -144,97 +139,7 @@ class GoldenDemoDriftContractTest {
         return track(
             WhatsAppContactsViewModel(
                 contactRepository = guest,
-                samples = {
-                    val cards = guest.getContactsAllSnapshot()
-                    val localEntities = cards.map { card ->
-                        LocalContact(
-                            id = card.id,
-                            displayName = card.name,
-                            normalizedNumber = card.normalizedNumber,
-                            rawNumbers = encodeRawContactList(card.numbers),
-                            rawEmails = encodeRawContactList(card.emails),
-                            isWhatsApp = card.isWhatsApp,
-                            isTelegram = card.isTelegram,
-                            accountType = card.accountType,
-                            accountName = card.accountName,
-                            isJunk = card.isJunk,
-                            junkType = card.junkType?.name,
-                            duplicateType = card.duplicateType?.name,
-                            isFormatIssue = card.formatIssue != null,
-                            detectedRegion = card.formatIssue?.regionCode,
-                            isSensitive = card.isSensitive,
-                            sensitiveDescription = card.sensitiveDescription,
-                            matchingKey = card.matchingKey,
-                            platformUid = card.platform_uid,
-                            lastSynced = 0L
-                        )
-                    }
-                    val samples = buildList {
-                        cards.filter { it.isWhatsApp }.forEach { card ->
-                            val isBiz = card.id == 5L
-                            add(
-                                WhatsAppContact(
-                                    jid = "sample-${card.id}",
-                                    phoneNumber = card.normalizedNumber?.takeIf { it.startsWith("+") }
-                                        ?: card.numbers.firstOrNull().orEmpty(),
-                                    name = card.name,
-                                    pushName = if (card.id == 2L) "Ada Okafor" else card.name,
-                                    verifiedName = if (isBiz) "Lagos Artisan Bakery" else null,
-                                    isBusiness = isBiz,
-                                    businessProfile = if (isBiz) {
-                                        BusinessProfile(
-                                            category = "Bakery & Cafe",
-                                            description = "Fresh sourdough & pastries",
-                                            email = "hello@lagosbakery.example",
-                                            website = listOf("https://lagosbakery.example"),
-                                            address = "14 Victoria Island"
-                                        )
-                                    } else null
-                                )
-                            )
-                        }
-                        if (cards.none { it.numbers.any { n -> n.contains("5550199") || n.contains("555 0199") } }) {
-                            add(
-                                WhatsAppContact(
-                                    jid = "sample-unsaved-1",
-                                    phoneNumber = "+1 202 555 0199",
-                                    pushName = "Amara Nwosu",
-                                    isBusiness = false
-                                )
-                            )
-                        }
-                    }
-                    val namePlan = WhatsAppNameSyncPlanner.plan(
-                        whatsAppContacts = samples,
-                        existingPhoneContacts = localEntities,
-                        accountGroups = guest.getAccountGroups()
-                    )
-                    val suitePlan = WhatsAppCloudSuitePlanner.plan(
-                        whatsAppContacts = samples,
-                        existingPhoneContacts = localEntities,
-                        cachedWhatsAppResults = mapOf(
-                            "+12025550147" to true,
-                            "+12025550190" to false
-                        )
-                    ).let { planned ->
-                        planned.copy(
-                            businessEnrichments = planned.businessEnrichments.filterNot {
-                                guest.isBusinessProfileEnriched(it.contactId)
-                            }
-                        )
-                    }
-                    val eligibleNonWaCount = guest.getContactsSnapshotByType(ContactType.NON_WHATSAPP).size
-                    WhatsAppContactsState.Loaded(
-                        contacts = samples,
-                        businessCount = samples.count { it.isBusiness },
-                        personalCount = samples.count { !it.isBusiness },
-                        totalCount = samples.size,
-                        nonWhatsAppCount = eligibleNonWaCount,
-                        hasMore = false,
-                        nameSyncPlan = namePlan,
-                        cloudSuitePlan = suitePlan
-                    )
-                }
+                samples = { loadGuestWhatsAppContactsState(guest) }
             )
         )
     }
@@ -305,7 +210,15 @@ class GoldenDemoDriftContractTest {
             assertIs<CleanupStatus.Success>(repo.standardizeAllFormatIssues().last())
             assertZeroSummaryToDetailDrift(repo, "$modeLabel after format standardization")
             assertEquals(0, repo.results.scanResult?.formatIssueCount)
-            assertEquals("FORMAT", repo.getLastSnapshot()?.actionType)
+            val formatSnapshot = assertNotNull(repo.getLastSnapshot())
+            assertEquals("FORMAT", formatSnapshot.actionType)
+            assertTrue(formatSnapshot.contacts.isNotEmpty(), "$modeLabel: FORMAT history must preserve affected-contact count")
+            assertTrue(
+                formatSnapshot.contacts.all {
+                    it.name == null && it.numbers.isEmpty() && it.emails.isEmpty() && it.normalizedNumber == null
+                },
+                "$modeLabel: non-undoable FORMAT history must store display-only placeholders without PII or stale phone numbers"
+            )
 
             // 6. WhatsApp Contacts & All 4 Cloud Suite Superpowers E2E
 

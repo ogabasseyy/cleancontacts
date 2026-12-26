@@ -404,7 +404,7 @@ internal class GuestRepository(internal val groupOnly: Boolean) : ContactReposit
         if (next == originals.value || standardizedBefore.isEmpty()) return false
         originals.value = next
         performBackup(
-            standardizedBefore,
+            standardizedBefore.map { Contact(id = it.id, name = null, numbers = emptyList(), normalizedNumber = null) },
             "FORMAT",
             "Standardized ${standardizedBefore.size} ${if (standardizedBefore.size == 1) "number" else "numbers"}"
         )

@@ -127,6 +127,13 @@ abstract class BaseContactRepository(
         return ignoredIds
     }
 
+    /**
+     * Minimal display-only history entries for non-undoable `FORMAT` operations so local history
+     * records keep accurate affected-contact counts without retaining stale or unnecessary PII.
+     */
+    protected fun formatHistoryEntries(ids: List<Long>): List<Contact> =
+        ids.map { Contact(id = it, name = null, numbers = emptyList(), normalizedNumber = null) }
+
     protected suspend fun recordBackupSafely(
         contacts: List<Contact>,
         actionType: String,

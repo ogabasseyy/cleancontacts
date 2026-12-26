@@ -15,9 +15,12 @@ import com.ogabassey.contactscleaner.domain.repository.BillingRepository
 import com.ogabassey.contactscleaner.domain.repository.ContactRepository
 import com.ogabassey.contactscleaner.domain.repository.UsageRepository
 import com.ogabassey.contactscleaner.util.BackgroundOperationManager
+import com.ogabassey.contactscleaner.util.CleanupOperations
+import com.ogabassey.contactscleaner.util.OperationStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,14 +34,40 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import androidx.lifecycle.viewModelScope
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CategoryViewModelPremiumTest {
+    private val activeOperations = mutableListOf<CleanupOperations>()
+    private val activeViewModels = mutableListOf<CategoryViewModel>()
+
+    private fun createViewModel(
+        contactRepository: ContactRepository,
+        billingRepository: BillingRepository,
+        usageRepository: UsageRepository
+    ): CategoryViewModel {
+        val isolatedOperations = CleanupOperations().also { activeOperations.add(it) }
+        return CategoryViewModel(
+            contactRepository = contactRepository,
+            billingRepository = billingRepository,
+            usageRepository = usageRepository,
+            operations = isolatedOperations
+        ).also { activeViewModels.add(it) }
+    }
+
     @AfterTest
     fun tearDown() {
+        activeViewModels.forEach { it.viewModelScope.cancel() }
+        activeViewModels.clear()
+        activeOperations.forEach {
+            it.cancel(reason = "test_teardown")
+            it.dismiss()
+            it.close()
+        }
+        activeOperations.clear()
         BackgroundOperationManager.cancel(reason = "test_teardown")
         BackgroundOperationManager.dismiss()
         Dispatchers.resetMain()
@@ -49,7 +78,7 @@ class CategoryViewModelPremiumTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val contacts = FakeContactRepository()
         val usage = FakeUsageRepository()
-        val viewModel = CategoryViewModel(
+        val viewModel = createViewModel(
             contactRepository = contacts,
             billingRepository = FakeBillingRepository(isPremium = false),
             usageRepository = usage
@@ -72,11 +101,15 @@ class CategoryViewModelPremiumTest {
 
         withContext(Dispatchers.Default.limitedParallelism(1)) {
             withTimeout(1_000) {
-                while (usage.incrementCount == 0) {
+                while (
+                    usage.incrementCount == 0 ||
+                    viewModel.operations.currentOperation.value?.status == OperationStatus.Running
+                ) {
                     delay(10)
                 }
             }
         }
+        advanceUntilIdle()
         assertEquals(1, usage.incrementCount)
     }
 
@@ -86,7 +119,7 @@ class CategoryViewModelPremiumTest {
         val contacts = FakeContactRepository()
         contacts.mergeDuplicateResult = CleanupStatus.Success("No duplicates found")
         val usage = FakeUsageRepository()
-        val viewModel = CategoryViewModel(
+        val viewModel = createViewModel(
             contactRepository = contacts,
             billingRepository = FakeBillingRepository(isPremium = false),
             usageRepository = usage
@@ -103,7 +136,7 @@ class CategoryViewModelPremiumTest {
     fun pagedCategoryUsesSqlCountWithoutMaterializingContactsAndRefreshesCountOnSingleDelete() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val contacts = FakeContactRepository(pagingEnabled = true)
-        val viewModel = CategoryViewModel(
+        val viewModel = createViewModel(
             contactRepository = contacts,
             billingRepository = FakeBillingRepository(isPremium = true),
             usageRepository = FakeUsageRepository()
@@ -127,7 +160,7 @@ class CategoryViewModelPremiumTest {
     fun deletingOneMemberOfTwoContactDuplicateGroupDissolvesGroupAndClearsCounts() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val contacts = FakeContactRepository()
-        val viewModel = CategoryViewModel(
+        val viewModel = createViewModel(
             contactRepository = contacts,
             billingRepository = FakeBillingRepository(isPremium = true),
             usageRepository = FakeUsageRepository()

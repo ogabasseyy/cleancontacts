@@ -35,10 +35,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.paging.LoadState
+import androidx.paging.compose.collectAsLazyPagingItems
 import com.ogabassey.contactscleaner.domain.model.Contact
 import com.ogabassey.contactscleaner.domain.model.ContactType
 import com.ogabassey.contactscleaner.domain.model.DuplicateGroupSummary
-import com.ogabassey.contactscleaner.ui.components.BackgroundOperationOverlay
 import com.ogabassey.contactscleaner.ui.components.VerticalScrollBar
 import com.ogabassey.contactscleaner.ui.components.glassy
 import com.ogabassey.contactscleaner.ui.theme.*
@@ -59,6 +60,14 @@ import org.koin.compose.viewmodel.koinViewModel
  */
 private fun Contact.getTargetId(): String = if (isIOS) platform_uid ?: id.toString() else id.toString()
 
+private fun stripDuplicateGroupTypePrefix(groupKey: String): String = when {
+    groupKey.startsWith("NUMBER_MATCH|") -> groupKey.removePrefix("NUMBER_MATCH|")
+    groupKey.startsWith("EMAIL_MATCH|") -> groupKey.removePrefix("EMAIL_MATCH|")
+    groupKey.startsWith("NAME_MATCH|") -> groupKey.removePrefix("NAME_MATCH|")
+    groupKey.startsWith("SIMILAR_NAME_MATCH|") -> groupKey.removePrefix("SIMILAR_NAME_MATCH|")
+    else -> groupKey
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoryDetailScreen(
@@ -73,11 +82,16 @@ fun CategoryDetailScreen(
     val shareLauncher = rememberShareLauncher()
     val uiState by viewModel.uiState.collectAsState()
     val contacts by viewModel.contacts.collectAsState()
+    val categoryCount by viewModel.categoryCount.collectAsState()
+    val isPagedMode by viewModel.isPagedMode.collectAsState()
+    val lazyPagingItems = viewModel.pagedContacts.collectAsLazyPagingItems()
     val duplicateGroups by viewModel.duplicateGroups.collectAsState()
     val groupContacts by viewModel.groupContacts.collectAsState()
     val deletingContactId by viewModel.deletingContactId.collectAsState()
     val exportData by viewModel.exportData.collectAsState()
-    val freeActionsRemaining by viewModel.freeActionsRemaining.collectAsState(initial = 2)
+    val freeActionsRemaining by viewModel.freeActionsRemaining.collectAsState(
+        initial = com.ogabassey.contactscleaner.domain.repository.UsageRepository.MAX_FREE_ACTIONS
+    )
     val isPremium by viewModel.isPremium.collectAsState()
 
     // Track export format for proper file extension
@@ -179,7 +193,9 @@ fun CategoryDetailScreen(
         ContactType.DUP_SIMILAR_NAME -> "Similar Names"
         ContactType.FORMAT_ISSUE -> "Format Issues"
         ContactType.WHATSAPP -> "WhatsApp Contacts"
+        ContactType.NON_WHATSAPP -> "Non-WhatsApp Contacts"
         ContactType.TELEGRAM -> "Telegram Contacts"
+        ContactType.DUP_CROSS_ACCOUNT -> "Cross-Account Duplicates"
         ContactType.SENSITIVE -> "Sensitive Data"
         ContactType.JUNK_NO_NAME -> "Missing Names"
         ContactType.JUNK_NO_NUMBER -> "Missing Numbers"
@@ -199,21 +215,45 @@ fun CategoryDetailScreen(
     // 2026 Best Practice: Snackbar for success hints (e.g., pull-to-refresh reminder)
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Show snackbar when there's a success message
+    // Show snackbar when there's a success or background error message
     LaunchedEffect(uiState) {
-        val state = uiState
-        if (state is CategoryUiState.Success && state.message != null) {
-            snackbarHostState.showSnackbar(
-                message = state.message,
-                duration = SnackbarDuration.Short
-            )
+        when (val state = uiState) {
+            is CategoryUiState.Success -> {
+                if (state.message != null) {
+                    snackbarHostState.showSnackbar(
+                        message = state.message,
+                        duration = SnackbarDuration.Short
+                    )
+                }
+            }
+            is CategoryUiState.Error -> {
+                if (contactToDelete == null) {
+                    snackbarHostState.showSnackbar(
+                        message = state.message,
+                        duration = SnackbarDuration.Short
+                    )
+                    viewModel.resetState()
+                }
+            }
+            else -> Unit
         }
     }
 
+    val refreshState = lazyPagingItems.loadState.refresh
+    val appendFinishedEmpty = refreshState is LoadState.NotLoading &&
+        lazyPagingItems.loadState.append.endOfPaginationReached &&
+        lazyPagingItems.itemCount == 0
+    val awaitingInitialPage = categoryCount > 0 &&
+        lazyPagingItems.itemCount == 0 &&
+        !appendFinishedEmpty &&
+        (refreshState is LoadState.Loading || refreshState is LoadState.NotLoading)
+    val effectivePagedCount = if (appendFinishedEmpty) 0 else categoryCount
+
+    val displayCount = if (isPagedMode) effectivePagedCount else contacts.size
     val countLabel = if (isDuplicateType) {
         "${duplicateGroups.size} Groups"
     } else {
-        "${contacts.size} Items"
+        "${displayCount.formatWithCommas()} Items"
     }
 
     Scaffold(
@@ -297,7 +337,13 @@ fun CategoryDetailScreen(
                 // ACTIONS Utility Bar at TOP (not in a separate tab)
                 ResultsUtilityBar(
                     contactType = type,
-                    hasActionItems = if (isDuplicateType) duplicateGroups.isNotEmpty() else contacts.isNotEmpty(),
+                    hasActionItems = if (isDuplicateType) {
+                        duplicateGroups.isNotEmpty()
+                    } else if (isPagedMode) {
+                        effectivePagedCount > 0
+                    } else {
+                        contacts.isNotEmpty()
+                    },
                     onDeleteAll = { showConfirmationDialog = true },
                     onMergeAll = { showConfirmationDialog = true },
                     onExportAll = {
@@ -338,12 +384,131 @@ fun CategoryDetailScreen(
                                 )
                             }
                         }
+                        isPagedMode -> {
+                            when {
+                                effectivePagedCount == 0 && refreshState !is LoadState.Error -> {
+                                    EmptyCategoryState(type = type, accentColor = accentColor)
+                                }
+                                awaitingInitialPage -> {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(color = accentColor)
+                                    }
+                                }
+                                refreshState is LoadState.NotLoading &&
+                                    lazyPagingItems.itemCount == 0 -> {
+                                    EmptyCategoryState(type = type, accentColor = accentColor)
+                                }
+                                refreshState is LoadState.Error &&
+                                    lazyPagingItems.itemCount == 0 -> {
+                                    val errorState = refreshState
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Text(
+                                                errorState.error.message ?: "Failed to load contacts",
+                                                color = ErrorNeon,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Button(
+                                                onClick = { lazyPagingItems.retry() },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = PrimaryNeon,
+                                                    contentColor = SpaceBlack
+                                                )
+                                            ) {
+                                                Text("RETRY", fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    val listState = rememberLazyListState()
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        LazyColumn(
+                                            state = listState,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            contentPadding = PaddingValues(bottom = 20.dp),
+                                            modifier = Modifier.fillMaxSize()
+                                        ) {
+                                            items(
+                                                count = lazyPagingItems.itemCount,
+                                                key = { index ->
+                                                    lazyPagingItems.peek(index)?.id ?: "placeholder_$index"
+                                                },
+                                                contentType = { "contact_row" }
+                                            ) { index ->
+                                                lazyPagingItems[index]?.let { contact ->
+                                                    ContactListItem(
+                                                        contact = contact,
+                                                        accentColor = accentColor,
+                                                        isFormatType = type == ContactType.FORMAT_ISSUE,
+                                                        onContactClick = { c ->
+                                                            openCard(c)
+                                                        },
+                                                        onDeleteContact = { contactToDelete = it },
+                                                        onEditContact = { c ->
+                                                            openCard(c)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            if (lazyPagingItems.loadState.append is LoadState.Loading) {
+                                                item(key = "append_loading", contentType = "loading_row") {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 16.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(24.dp),
+                                                            color = accentColor,
+                                                            strokeWidth = 2.dp
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (lazyPagingItems.loadState.append is LoadState.Error) {
+                                                item(key = "append_error", contentType = "error_row") {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 12.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        TextButton(onClick = { lazyPagingItems.retry() }) {
+                                                            Text("Tap to retry loading more", color = ErrorNeon)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        VerticalScrollBar(
+                                            listState = listState,
+                                            modifier = Modifier
+                                                .align(Alignment.CenterEnd)
+                                                .padding(end = 4.dp, top = 8.dp, bottom = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         contacts.isEmpty() && uiState is CategoryUiState.Success -> {
                             EmptyCategoryState(type = type, accentColor = accentColor)
                         }
                         else -> {
                             // Show flat contact list for non-duplicate types
                             val listState = rememberLazyListState()
+                            val sortedContacts = remember(contacts) { contacts.sortedBy { it.name ?: "" } }
                             Box(modifier = Modifier.fillMaxSize()) {
                                 LazyColumn(
                                     state = listState,
@@ -351,7 +516,11 @@ fun CategoryDetailScreen(
                                     contentPadding = PaddingValues(bottom = 20.dp),
                                     modifier = Modifier.fillMaxSize()
                                 ) {
-                                    items(contacts.sortedBy { it.name ?: "" }, key = { it.id }) { contact ->
+                                    items(
+                                        items = sortedContacts,
+                                        key = { it.id },
+                                        contentType = { "contact_row" }
+                                    ) { contact ->
                                         ContactListItem(
                                             contact = contact,
                                             accentColor = accentColor,
@@ -428,8 +597,11 @@ fun CategoryDetailScreen(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 // Group key display
+                val displaySelectedGroupKey = remember(selectedGroupKey) {
+                    selectedGroupKey?.let(::stripDuplicateGroupTypePrefix).orEmpty()
+                }
                 Text(
-                    "Matching: $selectedGroupKey",
+                    "Matching: $displaySelectedGroupKey",
                     style = MaterialTheme.typography.bodyMedium,
                     color = accentColor,
                     fontWeight = FontWeight.Medium
@@ -463,13 +635,20 @@ fun CategoryDetailScreen(
                         modifier = Modifier.padding(bottom = 8.dp)
                     )
 
+                    val sortedGroupContacts = remember(groupContacts) {
+                        groupContacts.sortedBy { it.name ?: "" }
+                    }
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 300.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(groupContacts.sortedBy { it.name ?: "" }, key = { it.id }) { contact ->
+                        items(
+                            items = sortedGroupContacts,
+                            key = { it.id },
+                            contentType = { "group_contact_row" }
+                        ) { contact ->
                             ContactListItem(
                                 contact = contact,
                                 accentColor = accentColor,
@@ -569,7 +748,7 @@ fun CategoryDetailScreen(
                         viewModel.performAction(type)
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (actionText == "delete") ErrorNeon else PrimaryNeon,
+                        containerColor = if (actionText == "move to Trash") ErrorNeon else PrimaryNeon,
                         contentColor = SpaceBlack
                     )
                 ) {
@@ -663,6 +842,7 @@ fun CategoryDetailScreen(
                 if (hasError) {
                     Button(
                         onClick = {
+                            deletionStarted = true
                             viewModel.resetState()
                             contactToDelete?.let { viewModel.deleteSingleContact(it, type) }
                         },
@@ -673,6 +853,7 @@ fun CategoryDetailScreen(
                 } else {
                     Button(
                         onClick = {
+                            deletionStarted = true
                             contactToDelete?.let { viewModel.deleteSingleContact(it, type) }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = ErrorNeon, contentColor = SpaceBlack),
@@ -943,13 +1124,6 @@ fun CategoryDetailScreen(
             }
         )
     }
-
-    // 2026 Best Practice: Background operation overlay with minimize-to-bubble support
-    // Shows streaming progress for bulk operations (fix all, merge all, delete all)
-    BackgroundOperationOverlay(
-        operations = viewModel.operations,
-        onRescan = onNavigateToResultsWithRescan
-    )
 }
 
 @Composable
@@ -1076,13 +1250,18 @@ private fun DuplicateGroupList(
             Text("No duplicate groups found.", color = TextLow)
         }
     } else {
+        val sortedGroups = remember(groups) { groups.sortedBy { it.groupKey } }
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(bottom = 20.dp)
         ) {
-            items(groups.sortedBy { it.groupKey }, key = { it.groupKey }) { group ->
+            items(
+                items = sortedGroups,
+                key = { it.groupKey },
+                contentType = { "duplicate_group_row" }
+            ) { group ->
                 DuplicateGroupItem(group, accentColor, onGroupClick)
             }
         }
@@ -1099,6 +1278,7 @@ private data class EmptyStateContent(
 
 private fun ContactType.isCleanupCategory(): Boolean = when (this) {
     ContactType.JUNK,
+    ContactType.NON_WHATSAPP,
     ContactType.DUPLICATE,
     ContactType.DUP_EMAIL,
     ContactType.DUP_NUMBER,
@@ -1225,6 +1405,9 @@ private fun DuplicateGroupItem(
     accentColor: Color,
     onGroupClick: (DuplicateGroupSummary) -> Unit
 ) {
+    val displayGroupKey = remember(group.groupKey) {
+        stripDuplicateGroupTypePrefix(group.groupKey)
+    }
     // 2026 Fix: Removed redundant AnimatedVisibility(visible = true)
     // Animation is handled by LazyColumn's item appearance
     Row(
@@ -1233,7 +1416,7 @@ private fun DuplicateGroupItem(
             .glassy(radius = 16.dp)
             .clickable(role = Role.Button) { onGroupClick(group) }
             .semantics(mergeDescendants = true) {
-                contentDescription = "Group ${group.groupKey}, ${group.count} contacts. ${group.previewNames}"
+                contentDescription = "Group $displayGroupKey, ${group.count} contacts. ${group.previewNames}"
             }
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1253,7 +1436,7 @@ private fun DuplicateGroupItem(
         Spacer(modifier = Modifier.width(16.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                group.groupKey,
+                displayGroupKey,
                 color = TextHigh,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -1467,6 +1650,7 @@ private fun FreeActionsExhaustedBanner(
 private fun getColorForType(type: ContactType): Color {
     return when {
         type.name.startsWith("JUNK") || type == ContactType.JUNK_FANCY_FONT -> ErrorNeon
+        type == ContactType.NON_WHATSAPP -> WarningNeon
         type.name.startsWith("DUP") -> WarningNeon
         type == ContactType.WHATSAPP -> SuccessNeon
         type == ContactType.TELEGRAM -> SecondaryNeon

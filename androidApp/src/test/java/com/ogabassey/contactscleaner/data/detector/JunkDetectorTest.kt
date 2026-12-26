@@ -103,4 +103,29 @@ class JunkDetectorTest {
         assertEquals(3, result.size)
         assertTrue(result.all { it.type == JunkType.FANCY_FONT_NAME })
     }
+
+    @Test
+    fun `allows valid post-dial pauses and extensions while catching mid-number symbols and alpha suffixes`() {
+        assertNull(junkDetector.getJunkType("Office", "+1 (202) 555-0146,102#"))
+        assertNull(junkDetector.getJunkType("Conference", "+1 (202) 555-0146,,1234#"))
+        assertNull(junkDetector.getJunkType("Bridge PIN", "+1 (202) 555-0146,8887777"))
+        assertNull(junkDetector.getJunkType("Wait Ext", "+1 (202) 555-0146;99"))
+        assertNull(junkDetector.getJunkType("Ext Dot", "+1 (202) 555-0146 ext. 102"))
+        assertNull(junkDetector.getJunkType("Extension Word", "+1 (202) 555-0146 extension 9"))
+        assertNull(junkDetector.getJunkType("Short X", "+1 (202) 555-0146 x102"))
+        assertNull(junkDetector.getJunkType("Hyphen X", "49-170-123456-x99"))
+        assertNull(junkDetector.getJunkType("Dots", "202.555.0146"))
+
+        assertEquals(JunkType.INVALID_CHAR, junkDetector.getJunkType("Vanity", "202-555-ABCD"))
+        assertEquals(JunkType.INVALID_CHAR, junkDetector.getJunkType("Mid Star", "0803*123*4567"))
+        assertEquals(JunkType.INVALID_CHAR, junkDetector.getJunkType("Bad Suffix", "+1 (202) 555-0146,ABCD"))
+    }
+
+    @Test
+    fun `requires at least two digits for USSD service code short-number exemption`() {
+        assertNull(junkDetector.getJunkType("GTBank", "*737#"))
+        assertNull(junkDetector.getJunkType("Balance", "*310#"))
+        assertNull(junkDetector.getJunkType("CLIR", "#31#08031234567"))
+        assertEquals(JunkType.SHORT_NUMBER, junkDetector.getJunkType("Too Short USSD", "*1"))
+    }
 }

@@ -88,7 +88,14 @@ private fun OperationProgressModal(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.85f)),
+            .background(Color.Black.copy(alpha = 0.85f))
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+            },
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -361,10 +368,15 @@ private fun FloatingOperationBubble(
         val paddingPx = with(androidx.compose.ui.platform.LocalDensity.current) { padding.toPx() }
 
         // Min/max offsets (negative X moves left, negative Y moves up from bottom-end anchor)
-        val minX = -(constraints.maxWidth - bubbleWidthPx - paddingPx * 2)
+        val minX = -(constraints.maxWidth - bubbleWidthPx - paddingPx * 2).coerceAtLeast(0f)
         val maxX = 0f
-        val minY = -(constraints.maxHeight - bubbleHeightPx - paddingPx * 2)
+        val minY = -(constraints.maxHeight - bubbleHeightPx - paddingPx * 2).coerceAtLeast(0f)
         val maxY = 0f
+
+        LaunchedEffect(minX, minY) {
+            offsetX = offsetX.coerceIn(minX, maxX)
+            offsetY = offsetY.coerceIn(minY, maxY)
+        }
 
         Surface(
             modifier = Modifier
@@ -374,7 +386,7 @@ private fun FloatingOperationBubble(
                     scaleX = pulseScale
                     scaleY = pulseScale
                 }
-                .pointerInput(Unit) {
+                .pointerInput(minX, minY) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
                         // 2026 Fix: Clamp offset to keep bubble within screen bounds

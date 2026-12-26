@@ -5,19 +5,25 @@ import com.ogabassey.contactscleaner.data.detector.DuplicateDetector
 import com.ogabassey.contactscleaner.domain.model.Contact
 import com.ogabassey.contactscleaner.domain.model.DuplicateGroup
 import com.ogabassey.contactscleaner.domain.model.DuplicateType
-import com.ogabassey.contactscleaner.util.firstNonBlankSegment
-import com.ogabassey.contactscleaner.util.splitAndFilterNotBlank
+import com.ogabassey.contactscleaner.util.decodeRawContactList
 
 object ContactDuplicateMetadataResolver {
 
-    fun apply(contacts: List<LocalContact>, duplicateDetector: DuplicateDetector): List<LocalContact> {
+    fun apply(
+        contacts: List<LocalContact>,
+        duplicateDetector: DuplicateDetector,
+        ignoredIds: Set<Long> = emptySet()
+    ): List<LocalContact> {
         if (contacts.isEmpty()) return contacts
 
-        // ⚡ Bolt Optimization: Replace full mapping with a pre-sized ArrayList
-        // and eliminate the secondary O(N) map pass by applying assignments directly.
+        // Exclude read-only synced accounts (WhatsApp/Telegram) and Safe List contacts BEFORE
+        // running DuplicateDetector so synced rows never hijack/poison editable duplicate groups.
         val domainContacts = ArrayList<Contact>(contacts.size)
         for (i in contacts.indices) {
-            domainContacts.add(contacts[i].toDuplicateContact())
+            val entity = contacts[i]
+            if (entity.id in ignoredIds) continue
+            if (WhatsAppNameSyncPlanner.isReadOnlySyncedAccount(entity.accountType)) continue
+            domainContacts.add(entity.toDuplicateContact())
         }
 
         val duplicateGroups = duplicateDetector.detectDuplicates(domainContacts) +
@@ -28,11 +34,13 @@ object ContactDuplicateMetadataResolver {
         val result = ArrayList<LocalContact>(contacts.size)
         for (i in contacts.indices) {
             val contact = contacts[i]
-            val assignment = assignments[contact.id]
+            val isExcluded = contact.id in ignoredIds ||
+                WhatsAppNameSyncPlanner.isReadOnlySyncedAccount(contact.accountType)
+            val assignment = if (isExcluded) null else assignments[contact.id]
             result.add(
                 contact.copy(
                     duplicateType = assignment?.first?.name,
-                    matchingKey = assignment?.second ?: defaultMatchingKey(contact)
+                    matchingKey = if (isExcluded) null else (assignment?.second ?: defaultMatchingKey(contact))
                 )
             )
         }
@@ -42,27 +50,83 @@ object ContactDuplicateMetadataResolver {
     internal fun buildDuplicateAssignments(
         groups: List<DuplicateGroup>
     ): Map<Long, Pair<DuplicateType, String>> {
-        val assignments = mutableMapOf<Long, Pair<DuplicateType, String>>()
+        val assignments = LinkedHashMap<Long, Pair<DuplicateType, String>>()
+        val groupCounts = HashMap<Pair<DuplicateType, String>, Int>()
 
         groups.forEach { group ->
-            group.contacts.forEach { contact ->
+            val targetGroup = group.duplicateType to group.matchingKey
+            val targetPriority = priorityOf(group.duplicateType)
+            val distinctContacts = group.contacts.distinctBy { it.id }
+            if (distinctContacts.size < 2) return@forEach
+
+            val tentativeCounts = HashMap<Pair<DuplicateType, String>, Int>()
+            val eligibleIds = ArrayList<Long>(distinctContacts.size)
+            var existingInTarget = groupCounts[targetGroup] ?: 0
+
+            for (contact in distinctContacts) {
                 val current = assignments[contact.id]
-                if (current == null || priorityOf(group.duplicateType) >= priorityOf(current.first)) {
-                    assignments[contact.id] = group.duplicateType to group.matchingKey
+                when {
+                    current == null -> eligibleIds.add(contact.id)
+                    current == targetGroup -> Unit
+                    targetPriority > priorityOf(current.first) -> {
+                        val remaining = (tentativeCounts[current] ?: groupCounts[current] ?: 0) - 1
+                        tentativeCounts[current] = remaining
+                        eligibleIds.add(contact.id)
+                    }
+                    targetPriority == priorityOf(current.first) -> {
+                        val currentSize = tentativeCounts[current] ?: groupCounts[current] ?: 0
+                        if (currentSize > 2) {
+                            tentativeCounts[current] = currentSize - 1
+                            eligibleIds.add(contact.id)
+                        }
+                    }
                 }
+            }
+
+            if (existingInTarget + eligibleIds.size >= 2) {
+                for (contactId in eligibleIds) {
+                    val previous = assignments.put(contactId, targetGroup)
+                    if (previous != null && previous != targetGroup) {
+                        val updatedPrev = (groupCounts[previous] ?: 1) - 1
+                        if (updatedPrev <= 0) {
+                            groupCounts.remove(previous)
+                        } else {
+                            groupCounts[previous] = updatedPrev
+                        }
+                    }
+                    existingInTarget++
+                }
+                groupCounts[targetGroup] = existingInTarget
+            }
+        }
+
+        // Remove any singleton remnants left behind if a higher-priority group stole a member
+        val iterator = assignments.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if ((groupCounts[entry.value] ?: 0) < 2) {
+                iterator.remove()
             }
         }
 
         return assignments
     }
 
-    internal fun defaultMatchingKey(contact: LocalContact): String? {
-        return contact.normalizedNumber?.takeIf { it.isNotBlank() }
-            ?: contact.rawEmails
-                .firstNonBlankSegment(',')
+    /**
+     * Resolves a fallback phone/email identity key for cross-account matching when a contact has
+     * no duplicate-group assignment. Never falls back to [LocalContact.displayName] so name-only
+     * contacts with different or missing numbers never collide across accounts.
+     */
+    fun defaultMatchingKey(contact: LocalContact): String? {
+        return contact.normalizedNumber?.trim()?.takeIf { it.isNotEmpty() }
+            ?: contact.rawNumbers
+                .decodeRawContactList()
+                .firstOrNull()
                 ?.trim()
-                ?.lowercase()
-            ?: contact.displayName
+                ?.takeIf { it.isNotEmpty() }
+            ?: contact.rawEmails
+                .decodeRawContactList()
+                .firstOrNull()
                 ?.trim()
                 ?.lowercase()
                 ?.takeIf { it.isNotEmpty() }
@@ -79,8 +143,8 @@ object ContactDuplicateMetadataResolver {
         return Contact(
             id = id,
             name = displayName,
-            numbers = rawNumbers.splitAndFilterNotBlank(','),
-            emails = rawEmails.splitAndFilterNotBlank(','),
+            numbers = rawNumbers.decodeRawContactList(),
+            emails = rawEmails.decodeRawContactList(),
             normalizedNumber = normalizedNumber,
             isWhatsApp = isWhatsApp,
             isTelegram = isTelegram,

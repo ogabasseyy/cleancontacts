@@ -2,7 +2,6 @@ package com.ogabassey.contactscleaner.di
 
 import com.ogabassey.contactscleaner.data.repository.ContactRepositoryImpl
 import com.ogabassey.contactscleaner.data.repository.RevenueCatKmpBillingRepository
-import com.ogabassey.contactscleaner.data.repository.ScanSettingsRepository
 import com.ogabassey.contactscleaner.data.source.ContactsProviderSource
 import com.ogabassey.contactscleaner.domain.repository.BillingRepository
 import com.ogabassey.contactscleaner.domain.repository.ContactRepository
@@ -40,7 +39,4 @@ val androidDataModule = module {
     single<com.ogabassey.contactscleaner.domain.repository.FileService> {
         com.ogabassey.contactscleaner.data.repository.FileServiceImpl(androidContext())
     }
-
-    // Scan Settings Repository
-    single { ScanSettingsRepository(androidContext()) }
 }

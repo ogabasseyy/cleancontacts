@@ -5,6 +5,8 @@ import com.russhwolf.settings.Settings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Implementation of UsageRepository using Multiplatform Settings.
@@ -15,6 +17,8 @@ class UsageRepositoryImpl(
     private val settings: Settings
 ) : UsageRepository {
 
+    private val usageMutex = Mutex()
+
     // Use StateFlow to track changes locally (Settings doesn't have built-in flow support on all platforms)
     private val _freeActionsUsed = MutableStateFlow(settings.getInt(KEY_FREE_ACTIONS_USED, 0))
 
@@ -24,14 +28,14 @@ class UsageRepositoryImpl(
         (UsageRepository.MAX_FREE_ACTIONS - used).coerceAtLeast(0)
     }
 
-    override suspend fun incrementFreeActions() {
+    override suspend fun incrementFreeActions() = usageMutex.withLock {
         val newValue = _freeActionsUsed.value + 1
         settings.putInt(KEY_FREE_ACTIONS_USED, newValue)
         _freeActionsUsed.value = newValue
     }
 
-    override suspend fun canPerformFreeAction(): Boolean {
-        return _freeActionsUsed.value < UsageRepository.MAX_FREE_ACTIONS
+    override suspend fun canPerformFreeAction(): Boolean = usageMutex.withLock {
+        _freeActionsUsed.value < UsageRepository.MAX_FREE_ACTIONS
     }
 
     private val _rawScannedCount = MutableStateFlow(settings.getInt(KEY_RAW_SCANNED_COUNT, 0))

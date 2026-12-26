@@ -120,4 +120,51 @@ class SensitiveDataDetectorTest {
     fun `returns null for whitespace-only string`() {
         assertNull(detector.analyze("   "))
     }
+
+    @Test
+    fun `ignores academic and work email addresses resembling NINO, passport, or SSN`() {
+        assertNull(detector.analyze("ab123456@ucl.ac.uk", "GB"))
+        assertNull(detector.analyze("ab123456c@ucl.ac.uk", "GB"))
+        assertNull(detector.analyze("A1234567@nyu.edu", "US"))
+        assertNull(detector.analyze("Contact A1234567@nyu.edu", "US"))
+        assertNull(detector.analyze("123-45-6789@example.com", "US"))
+    }
+
+    @Test
+    fun `enforces UK NINO mandatory suffix letter and HMRC disallowed prefixes`() {
+        assertNull(detector.analyze("AB123456", "GB"))
+        assertNull(detector.analyze("GB123456A", "GB"))
+        assertNull(detector.analyze("BG123456B", "GB"))
+        assertNull(detector.analyze("NK123456C", "GB"))
+        assertNull(detector.analyze("TN123456D", "GB"))
+        assertNull(detector.analyze("ZZ123456A", "GB"))
+        assertEquals(SensitiveType.UK_NINO, detector.analyze("AB 12 34 56 C", "GB")?.type)
+    }
+
+    @Test
+    fun `does not flag valid 9-digit European phone numbers as USA SSNs`() {
+        assertNull(detector.analyze("501-23-4567", "PL"))
+        assertNull(detector.analyze("612-34-5678", "ES"))
+        // Explicitly labeled SSN is still caught even on non-US locale
+        assertEquals(SensitiveType.USA_SSN, detector.analyze("SSN 501-23-4567", "PL")?.type)
+    }
+
+    @Test
+    fun `enforces card IIN length rules and excludes bare international phone numbers from credit cards`() {
+        assertNull(detector.analyze("234 803 123 4561", "US"))
+        assertNull(detector.analyze("49 151 2345 6786", "DE"))
+        assertNull(detector.analyze("49 151 2345 6786", "US"))
+        assertEquals(SensitiveType.CREDIT_CARD, detector.analyze("4532 0151 1283 0366", "US")?.type)
+        assertEquals(SensitiveType.CREDIT_CARD, detector.analyze("3782 822463 10005", "US")?.type)
+    }
+
+    @Test
+    fun `excludes West African bare international numbers and hyphenated phones from BVN outside NG`() {
+        assertNull(detector.analyze("22 98765-4321", "BR"))
+        assertNull(detector.analyze("22 98765-4321", "US"))
+        assertNull(detector.analyze("223 70 12 34 56", "US"))
+        assertNull(detector.analyze("229 97 12 34 56", "US"))
+        // Unhyphenated non-phone 221..229 11-digit BVN is still detected
+        assertEquals(SensitiveType.NIGERIA_NIN_BVN, detector.analyze("22151801930", "US")?.type)
+    }
 }

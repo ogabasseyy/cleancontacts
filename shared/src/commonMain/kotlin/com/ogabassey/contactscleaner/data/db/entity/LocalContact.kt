@@ -15,7 +15,9 @@ import androidx.room.PrimaryKey
     indices = [
         Index(value = ["normalized_number"]),
         Index(value = ["display_name"]),
-        Index(value = ["raw_emails"])
+        Index(value = ["raw_emails"]),
+        Index(value = ["matching_key"]),
+        Index(value = ["duplicate_type", "matching_key"])
     ]
 )
 data class LocalContact(

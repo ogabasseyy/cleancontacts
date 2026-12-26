@@ -68,7 +68,8 @@ fun DashboardScreen(
     onNavigateToRecentActions: () -> Unit = {},
     onNavigateToSafeList: () -> Unit = {},
     onNavigateToReviewSensitive: () -> Unit = {},
-    onNavigateToLimitedAccess: () -> Unit = {}
+    onNavigateToLimitedAccess: () -> Unit = {},
+    onNavigateToFeaturesDirectory: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val permissionsState = if (com.ogabassey.contactscleaner.ui.navigation.LocalGuest.current != null)
@@ -122,6 +123,18 @@ fun DashboardScreen(
     }
 
     var showSettingsSheet by remember { mutableStateOf(false) }
+    val isBeta = isBetaChannel()
+    val rawVersion = installedVersion()
+    val displayVersion = remember(rawVersion, isBeta) {
+        if (isBeta && !rawVersion.contains("beta", ignoreCase = true) &&
+            !rawVersion.contains("alpha", ignoreCase = true) &&
+            !rawVersion.contains("internal", ignoreCase = true)
+        ) {
+            "$rawVersion (Beta)"
+        } else {
+            rawVersion
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -131,11 +144,31 @@ fun DashboardScreen(
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                if (isBeta) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = SecondaryNeon.copy(alpha = 0.14f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, SecondaryNeon.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = "BETA",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SecondaryNeon,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.2.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
+
                 IconButton(onClick = { showSettingsSheet = true }) {
                     Icon(
-                        imageVector = Icons.Default.Info, // Changed from Settings to Info
+                        imageVector = Icons.Default.Info,
                         contentDescription = "About",
                         tint = Color.White.copy(alpha = 0.6f)
                     )
@@ -373,7 +406,7 @@ fun DashboardScreen(
             contentColor = Color.White
         ) {
             SettingsContent(
-                versionName = installedVersion(),
+                versionName = displayVersion,
                 onGuest = { showSettingsSheet = false; onPreview() },
                 onTrash = { showSettingsSheet = false; onNavigateToRecentActions() },
                 onBilling = {
@@ -384,6 +417,10 @@ fun DashboardScreen(
                 onNavigateToSafeList = {
                     showSettingsSheet = false
                     onNavigateToSafeList()
+                },
+                onNavigateToFeaturesDirectory = {
+                    showSettingsSheet = false
+                    onNavigateToFeaturesDirectory()
                 }
             )
         }
@@ -525,7 +562,8 @@ fun SettingsContent(
     versionName: String,
     onBilling: () -> Unit,
     onDismiss: () -> Unit,
-    onNavigateToSafeList: () -> Unit = {}
+    onNavigateToSafeList: () -> Unit = {},
+    onNavigateToFeaturesDirectory: () -> Unit = {}
 ) {
     val uriHandler = LocalUriHandler.current
     val clipboardManager = LocalClipboardManager.current
@@ -582,6 +620,12 @@ fun SettingsContent(
                 modifier = Modifier.padding(vertical = 12.dp)
             )
 
+            SettingsItem(
+                icon = Icons.Default.AutoAwesome,
+                title = "Features Directory",
+                subtitle = "WhatsApp Cloud Suite, cleanup & safety tools",
+                onClick = onNavigateToFeaturesDirectory
+            )
             SettingsItem(Icons.Default.Restore, "History & Trash", "Undo changes or review removal", onClick = onTrash)
             if (com.ogabassey.contactscleaner.ui.navigation.LocalGuest.current == null) {
                 SettingsItem(Icons.Default.Restore, "Guest workspace", "Practice with fictional contacts", onClick = onGuest)

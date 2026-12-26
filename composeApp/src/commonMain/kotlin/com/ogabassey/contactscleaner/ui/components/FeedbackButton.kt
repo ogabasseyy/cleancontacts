@@ -29,6 +29,8 @@ import com.ogabassey.contactscleaner.data.api.FeedbackApi
 import com.ogabassey.contactscleaner.data.api.FeedbackRequest
 import com.ogabassey.contactscleaner.platform.SupportEmail
 import com.ogabassey.contactscleaner.platform.SupportEmailLauncher
+import com.ogabassey.contactscleaner.ui.dashboard.installedVersion
+import com.ogabassey.contactscleaner.ui.dashboard.isBetaChannel
 import com.ogabassey.contactscleaner.ui.theme.*
 import com.ogabassey.contactscleaner.util.DeviceInfo
 import kotlinx.coroutines.launch
@@ -83,7 +85,9 @@ fun FeedbackBottomSheet(
     val isEmailValid = email.isBlank() || email.contains("@")
     val trimmedMessage = message.trim()
     val trimmedEmail = email.trim()
-    val deviceString = "${DeviceInfo.platformName} ${DeviceInfo.osVersion} | ${DeviceInfo.deviceModel}"
+    val appVersion = installedVersion()
+    val channelTag = if (isBetaChannel()) "beta" else "production"
+    val deviceString = "${DeviceInfo.platformName} ${DeviceInfo.osVersion} | ${DeviceInfo.deviceModel} | v$appVersion ($channelTag)"
 
     ModalBottomSheet(
         onDismissRequest = {

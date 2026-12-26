@@ -1,113 +1,56 @@
-# Contacts Cleaner
+# CleanContacts AI (Contacts Cleaner)
 
-**Contacts Cleaner** is a modern, minimalistic Android utility that analyzes, classifies, cleans, and syncs contacts. Built with Kotlin, Jetpack Compose, and following Clean Architecture principles.
+**CleanContacts AI** is a privacy-first Kotlin Multiplatform (Android & iOS) contact intelligence and address-book cleanup app built with **Compose Multiplatform**, **Room KMP**, **Koin**, and **Clean Architecture**. It scans 50,000+ contacts smoothly on-device and unlocks an optional **WhatsApp Cloud Suite** for contact name recovery, business profile enrichment, smart category labeling, and dead number cleanup.
 
-## Features
+📖 **Full Feature Catalog:** See [**`docs/features/README.md`**](./docs/features/README.md) and [**`docs/features/whatsapp-cloud-suite.md`**](./docs/features/whatsapp-cloud-suite.md) (also accessible in-app via **Settings → Features Directory**).
 
-- 📱 **WhatsApp Contact Detection** - Identify contacts that don't have WhatsApp accounts
-- 🗑️ **Junk Contact Cleaner** - Remove invalid or low-quality contacts
-- 🔄 **Duplicate Detection** - Find and merge duplicate contacts
-- 📁 **CSV/TXT Import** - Import contacts from raw files
-- ☁️ **Contacts Sync** - Save cleaned contacts through Android's Contacts Provider (Premium)
-- 💳 **Paywall System** - Freemium model with premium features
+---
 
-## Tech Stack
+## Key Features
 
-- **Language**: Kotlin
-- **UI Framework**: Jetpack Compose with Material3
-- **Architecture**: Clean Architecture (Domain, Data, UI layers)
-- **Dependency Injection**: Hilt
-- **Async**: Coroutines + Flow
-- **Navigation**: Navigation Compose
-- **Billing**: Google Play Billing Library v6
-- **Contacts Integration**: Android Contacts Provider; account-backed contacts may be synchronized by Android and the account's sync provider
+### WhatsApp Cloud Suite (Optional Cloud Link)
+- **Save Unsaved Chats & `+234...` Numbers** — Recover real WhatsApp profile (`pushName`) and verified business (`verifiedName`) names for unsaved chats and phone-only entries, with `.vcf` / `.csv` preview.
+- **Replace Generic Nicknames with Official Names** — Review and upgrade placeholders like `"Customer 2"`, `"IG Tailor"`, or `"Dispatch"` to official WhatsApp names with 1-tap Undo.
+- **WhatsApp Business Profile Enrichment** — Auto-populate missing Company, Category, Business Email, Website URLs, Street Address, and Bio without overwriting existing user fields.
+- **Smart Business Category Labels** — Auto-create and assign searchable Google / Device Contact Groups (`WhatsApp • Shopping & Retail`, `WhatsApp • Logistics`, `WhatsApp • Food & Beverage`).
+- **Dead Secondary Number Cleanup** — Cross-check multi-number contacts against active WhatsApp numbers to prune dead old lines while keeping active WhatsApp numbers intact.
+- **Improve WhatsApp Accuracy & Non-WhatsApp Cleanup** — Verify unformatted local numbers against WhatsApp and safely stage inactive non-WhatsApp contacts in Trash while protecting email-only contacts, shortcodes, and Safe List items.
 
-## Project Structure
+### Core On-Device Cleanup & Safety
+- **12-Category Junk Detection** — Missing names/numbers, repetitive digits, symbol-only, numerical names, emoji-only, fancy Unicode fonts, invalid characters, and suspicious numbers.
+- **Smart Duplicate & Cross-Account Consolidation** — Exact number, email, name, and fuzzy typo matching across Google, iCloud, and local device accounts.
+- **One-Tap E.164 Format Standardization** — Automatically add missing `+` country prefixes based on SIM/device region.
+- **Sensitive ID Shield, Safe List & Reversible Undo History** — Protects PINs/BVNs/SSNs stored in contacts and backs up every cleanup, name upgrade, and number prune for 1-tap Undo.
 
-```
-com.cleancontacts.app/
-├── domain/
-│   ├── model/           # Data models
-│   ├── repository/      # Repository interfaces
-│   └── usecase/         # Business logic use cases
-├── data/
-│   ├── detector/        # Junk & Duplicate detection algorithms
-│   ├── repository/      # Repository implementations
-│   └── source/          # Data sources (ContactsProvider, etc.)
-├── ui/
-│   ├── dashboard/       # Main dashboard screen
-│   ├── results/         # Scan results display
-│   ├── paywall/         # Premium upgrade screen
-│   ├── navigation/      # Navigation graph
-│   └── theme/           # WhatsApp Green theme + Typography
-└── di/                  # Hilt dependency injection modules
+---
+
+## Repository Structure
+
+```text
+CleanContactsAI/
+├── androidApp/          # Android application module & ContactsContract provider integration
+├── composeApp/          # Shared Compose Multiplatform UI, ViewModels, Navigation & Guest Workspace
+├── shared/              # Shared KMP Domain, Detectors, Planners, Room KMP DB, Ktor API & iOS CNContactStore
+├── iosApp/              # iOS Xcode host project
+├── landing-page/        # Marketing site, documentation, blog & SEO/LLMs endpoints (React 19 + Vite)
+└── docs/
+    └── features/        # App Features Directory & WhatsApp Cloud Suite specifications
 ```
 
-## Design
+---
 
-- **Color Scheme**: WhatsApp Green (#25D366) as primary color
-- **UI Style**: Apple-inspired minimalistic design
-- **Typography**: Clean, modern font hierarchy
-- **Components**: Rounded cards, smooth transitions, soft shadows
+## Development & Verification
 
-## Getting Started
+```bash
+# Run shared KMP unit tests (detectors, matchers, WhatsApp Cloud Suite planners)
+./gradlew :shared:testAndroidHostTest --console=plain
 
-### Prerequisites
+# Run Compose Multiplatform reversible cleanup & safety tests
+./gradlew :composeApp:testAndroidHostTest --console=plain
 
-- Android Studio Hedgehog (2023.1.1) or newer
-- JDK 8 or higher
-- Android SDK with minimum API 26 (Android 8.0)
+# Assemble Android debug APK
+./gradlew :androidApp:assembleDebug --console=plain
 
-### Build Instructions
-
-1. Clone the repository
-2. Open the project in Android Studio
-3. Sync Gradle files
-4. Run the app on an emulator or physical device
-
-### Permissions Required
-
-- `READ_CONTACTS` - To scan and analyze device contacts
-- `WRITE_CONTACTS` - To delete, merge, and save contacts
-- `INTERNET` - For network-dependent app features
-
-## Architecture
-
-The app follows Clean Architecture principles:
-
-### Domain Layer
-- Pure Kotlin models and interfaces
-- Business logic in use cases
-- No Android dependencies
-
-### Data Layer  
-- Repository implementations
-- Junk and duplicate detection algorithms
-- Android Contacts Provider integration for reading and managing device contacts
-
-### UI Layer
-- Jetpack Compose screens
-- ViewModels with StateFlow
-- Hilt-powered dependency injection
-
-## Premium Features
-
-The app implements a freemium model:
-
-**Free:**
-- Scan contacts
-- Preview results (WhatsApp, Junk, Duplicates)
-
-**Premium (Unlocks):**
-- Delete junk contacts
-- Merge duplicates
-- Save imported contacts
-- Save cleaned contacts through Android's Contacts Provider
-
-## License
-
-This project is for educational and demonstration purposes.
-
-## Contact
-
-For questions or feedback, please open an issue on GitHub.
+# Build & test landing page
+cd landing-page && npm test && npm run typecheck && npm run build
+```

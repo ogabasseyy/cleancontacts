@@ -176,4 +176,64 @@ class ReversibleCleanupTest {
         assertTrue(guest.getContactsSnapshotByIds(listOf(4)).isEmpty())
         assertEquals(before, GuestRepository(false).getContactsAllSnapshot())
     }
+
+    @Test fun nonWhatsAppExcludesNoNumberSensitiveShortCodeAndSafeListCards() = runTest {
+        val guest = GuestRepository(groupOnly = false)
+        guest.scanContacts().last()
+
+        val initialNonWhatsApp = guest.getContactsSnapshotByType(ContactType.NON_WHATSAPP)
+        val initialIds = initialNonWhatsApp.map { it.id }.toSet()
+
+        assertEquals(initialNonWhatsApp.size, guest.results.scanResult?.nonWhatsAppCount)
+        // Excluded: WhatsApp (1, 2, 5), NO_NUMBER (4), SENSITIVE (13), SHORT_NUMBER (17)
+        assertFalse(1L in initialIds)
+        assertFalse(4L in initialIds)
+        assertFalse(13L in initialIds)
+        assertFalse(17L in initialIds)
+        // Included: regular non-WhatsApp phone contact (9)
+        assertTrue(9L in initialIds)
+
+        // Adding contact 9 to Safe List removes it from NON_WHATSAPP
+        assertTrue(guest.ignoreContact("9", "Kai Ellis", "Safe List"))
+        val afterIgnore = guest.getContactsSnapshotByType(ContactType.NON_WHATSAPP)
+        assertFalse(afterIgnore.any { it.id == 9L })
+        assertEquals(initialNonWhatsApp.size - 1, guest.results.scanResult?.nonWhatsAppCount)
+    }
+
+    @Test fun guestNameUpgradeAndSecondaryNumberPruneSupportFullUndo() = runTest {
+        val guest = GuestRepository(groupOnly = false)
+        val undo = UndoUseCase(guest, guest)
+        guest.scanContacts().last()
+
+        // 1. Upgrade contact 2 ("Ada" -> "Adaeze Okafor") and undo back to "Ada"
+        assertTrue(guest.updateContactDisplayNames(mapOf(2L to "Adaeze Okafor")))
+        assertEquals("Adaeze Okafor", guest.getContactsSnapshotByIds(listOf(2L)).single().name)
+        assertTrue(undo.undoLastAction().isSuccess)
+        assertEquals("Ada", guest.getContactsSnapshotByIds(listOf(2L)).single().name)
+
+        // 2. Link cards 7 & 8? Or test pruning on a multi-number contact:
+        // First standardize/enrich or check safety invariant: pruning single-number contact returns false!
+        assertFalse(guest.pruneSecondaryNumbers(mapOf(1L to listOf("+1 202 555 0146"))))
+        assertEquals(listOf("+1 202 555 0146"), guest.getContactsSnapshotByIds(listOf(1L)).single().numbers)
+
+        // 3. Trashing an upgraded contact rejects out-of-order name-upgrade Undo so the snapshot is preserved
+        // until the contact is restored from Trash first!
+        assertTrue(guest.updateContactDisplayNames(mapOf(2L to "Adaeze Okafor")))
+        val nameUpgradeSnapshot = assertNotNull(guest.getLastSnapshot())
+        assertEquals("WHATSAPP_NAME_SYNC", nameUpgradeSnapshot.actionType)
+
+        assertTrue(guest.deleteContactsByIds(listOf(2L)))
+        val trashSnapshot = assertNotNull(guest.getLastSnapshot())
+        assertEquals("TRASH", trashSnapshot.actionType)
+
+        // Attempting to undo the name upgrade while contact 2L is in Trash fails and keeps nameUpgradeSnapshot intact
+        assertTrue(undo.undo(nameUpgradeSnapshot).isFailure)
+        assertEquals(nameUpgradeSnapshot, guest.getSnapshotById(nameUpgradeSnapshot.id))
+
+        // Restoring contact 2L from Trash first, THEN undoing the name upgrade recovers original "Ada"
+        assertTrue(undo.undo(trashSnapshot).isSuccess)
+        assertEquals("Adaeze Okafor", guest.getContactsSnapshotByIds(listOf(2L)).single().name)
+        assertTrue(undo.undo(nameUpgradeSnapshot).isSuccess)
+        assertEquals("Ada", guest.getContactsSnapshotByIds(listOf(2L)).single().name)
+    }
 }

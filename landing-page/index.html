@@ -64,7 +64,7 @@
         "priceCurrency": "USD",
         "description": "Free with premium features available"
       },
-      "description": "AI-powered contacts cleaner that finds and merges duplicate contacts, removes junk entries, and organizes your WhatsApp connections automatically.",
+      "description": "AI-powered contacts cleaner that finds and links duplicate contacts, removes junk entries, saves unsaved WhatsApp chats with real profile names, enriches WhatsApp Business profiles, creates smart category labels, and cleans non-WhatsApp secondary numbers with preview-first confirmation and 1-tap Undo for destructive and rename actions.",
       "downloadUrl": [
         "https://apps.apple.com/app/id6758563652",
         "https://play.google.com/store/apps/details?id=com.ogabassey.contactscleaner"
@@ -74,8 +74,8 @@
         "name": "Ogabassey Services Limited",
         "url": "https://contactscleaner.tech"
       },
-      "featureList": "Duplicate contact detection, AI-powered merge, Junk contact removal, WhatsApp intelligence, Contact backup, Phone number formatting, Cross-account merge, Sensitive data shield, Undo history",
-      "softwareVersion": "2.0",
+      "featureList": "Duplicate contact detection, Cross-account duplicate consolidation, 12-type junk contact removal, Save unsaved WhatsApp chats with profile names, Upgrade placeholder nicknames with official WhatsApp names, WhatsApp Business profile enrichment, Smart Business Category Labels in Google and Device Contacts, Secondary non-WhatsApp number cleanup, Non-WhatsApp contact cleanup, E.164 phone number formatting, Sensitive data shield, Preview-first confirmation and 1-tap Undo for Trash, Name Upgrades, Secondary Number Pruning, and Duplicate Linking, VCF and CSV contact backup",
+      "softwareVersion": "1.4.0",
       "screenshot": "https://contactscleaner.tech/og-image.png"
     }
     </script>
@@ -106,7 +106,23 @@
           "name": "How does Contacts Cleaner find duplicate contacts?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Contacts Cleaner uses AI and fuzzy matching with an 82% similarity threshold to analyze names, phone numbers, and email addresses. It detects exact duplicates, near-duplicates, and similar contacts across Google, iCloud, and device accounts."
+            "text": "Contacts Cleaner uses AI and fuzzy matching with an 82% similarity threshold to analyze names, phone numbers, and email addresses. It detects exact duplicates, near-duplicates, and similar contacts across Google, iCloud, and device accounts — even when they have slight variations or misspellings."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can Contacts Cleaner save unsaved WhatsApp chats and replace placeholder names?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. When you link WhatsApp Cloud, Contacts Cleaner previews unsaved chat threads and raw number-only contacts (+234 / +1) before saving real WhatsApp profile or verified business names (with optional .vcf/.csv preview export). For existing contacts, you can review side-by-side diffs to upgrade generic placeholders like 'Customer 2', 'IG Tailor', or 'Dispatch' — with 1-tap Undo for name upgrades."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do WhatsApp Business enrichment, Smart Labels, and Secondary Number Cleanup work?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "With preview-first confirmation, the WhatsApp Cloud Suite populates missing Company, Category, Business Email, Website URL, and Street Address fields (plus Bio on Android) from verified WhatsApp Business profiles without overwriting existing user data, and organizes business contacts into searchable Google or Device Contact Groups (such as 'WhatsApp • Retail' or 'WhatsApp • Logistics'). You can also opt in to prune secondary numbers not registered on WhatsApp (while keeping office landlines and active SIMs) with 1-tap Undo."
           }
         },
         {
@@ -114,7 +130,7 @@
           "name": "Is Contacts Cleaner safe for my contacts?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. All contact processing happens locally on your device — your contacts are never uploaded to external servers. The app creates an automatic backup before any changes, and every action can be undone with the built-in undo history."
+            "text": "Yes. Standard contact scanning, duplicate detection, and junk/format cleaning run 100% on-device without uploading your contacts. Optional, user-initiated WhatsApp Cloud linking and number verification transmit your linked WhatsApp session metadata and phone numbers (for USync registration checks) over encrypted HTTPS to api.contactscleaner.tech with no permanent contact-list resale or third-party sharing, and sessions/caches are deleted when you unlink. Sensitive IDs (SSNs, BVNs, PINs), shortcodes, and email-only contacts are shielded from bulk purges."
           }
         },
         {
@@ -122,15 +138,15 @@
           "name": "Does it work with iCloud and Google Contacts?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Contacts Cleaner is the only app that merges duplicates across Google, iCloud, and device accounts intelligently. It detects when the same person exists in multiple accounts and merges them without losing data."
+            "text": "Yes. Contacts Cleaner merges and consolidates duplicates across Google, iCloud, and device accounts intelligently, and syncs saved WhatsApp names and Smart Business Category Labels directly into your primary editable account."
           }
         },
         {
           "@type": "Question",
-          "name": "How is this different from iPhone's built-in duplicate detection?",
+          "name": "How is this different from iPhone's or Android's built-in duplicate detection?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Apple's built-in detection only catches exact matches. Contacts Cleaner uses AI-powered fuzzy matching to find near-duplicates, detects 12 types of junk contacts, offers WhatsApp intelligence, and works across multiple account sources simultaneously."
+            "text": "Built-in contact apps only catch basic exact matches. Contacts Cleaner combines 82%-similarity fuzzy duplicate matching, 12-category junk detection, international E.164 number formatting, sensitive PII protection, and the full WhatsApp Cloud Suite across 50,000+ contacts."
           }
         },
         {
@@ -138,7 +154,7 @@
           "name": "What types of junk contacts does it detect?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Contacts Cleaner identifies 12 types of junk including missing names, emoji-only contacts, invalid characters, contacts without phone numbers, single-character names, and entries containing sensitive data like SSN or credit card numbers."
+            "text": "Contacts Cleaner identifies 12 types of junk including missing names, contacts without phone numbers, emoji-only names, symbol-only names, numerical names, stylized Unicode fonts, repetitive digits, invalid characters, and suspicious placeholder lines."
           }
         },
         {
@@ -146,7 +162,7 @@
           "name": "Can I undo changes made by Contacts Cleaner?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Every action takes an automatic snapshot of your contacts. You can roll back any merge, deletion, or format change instantly using the built-in undo history. Your original contacts are always recoverable."
+            "text": "Contacts Cleaner combines preview-first confirmation for every write (including additive actions like saving new WhatsApp contacts, Business Profile Enrichment, and Smart Category Labels) with 1-tap Undo snapshots in History for destructive and rename actions: Trash, Name Upgrades, Secondary Number Pruning, and Duplicate Linking."
           }
         }
       ]

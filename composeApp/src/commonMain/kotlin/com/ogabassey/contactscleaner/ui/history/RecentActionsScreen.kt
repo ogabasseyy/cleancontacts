@@ -9,8 +9,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.automirrored.filled.MergeType
+import androidx.compose.material.icons.automirrored.filled.PhoneMissed
+import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Dialpad
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -42,7 +48,40 @@ fun RecentActionsScreen(
 ) {
     val actions by viewModel.actions.collectAsState()
     val undoState by viewModel.undoState.collectAsState()
+    val loadingSnapshotId by viewModel.loadingSnapshotId.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val trashSnapshots = remember(actions) { actions.filter { it.actionType == "TRASH" } }
+    val totalTrashContacts = remember(trashSnapshots) { trashSnapshots.sumOf { it.contacts.size } }
+
+    var showEmptyTrashDialog by remember { mutableStateOf(false) }
+    if (showEmptyTrashDialog && trashSnapshots.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showEmptyTrashDialog = false },
+            title = { Text("Empty Trash ($totalTrashContacts contacts)?") },
+            text = {
+                Text(
+                    "This permanently deletes $totalTrashContacts contacts across ${trashSnapshots.size} Trash " +
+                        "${if (trashSnapshots.size == 1) "batch" else "batches"} from your device and synced accounts. " +
+                        "Cleaner cannot undo this."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showEmptyTrashDialog = false
+                        viewModel.emptyAllTrash()
+                    }
+                ) {
+                    Text("Empty All Trash", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmptyTrashDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     var pending by remember { mutableStateOf<Snapshot?>(null) }
     pending?.let { batch ->
@@ -102,6 +141,20 @@ fun RecentActionsScreen(
                             contentDescription = "Back",
                             tint = Color.White
                         )
+                    }
+                },
+                actions = {
+                    if (trashSnapshots.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showEmptyTrashDialog = true },
+                            enabled = undoState !is UndoState.Loading
+                        ) {
+                            Text(
+                                "Empty Trash ($totalTrashContacts)",
+                                color = ErrorNeon,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -164,7 +217,8 @@ fun RecentActionsScreen(
                         ActionCard(
                             snapshot = snapshot,
                             onUndo = { viewModel.undoAction(snapshot) },
-                            isLoading = undoState is UndoState.Loading
+                            isBusy = undoState is UndoState.Loading,
+                            isCurrentItemLoading = loadingSnapshotId == snapshot.id
                         )
                         if (snapshot.actionType == "TRASH") {
                             TextButton(onClick = { pending = snapshot }, enabled = undoState !is UndoState.Loading) {
@@ -190,19 +244,28 @@ fun RecentActionsScreen(
 private fun ActionCard(
     snapshot: Snapshot,
     onUndo: () -> Unit,
-    isLoading: Boolean
+    isBusy: Boolean,
+    isCurrentItemLoading: Boolean
 ) {
     val icon = when (snapshot.actionType) {
-        "DELETE" -> Icons.Default.Delete
-        "MERGE" -> Icons.Default.Refresh
+        "DELETE", "TRASH", "CONSOLIDATE" -> Icons.Default.Delete
+        "MERGE", "LINK", "GROUP" -> Icons.AutoMirrored.Filled.MergeType
+        "WHATSAPP_NAME_SYNC" -> Icons.Default.Edit
+        "PRUNE_NUMBERS" -> Icons.AutoMirrored.Filled.PhoneMissed
+        "BUSINESS_ENRICH" -> Icons.Default.Business
+        "BUSINESS_LABELS" -> Icons.AutoMirrored.Filled.Label
+        "FORMAT" -> Icons.Default.Dialpad
         else -> Icons.Default.Refresh
     }
 
     val actionColor = when (snapshot.actionType) {
-        "DELETE" -> ErrorNeon
-        "MERGE" -> PrimaryNeon
+        "DELETE", "TRASH", "CONSOLIDATE" -> ErrorNeon
+        "MERGE", "LINK", "GROUP", "WHATSAPP_NAME_SYNC" -> PrimaryNeon
+        "PRUNE_NUMBERS" -> WarningNeon
         else -> SecondaryNeon
     }
+
+    val isUndoable = snapshot.actionType in com.ogabassey.contactscleaner.domain.usecase.UndoUseCase.UNDOABLE_ACTION_TYPES
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -251,9 +314,12 @@ private fun ActionCard(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    if (snapshot.actionType in setOf("LINK", "GROUP"))
-                        snapshot.contacts.mapNotNull { it.name }.joinToString(" • ").ifBlank { "Unnamed cards" }
-                    else "${snapshot.contacts.size} contacts • ${formatRelativeTime(snapshot.timestamp)}",
+                    if (snapshot.actionType in setOf("LINK", "GROUP")) {
+                        val names = snapshot.contacts.mapNotNull { it.name }.joinToString(" • ").ifBlank { "Unnamed cards" }
+                        "$names • ${formatRelativeTime(snapshot.timestamp)}"
+                    } else {
+                        "${snapshot.contacts.size} contacts • ${formatRelativeTime(snapshot.timestamp)}"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMedium
                 )
@@ -261,32 +327,46 @@ private fun ActionCard(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Undo Button
-            Button(
-                onClick = onUndo,
-                enabled = !isLoading && snapshot.actionType in setOf("LINK", "GROUP", "TRASH", "DELETE", "CONSOLIDATE"),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = PrimaryNeon,
-                    disabledContainerColor = PrimaryNeon.copy(alpha = 0.3f)
-                ),
-                shape = RoundedCornerShape(8.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                modifier = Modifier.semantics {
-                    contentDescription = "Undo ${snapshot.description}"
+            if (isUndoable) {
+                Button(
+                    onClick = onUndo,
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryNeon,
+                        disabledContainerColor = PrimaryNeon.copy(alpha = 0.3f)
+                    ),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.semantics {
+                        contentDescription = "Undo ${snapshot.description}"
+                    }
+                ) {
+                    if (isCurrentItemLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = SpaceBlack
+                        )
+                    } else {
+                        Text(
+                            if (snapshot.actionType in setOf("DELETE", "CONSOLIDATE")) "RESTORE COPY" else "UNDO",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = SpaceBlack
+                        )
+                    }
                 }
-            ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = SpaceBlack
-                    )
-                } else {
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = SecondaryNeon.copy(alpha = 0.14f)
+                ) {
                     Text(
-                        if (snapshot.actionType in setOf("DELETE", "CONSOLIDATE")) "RESTORE COPY" else "UNDO",
-                        style = MaterialTheme.typography.labelMedium,
+                        "APPLIED",
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = SpaceBlack
+                        color = SecondaryNeon,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
             }

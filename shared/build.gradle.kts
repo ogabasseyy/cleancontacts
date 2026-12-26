@@ -8,12 +8,15 @@ if (localPropertiesFile.exists()) {
     localPropertiesFile.inputStream().use { localProperties.load(it) }
 }
 
-val waApiKey = localProperties.getProperty("WHATSAPP_DETECTOR_API_KEY")
-    ?: System.getenv("WHATSAPP_DETECTOR_API_KEY")
-    ?: ""
-val waBaseUrl = localProperties.getProperty("WHATSAPP_DETECTOR_BASE_URL")
-    ?: System.getenv("WHATSAPP_DETECTOR_BASE_URL")
-    ?: "https://api.contactscleaner.tech"
+fun readConfigProperty(name: String): String? =
+    localProperties.getProperty(name)?.trim()?.removeSurrounding("\"")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(name)?.trim()?.removeSurrounding("\"")?.trim()?.takeIf { it.isNotEmpty() }
+
+val waApiKey = readConfigProperty("WHATSAPP_DETECTOR_API_KEY") ?: ""
+val waBaseUrl = readConfigProperty("WHATSAPP_DETECTOR_BASE_URL") ?: "https://api.contactscleaner.tech"
+val rcApiKey = readConfigProperty("REVENUECAT_API_KEY") ?: ""
+val rcAndroidApiKey = readConfigProperty("REVENUECAT_ANDROID_API_KEY") ?: rcApiKey
+val rcIosApiKey = readConfigProperty("REVENUECAT_IOS_API_KEY") ?: rcApiKey
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -29,22 +32,47 @@ val secretsDir = layout.buildDirectory.dir("generated/secrets/kotlin")
 val generateSecrets = tasks.register("generateSecrets") {
     val apiKey = waApiKey
     val baseUrl = waBaseUrl
+    val revenueCatKey = rcApiKey
+    val revenueCatAndroidKey = rcAndroidApiKey
+    val revenueCatIosKey = rcIosApiKey
     val outputDir = secretsDir.get().asFile
     inputs.property("apiKey", apiKey)
     inputs.property("baseUrl", baseUrl)
+    inputs.property("revenueCatKey", revenueCatKey)
+    inputs.property("revenueCatAndroidKey", revenueCatAndroidKey)
+    inputs.property("revenueCatIosKey", revenueCatIosKey)
     outputs.dir(outputDir)
 
     doLast {
+        fun escapeKotlinStringLiteral(value: String): String =
+            value
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("$", "\\$")
+                .replace("\r", "\\r")
+                .replace("\n", "\\n")
+
+        val escapedApiKey = escapeKotlinStringLiteral(apiKey)
+        val escapedBaseUrl = escapeKotlinStringLiteral(baseUrl)
+        val escapedRevenueCatKey = escapeKotlinStringLiteral(revenueCatKey)
+        val escapedRevenueCatAndroidKey = escapeKotlinStringLiteral(revenueCatAndroidKey)
+        val escapedRevenueCatIosKey = escapeKotlinStringLiteral(revenueCatIosKey)
         val file = File(outputDir, "com/ogabassey/contactscleaner/platform/Secrets.kt")
         file.parentFile.mkdirs()
-        file.writeText("""
-            package com.ogabassey.contactscleaner.platform
-
-            internal object Secrets {
-                const val WHATSAPP_DETECTOR_API_KEY = "$apiKey"
-                const val WHATSAPP_DETECTOR_BASE_URL = "$baseUrl"
-            }
-        """.trimIndent())
+        file.writeText(
+            listOf(
+                "package com.ogabassey.contactscleaner.platform",
+                "",
+                "internal object Secrets {",
+                "    const val WHATSAPP_DETECTOR_API_KEY = \"$escapedApiKey\"",
+                "    const val WHATSAPP_DETECTOR_BASE_URL = \"$escapedBaseUrl\"",
+                "    const val REVENUECAT_API_KEY = \"$escapedRevenueCatKey\"",
+                "    const val REVENUECAT_ANDROID_API_KEY = \"$escapedRevenueCatAndroidKey\"",
+                "    const val REVENUECAT_IOS_API_KEY = \"$escapedRevenueCatIosKey\"",
+                "}",
+                ""
+            ).joinToString("\n")
+        )
     }
 }
 
@@ -52,9 +80,18 @@ kotlin {
     // 2026 Kotlin KMP: use the current Android target DSL
     android {
         namespace = "com.ogabassey.contactscleaner.shared"
-        compileSdk = 37
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = 26
         withHostTest {}
+    }
+
+    // 2026 Best Practice: Suppress expect/actual beta warning across all targets
+    compilerOptions {
+        freeCompilerArgs.add("-Xexpect-actual-classes")
     }
 
     sourceSets {
@@ -73,10 +110,11 @@ kotlin {
 
             // Room KMP
             implementation(libs.androidx.room.runtime)
+            implementation(libs.androidx.room.paging)
             implementation(libs.sqlite.bundled)
 
             // Paging KMP
-            implementation("androidx.paging:paging-common:3.5.1")
+            implementation(libs.androidx.paging.common)
 
             // Multiplatform Settings
             implementation(libs.multiplatform.settings)
@@ -86,7 +124,6 @@ kotlin {
             implementation(libs.ktor.client.core)
             implementation(libs.ktor.client.content.negotiation)
             implementation(libs.ktor.serialization.kotlinx.json)
-            implementation(libs.ktor.client.websockets)
 
             // RevenueCat KMP (in-app purchases - await functions included in core)
             implementation(libs.purchases.kmp.core)
@@ -103,9 +140,6 @@ kotlin {
 
                 // Android Coroutines
                 implementation(libs.kotlinx.coroutines.android)
-
-                // Room Paging (Android)
-                implementation(libs.androidx.room.paging)
 
                 // Phone number formatting
                 implementation(libs.libphonenumber)
@@ -126,36 +160,20 @@ kotlin {
         }
     }
 
-    // iOS targets with 2026 Best Practice compiler flags
-    listOf(
-        iosArm64(),
-        iosSimulatorArm64()
-    ).forEach { iosTarget ->
-        iosTarget.binaries.framework {
-            baseName = "shared"
-            isStatic = true
-            binaryOption("bundleId", "com.ogabassey.contactscleaner.shared")
-        }
-    }
-
-    // 2026 Best Practice: Suppress expect/actual beta warning
-    targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget> {
-        compilations.all {
-            compileTaskProvider.configure {
-                compilerOptions {
-                    freeCompilerArgs.add("-Xexpect-actual-classes")
-                }
-            }
-        }
-    }
+    // iOS targets (linked via :composeApp static framework)
+    iosArm64()
+    iosSimulatorArm64()
 }
 
-// 2026 AGP 9.0: Configure JVM target for all Kotlin compilations
-
+// 2026 AGP 9.0: Configure JVM target for all JVM/Android Kotlin compilations
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
+}
+
+// Ensure all Kotlin compilations (JVM/Android, Native, Common metadata) depend on generated secrets
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask<*>>().configureEach {
     dependsOn(generateSecrets)
 }
 

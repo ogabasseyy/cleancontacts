@@ -5,6 +5,7 @@ import com.ogabassey.contactscleaner.ui.history.RecentActionsViewModel
 import com.ogabassey.contactscleaner.ui.paywall.PaywallViewModel
 import com.ogabassey.contactscleaner.ui.results.ResultsViewModel
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppLinkViewModel
+import com.ogabassey.contactscleaner.util.encodeRawContactList
 import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
 
@@ -78,21 +79,102 @@ internal fun screenModule(guest: com.ogabassey.contactscleaner.data.repository.G
 
     // WhatsAppContactsViewModel
     viewModel<com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsViewModel> {
-        if (guest != null) com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsViewModel {
-            val cards = guest.getContactsAllSnapshot()
-            val samples = cards.filter { it.isWhatsApp }.map {
-                com.ogabassey.contactscleaner.data.api.WhatsAppContact(
-                    "sample-${it.id}", it.numbers.first(), name = it.name, isBusiness = it.id == 5L
+        if (guest != null) com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsViewModel(
+            contactRepository = guest,
+            samples = {
+                val cards = guest.getContactsAllSnapshot()
+                val localEntities = cards.map { card ->
+                    com.ogabassey.contactscleaner.data.db.entity.LocalContact(
+                        id = card.id,
+                        displayName = card.name,
+                        normalizedNumber = card.normalizedNumber,
+                        rawNumbers = encodeRawContactList(card.numbers),
+                        rawEmails = encodeRawContactList(card.emails),
+                        isWhatsApp = card.isWhatsApp,
+                        isTelegram = card.isTelegram,
+                        accountType = card.accountType,
+                        accountName = card.accountName,
+                        isJunk = card.isJunk,
+                        junkType = card.junkType?.name,
+                        duplicateType = card.duplicateType?.name,
+                        isFormatIssue = card.formatIssue != null,
+                        detectedRegion = card.formatIssue?.regionCode,
+                        isSensitive = card.isSensitive,
+                        sensitiveDescription = card.sensitiveDescription,
+                        matchingKey = card.matchingKey,
+                        platformUid = card.platform_uid,
+                        lastSynced = 0L
+                    )
+                }
+                val samples = buildList {
+                    cards.filter { it.isWhatsApp }.forEach { card ->
+                        val isBiz = card.id == 5L
+                        add(
+                            com.ogabassey.contactscleaner.data.api.WhatsAppContact(
+                                jid = "sample-${card.id}",
+                                phoneNumber = card.numbers.firstOrNull().orEmpty(),
+                                name = if (card.id == 6L) null else card.name,
+                                pushName = when (card.id) {
+                                    2L -> "Ada Okafor"
+                                    6L -> "Jordan Mensah"
+                                    else -> card.name
+                                },
+                                verifiedName = if (isBiz) "Lagos Artisan Bakery" else null,
+                                isBusiness = isBiz,
+                                businessProfile = if (isBiz) {
+                                    com.ogabassey.contactscleaner.data.api.BusinessProfile(
+                                        category = "Bakery & Cafe",
+                                        description = "Fresh sourdough & pastries",
+                                        email = "hello@lagosbakery.example",
+                                        website = listOf("https://lagosbakery.example"),
+                                        address = "14 Victoria Island"
+                                    )
+                                } else null
+                            )
+                        )
+                    }
+                    // Include one unsaved WhatsApp contact so Guest mode can demo Save WhatsApp Names
+                    if (cards.none { it.numbers.any { n -> n.contains("5550199") || n.contains("555 0199") } }) {
+                        add(
+                            com.ogabassey.contactscleaner.data.api.WhatsAppContact(
+                                jid = "sample-unsaved-1",
+                                phoneNumber = "+1 202 555 0199",
+                                pushName = "Amara Nwosu",
+                                isBusiness = false
+                            )
+                        )
+                    }
+                }
+                val accountGroups = guest.getAccountGroups()
+                val namePlan = com.ogabassey.contactscleaner.data.repository.WhatsAppNameSyncPlanner.plan(
+                    whatsAppContacts = samples,
+                    existingPhoneContacts = localEntities,
+                    accountGroups = accountGroups
+                )
+                val suitePlan = com.ogabassey.contactscleaner.data.repository.WhatsAppCloudSuitePlanner.plan(
+                    whatsAppContacts = samples,
+                    existingPhoneContacts = localEntities
+                )
+                com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsState.Loaded(
+                    contacts = samples,
+                    businessCount = samples.count { it.isBusiness },
+                    personalCount = samples.count { !it.isBusiness },
+                    totalCount = samples.size,
+                    nonWhatsAppCount = (cards.size - cards.count { it.isWhatsApp }).coerceAtLeast(0),
+                    hasMore = false,
+                    nameSyncPlan = namePlan,
+                    cloudSuitePlan = suitePlan
                 )
             }
-            com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsState.Loaded(
-                samples, samples.count { it.isBusiness }, samples.count { !it.isBusiness },
-                samples.size, cards.size - samples.size, hasMore = false
-            )
-        } else com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsViewModel(
+        ) else com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsViewModel(
             whatsAppRepository = get(),
             settings = get(),
-            contactDao = get()
+            contactDao = get(),
+            contactRepository = get(),
+            billingRepository = get(),
+            usageRepository = get(),
+            ignoredContactDao = get(),
+            regionProvider = get()
         )
     }
 

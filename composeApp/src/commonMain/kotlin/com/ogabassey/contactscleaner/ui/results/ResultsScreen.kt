@@ -31,6 +31,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -48,6 +51,7 @@ import com.ogabassey.contactscleaner.ui.components.glassy
 import com.ogabassey.contactscleaner.ui.theme.*
 import com.ogabassey.contactscleaner.ui.whatsapp.AccuracyState
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppAccuracyCard
+import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppCloudSuiteLockedCard
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsCard
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppDisconnectButton
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppLinkCard
@@ -75,7 +79,8 @@ fun ResultsScreen(
     onNavigateToPaywall: () -> Unit = {},
     onNavigateToHistory: () -> Unit = {},
     onNavigateToWhatsAppLink: () -> Unit = {},
-    onNavigateToWhatsAppContacts: () -> Unit = {}
+    onNavigateToWhatsAppContacts: () -> Unit = {},
+    onNavigateToFeaturesDirectory: () -> Unit = {}
 ) {
     // 2026 Fix: Track if autoRescan has been consumed to prevent re-triggering on recomposition
     var autoRescanConsumed by remember { mutableStateOf(false) }
@@ -90,7 +95,10 @@ fun ResultsScreen(
     val uiState by viewModel.uiState.collectAsState()
     val scanResult by viewModel.scanResult.collectAsState()
     val allIssuesCount by viewModel.allIssuesCount.collectAsState(initial = 0)
-    val freeActions by viewModel.freeActionsRemaining.collectAsState(initial = 2)
+    val freeActions by viewModel.freeActionsRemaining.collectAsState(
+        initial = com.ogabassey.contactscleaner.domain.repository.UsageRepository.MAX_FREE_ACTIONS
+    )
+    val isPremium by viewModel.isPremium.collectAsState()
 
     // 2026 Best Practice: Pull-to-refresh state for rescan with progress
     val isRefreshing by viewModel.isRefreshing.collectAsState()
@@ -106,18 +114,26 @@ fun ResultsScreen(
     }
     val accuracyState = whatsAppViewModel?.accuracyState?.collectAsState()?.value ?: AccuracyState.Idle
 
-    LaunchedEffect(whatsAppViewModel) {
-        whatsAppViewModel?.checkConnectionStatus()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, whatsAppViewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                whatsAppViewModel?.checkConnectionStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     // 2026 Best Practice: Track retry state for immediate UI feedback
     var isRetryingSync by remember { mutableStateOf(false) }
 
-    // Recalculate WhatsApp counts when sync completes, and clear retry state on any state change
+    // Clear retry state when sync state changes; WhatsAppLinkViewModel already recalculates counts on sync completion
     LaunchedEffect(syncState) {
-        // Clear retry flag when state changes (sync started, completed, or new error)
         isRetryingSync = false
-        if (syncState is SyncState.Complete) {
+        if (guest != null && syncState is SyncState.Complete) {
             viewModel.recalculateWhatsAppCounts()
         }
     }
@@ -178,49 +194,6 @@ fun ResultsScreen(
             val scanResult = currentResult // Local shadow for smart cast
             val listState = rememberLazyListState()
 
-            // ⚡ Bolt Optimization: Memoize list to prevent reallocation/sorting during animations
-            val sortedIssues = remember(scanResult) {
-                val issues = listOfNotNull(
-                    if (scanResult.junkCount > 0) ResultItem(
-                        "Junk Contacts", scanResult.junkCount, Icons.Default.Error, ErrorNeon, "Contacts with missing or invalid data", ContactType.JUNK
-                    ) else null,
-                    if (scanResult.noNameCount > 0) ResultItem(
-                        "Missing Names", scanResult.noNameCount, Icons.Default.Person, ErrorNeon, "Contacts without a display name", ContactType.JUNK_NO_NAME
-                    ) else null,
-                    if (scanResult.noNumberCount > 0) ResultItem(
-                        "Missing Numbers", scanResult.noNumberCount, Icons.Default.Phone, ErrorNeon, "Contacts without any phone numbers", ContactType.JUNK_NO_NUMBER
-                    ) else null,
-                    if (scanResult.duplicateCount > 0) ResultItem(
-                        "Duplicates", scanResult.duplicateCount, Icons.Default.Person, WarningNeon, "Contacts that appear multiple times", ContactType.DUPLICATE
-                    ) else null,
-                    if (scanResult.invalidCharCount > 0) ResultItem(
-                        "Invalid Characters", scanResult.invalidCharCount, Icons.Default.Warning, ErrorNeon, "Contacts with unusual characters", ContactType.JUNK_INVALID_CHAR
-                    ) else null,
-                    if (scanResult.repetitiveNumberCount > 0) ResultItem(
-                        "Repetitive Numbers", scanResult.repetitiveNumberCount, Icons.Default.Refresh, ErrorNeon, "Numbers with repeating sequences", ContactType.JUNK_REPETITIVE
-                    ) else null,
-                    if (scanResult.symbolNameCount > 0) ResultItem(
-                        "Symbol-only Names", scanResult.symbolNameCount, Icons.Default.Edit, ErrorNeon, "Names consisting only of symbols", ContactType.JUNK_SYMBOL
-                    ) else null,
-                    if (scanResult.numericalNameCount > 0) ResultItem(
-                        "Numerical Names", scanResult.numericalNameCount, Icons.AutoMirrored.Filled.List, ErrorNeon, "Names consisting only of digits", ContactType.JUNK_NUMERICAL_NAME
-                    ) else null,
-                    if (scanResult.emojiNameCount > 0) ResultItem(
-                        "Emoji-only Names", scanResult.emojiNameCount, Icons.Default.Face, ErrorNeon, "Names consisting only of emojis", ContactType.JUNK_EMOJI_NAME
-                    ) else null,
-                    if (scanResult.fancyFontCount > 0) ResultItem(
-                        "Fancy Fonts", scanResult.fancyFontCount, Icons.Default.FontDownload, ErrorNeon, "Stylized or mathematical scripts", ContactType.JUNK_FANCY_FONT
-                    ) else null,
-                    if (scanResult.longNumberCount > 0) ResultItem(
-                        "Long Numbers", scanResult.longNumberCount, Icons.Default.Info, WarningNeon, "Numbers that are unusually long", ContactType.JUNK_LONG_NUMBER
-                    ) else null,
-                    if (scanResult.shortNumberCount > 0) ResultItem(
-                        "Short Numbers", scanResult.shortNumberCount, Icons.Default.Info, WarningNeon, "Numbers that are unusually short", ContactType.JUNK_SHORT_NUMBER
-                    ) else null
-                )
-                issues.sortedBy { it.title }
-            }
-
             val pullToRefreshState = rememberPullToRefreshState()
             val accountsCount by viewModel.accountsCount.collectAsState(initial = 0)
             val accountGroups by viewModel.accountGroups.collectAsState()
@@ -258,6 +231,7 @@ fun ResultsScreen(
             ) {
                 // 2026 Optimization: remember prevents recreating list on every recomposition
                 val sortedIssues = remember(scanResult) {
+                    val effectiveDuplicateCount = maxOf(scanResult.duplicateCount, scanResult.crossAccountDuplicateCount)
                     listOfNotNull(
                         if (scanResult.junkCount > 0) ResultItem(
                             "Junk Contacts", scanResult.junkCount, Icons.Default.Error, ErrorNeon, "Contacts with missing or invalid data", ContactType.JUNK
@@ -268,8 +242,8 @@ fun ResultsScreen(
                         if (scanResult.noNumberCount > 0) ResultItem(
                             "Missing Numbers", scanResult.noNumberCount, Icons.Default.Phone, ErrorNeon, "Contacts without any phone numbers", ContactType.JUNK_NO_NUMBER
                         ) else null,
-                        if (scanResult.duplicateCount > 0) ResultItem(
-                            "Duplicates", scanResult.duplicateCount, Icons.Default.Person, WarningNeon, "Contacts that appear multiple times", ContactType.DUPLICATE
+                        if (effectiveDuplicateCount > 0) ResultItem(
+                            "Duplicates", effectiveDuplicateCount, Icons.Default.Person, WarningNeon, "Contacts that appear multiple times", ContactType.DUPLICATE
                         ) else null,
                         if (scanResult.invalidCharCount > 0) ResultItem(
                             "Invalid Characters", scanResult.invalidCharCount, Icons.Default.Warning, ErrorNeon, "Contacts with unusual characters", ContactType.JUNK_INVALID_CHAR
@@ -319,8 +293,8 @@ fun ResultsScreen(
                             }
                         )
                             
-                            // Trial Actions Pill
-                            if (guest == null && freeActions > 0) {
+                            // Trial Actions Pill (hidden for Pro users)
+                            if (guest == null && !isPremium && freeActions > 0) {
                                 Box(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
                                     Surface(
                                         shape = CircleShape,
@@ -421,14 +395,14 @@ fun ResultsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Text(
-                                    if (guest == null) "Social Connections" else "Social Connections • Simulated",
+                                    if (guest == null) "SOCIAL CONNECTIONS" else "SOCIAL CONNECTIONS • SIMULATED",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = TextMedium,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.weight(1f)
                                 )
 
-                                if (guest == null && whatsAppState == WhatsAppLinkState.Connected) {
+                                if (!isAndroid && guest == null && whatsAppState == WhatsAppLinkState.Connected) {
                                     WhatsAppDisconnectButton(
                                         onClick = { whatsAppViewModel?.disconnect() }
                                     )
@@ -438,43 +412,7 @@ fun ResultsScreen(
 
                         // Platform-specific WhatsApp display
                         if (isAndroid) {
-                            if (guest != null) item {
-                                var checkedResult by remember(guest) { mutableStateOf<ScanResult?>(null) }
-                                var check by remember(guest) { mutableStateOf<AccuracyState>(AccuracyState.Idle) }
-                                WhatsAppAccuracyCard(
-                                    state = if (checkedResult == scanResult) check else AccuracyState.Idle,
-                                    onImproveClick = {
-                                        val result = guest.checkSampleNumbers()
-                                        checkedResult = guest.results.scanResult
-                                        check = AccuracyState.Complete(result.checked, result.matches, result.updatedCount)
-                                    },
-                                    enabled = true,
-                                    idleMessage = "Check fictional numbers only. No account or network needed.",
-                                    actionLabel = "Simulate check"
-                                )
-                            } else if (WhatsAppDetectorConfig.isConfigured) item {
-                                val cloudConnected = whatsAppState == WhatsAppLinkState.Connected
-                                val isCloudSyncing = cloudConnected && syncState is SyncState.Syncing
-                                WhatsAppAccuracyCard(
-                                    state = if (cloudConnected) accuracyState else AccuracyState.Idle,
-                                    onImproveClick = {
-                                        if (cloudConnected) {
-                                            whatsAppViewModel?.improveAccuracy()
-                                        } else {
-                                            onNavigateToWhatsAppLink()
-                                        }
-                                    },
-                                    enabled = !isCloudSyncing,
-                                    idleMessage = when {
-                                        !cloudConnected -> "Optional • Link WhatsApp for cloud checks"
-                                        isCloudSyncing -> "Finishing WhatsApp cloud sync before accuracy check"
-                                        else -> "Checks local phone numbers against WhatsApp"
-                                    },
-                                    actionLabel = if (cloudConnected) null else "Link to Cloud"
-                                )
-                            }
-
-                            // Android: Show native WhatsApp counts (detected via account_type)
+                            // 1. Instant local Social Connection stats on Android
                             if (scanResult.whatsAppCount > 0) {
                                 item {
                                     StatCard(
@@ -487,16 +425,163 @@ fun ResultsScreen(
                                 }
                             }
 
-                            // Non-WhatsApp Contacts (Android only - native detection)
                             if (scanResult.nonWhatsAppCount > 0) {
                                 item {
                                     StatCard(
                                         title = "Non-WhatsApp Contacts",
                                         count = scanResult.nonWhatsAppCount,
-                                        icon = Icons.Default.Phone,
+                                        icon = Icons.Default.PhoneDisabled,
                                         color = TextMedium,
                                         onClick = { onNavigateToDetail(ContactType.NON_WHATSAPP) }
                                     )
+                                }
+                            }
+
+                            if (scanResult.telegramCount > 0) {
+                                item {
+                                    StatCard(
+                                        title = "Telegram",
+                                        count = scanResult.telegramCount,
+                                        icon = Icons.AutoMirrored.Filled.Send,
+                                        color = SecondaryNeon,
+                                        onClick = { onNavigateToDetail(ContactType.TELEGRAM) }
+                                    )
+                                }
+                            }
+
+                            // 2. Dedicated Cloud-Unlocked WhatsApp Suite Section
+                            if (guest != null) {
+                                item {
+                                    Text(
+                                        "WHATSAPP CLOUD SUITE • SIMULATED",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = SecondaryNeon,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
+                                    )
+                                }
+                                item {
+                                    var checkedResult by remember(guest) { mutableStateOf<ScanResult?>(null) }
+                                    var check by remember(guest) { mutableStateOf<AccuracyState>(AccuracyState.Idle) }
+                                    WhatsAppAccuracyCard(
+                                        state = if (checkedResult == scanResult) check else AccuracyState.Idle,
+                                        onImproveClick = {
+                                            val result = guest.checkSampleNumbers()
+                                            checkedResult = guest.results.scanResult
+                                            check = AccuracyState.Complete(result.checked, result.matches, result.updatedCount)
+                                        },
+                                        enabled = true,
+                                        idleMessage = "Check fictional numbers only. No account or network needed.",
+                                        actionLabel = "Simulate check"
+                                    )
+                                }
+                                item {
+                                    WhatsAppContactsCard(
+                                        onViewContacts = onNavigateToWhatsAppContacts
+                                    )
+                                }
+                            } else if (WhatsAppDetectorConfig.isConfigured) {
+                                val cloudConnected = whatsAppState == WhatsAppLinkState.Connected
+
+                                item {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 18.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            "WHATSAPP CLOUD SUITE",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = SecondaryNeon,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = SecondaryNeon.copy(alpha = 0.16f),
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, SecondaryNeon.copy(alpha = 0.45f))
+                                        ) {
+                                            Text(
+                                                "BETA",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SecondaryNeon,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.weight(1f))
+
+                                        if (cloudConnected) {
+                                            WhatsAppDisconnectButton(
+                                                onClick = { whatsAppViewModel?.disconnect() }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (!cloudConnected) {
+                                    item {
+                                        WhatsAppCloudSuiteLockedCard(
+                                            onLinkClick = onNavigateToWhatsAppLink
+                                        )
+                                    }
+                                } else {
+                                    // Visible Sync Progress / Error card while syncing WhatsApp Cloud cache
+                                    when (val currentSyncState = syncState) {
+                                        is SyncState.Syncing -> {
+                                            item {
+                                                WhatsAppSyncProgressCard(
+                                                    synced = currentSyncState.synced,
+                                                    total = currentSyncState.total,
+                                                    percent = currentSyncState.percent
+                                                )
+                                            }
+                                        }
+                                        is SyncState.Error -> {
+                                            item {
+                                                WhatsAppSyncErrorCard(
+                                                    message = currentSyncState.message,
+                                                    isRetrying = isRetryingSync,
+                                                    onRetry = {
+                                                        isRetryingSync = true
+                                                        whatsAppViewModel?.startWhatsAppSync()
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        else -> Unit
+                                    }
+
+                                    val isCloudSyncing = syncState is SyncState.Syncing
+                                    item {
+                                        WhatsAppAccuracyCard(
+                                            state = accuracyState,
+                                            onImproveClick = {
+                                                whatsAppViewModel?.improveAccuracy(
+                                                    com.ogabassey.contactscleaner.ui.whatsapp.AccuracyCheckMode.FAST_DELTA
+                                                )
+                                            },
+                                            onFullAuditClick = {
+                                                whatsAppViewModel?.improveAccuracy(
+                                                    com.ogabassey.contactscleaner.ui.whatsapp.AccuracyCheckMode.FULL_AUDIT
+                                                )
+                                            },
+                                            enabled = !isCloudSyncing,
+                                            idleMessage = if (isCloudSyncing) {
+                                                "Finishing WhatsApp cloud sync before accuracy check"
+                                            } else {
+                                                "Fast-checks Non-WhatsApp, unformatted & multi-number contacts (~5× faster)"
+                                            },
+                                            actionLabel = null
+                                        )
+                                    }
+
+                                    item {
+                                        WhatsAppContactsCard(
+                                            onViewContacts = onNavigateToWhatsAppContacts
+                                        )
+                                    }
                                 }
                             }
                         } else {
@@ -508,6 +593,32 @@ fun ResultsScreen(
                                         WhatsAppContactsCard(
                                             onViewContacts = onNavigateToWhatsAppContacts
                                         )
+                                    }
+
+                                    if (guest == null) {
+                                        val isIosCloudSyncing = syncState is SyncState.Syncing
+                                        item {
+                                            WhatsAppAccuracyCard(
+                                                state = accuracyState,
+                                                onImproveClick = {
+                                                    whatsAppViewModel?.improveAccuracy(
+                                                        com.ogabassey.contactscleaner.ui.whatsapp.AccuracyCheckMode.FAST_DELTA
+                                                    )
+                                                },
+                                                onFullAuditClick = {
+                                                    whatsAppViewModel?.improveAccuracy(
+                                                        com.ogabassey.contactscleaner.ui.whatsapp.AccuracyCheckMode.FULL_AUDIT
+                                                    )
+                                                },
+                                                enabled = !isIosCloudSyncing,
+                                                idleMessage = if (isIosCloudSyncing) {
+                                                    "Finishing WhatsApp cloud sync before accuracy check"
+                                                } else {
+                                                    "Verify remaining non-WhatsApp & unformatted contacts against WhatsApp Cloud"
+                                                },
+                                                actionLabel = null
+                                            )
+                                        }
                                     }
 
                                     // Show sync progress or WhatsApp breakdown based on sync state
@@ -592,6 +703,28 @@ fun ResultsScreen(
                                         )
                                     }
                                 }
+                            }
+                        }
+
+                        item {
+                            OutlinedButton(
+                                onClick = onNavigateToFeaturesDirectory,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, SecondaryNeon.copy(alpha = 0.35f))
+                            ) {
+                                Icon(
+                                    Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = SecondaryNeon,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    "Explore Full Features Directory",
+                                    color = SecondaryNeon,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
 
@@ -1164,9 +1297,11 @@ private fun WhatsAppSyncProgressCard(
     total: Int,
     percent: Int
 ) {
+    val isIndeterminate = total <= 0
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = PrimaryNeon.copy(alpha = 0.1f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, PrimaryNeon.copy(alpha = 0.25f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1177,43 +1312,68 @@ private fun WhatsAppSyncProgressCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                CircularProgressIndicator(
-                    progress = { percent / 100f },
-                    color = PrimaryNeon,
-                    modifier = Modifier.size(40.dp),
-                    strokeWidth = 4.dp
-                )
+                if (isIndeterminate) {
+                    CircularProgressIndicator(
+                        color = PrimaryNeon,
+                        modifier = Modifier.size(36.dp),
+                        strokeWidth = 3.5.dp
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        progress = { (percent / 100f).coerceIn(0f, 1f) },
+                        color = PrimaryNeon,
+                        modifier = Modifier.size(40.dp),
+                        strokeWidth = 4.dp
+                    )
+                }
                 Spacer(modifier = Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Syncing WhatsApp Contacts...",
+                        "Syncing WhatsApp Cloud...",
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "${synced.formatWithCommas()} / ${total.formatWithCommas()}",
+                        if (isIndeterminate) {
+                            "Connecting & preparing contact sync..."
+                        } else {
+                            "${synced.formatWithCommas()} / ${total.formatWithCommas()} contacts cached"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMedium
                     )
                 }
-                Text(
-                    "$percent%",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = PrimaryNeon,
-                    fontWeight = FontWeight.Bold
-                )
+                if (!isIndeterminate) {
+                    Text(
+                        "$percent%",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = PrimaryNeon,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(12.dp))
-            LinearProgressIndicator(
-                progress = { percent / 100f },
-                color = PrimaryNeon,
-                trackColor = PrimaryNeon.copy(alpha = 0.2f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-            )
+            if (isIndeterminate) {
+                LinearProgressIndicator(
+                    color = PrimaryNeon,
+                    trackColor = PrimaryNeon.copy(alpha = 0.2f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { (percent / 100f).coerceIn(0f, 1f) },
+                    color = PrimaryNeon,
+                    trackColor = PrimaryNeon.copy(alpha = 0.2f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                )
+            }
         }
     }
 }

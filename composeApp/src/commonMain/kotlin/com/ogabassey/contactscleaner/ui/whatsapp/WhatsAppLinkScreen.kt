@@ -6,8 +6,11 @@ package com.ogabassey.contactscleaner.ui.whatsapp
 import com.ogabassey.contactscleaner.util.extractDigits
 
 import androidx.compose.animation.*
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,8 +25,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
@@ -36,6 +41,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ogabassey.contactscleaner.platform.RegionProvider
 import com.ogabassey.contactscleaner.ui.theme.*
 import com.ogabassey.contactscleaner.ui.components.*
@@ -59,6 +67,20 @@ fun WhatsAppLinkScreen(
     val syncState by viewModel.syncState.collectAsState()
     val accuracyState by viewModel.accuracyState.collectAsState()
     val shouldRunCloudAccuracy = WhatsAppAccuracyPolicy.shouldRunCloudAccuracyAfterLink(isAndroid)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Re-check session status immediately whenever user returns from WhatsApp / WhatsApp Business
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.checkConnectionStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(syncState, accuracyState) {
         if (syncState is SyncState.Complete) {
@@ -87,7 +109,9 @@ fun WhatsAppLinkScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = {
-                        viewModel.cancelLinking()
+                        if (state !is WhatsAppLinkState.Connected) {
+                            viewModel.cancelLinking()
+                        }
                         onNavigateBack()
                     }) {
                         Icon(
@@ -103,26 +127,19 @@ fun WhatsAppLinkScreen(
             )
         }
     ) { paddingValues ->
+        val scrollState = rememberScrollState()
+        val isKeyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .padding(horizontal = 24.dp)
-                .verticalScroll(rememberScrollState())
-                .imePadding(),
+                .consumeWindowInsets(paddingValues)
+                .imePadding()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (state is WhatsAppLinkState.NotLinked || state is WhatsAppLinkState.Error) {
-                TextButton(onClick = {
-                    viewModel.cancelLinking()
-                    onNavigateBack()
-                }) { Text("Continue without WhatsApp", color = PrimaryNeon) }
-                Text("Linking is optional. You can clean contacts without it.",
-                    color = TextHigh, textAlign = TextAlign.Center)
-                WhatsAppSample()
-            }
-            Spacer(modifier = Modifier.height(24.dp))
-
             // 2026 Best Practice: Simple fade transitions, no conflicting slides with navigation
             AnimatedContent(
                 targetState = state,
@@ -132,6 +149,7 @@ fun WhatsAppLinkScreen(
                 when (currentState) {
                     is WhatsAppLinkState.Checking -> LoadingContent()
                     is WhatsAppLinkState.NotLinked -> PhoneInputContent(
+                        isKeyboardOpen = isKeyboardOpen,
                         onSubmit = { viewModel.requestPairingCode(it) }
                     )
                     is WhatsAppLinkState.RequestingCode -> LoadingContent(
@@ -140,12 +158,14 @@ fun WhatsAppLinkScreen(
                     is WhatsAppLinkState.WaitingForPairing -> PairingCodeContent(
                         code = currentState.code,
                         phoneNumber = currentState.phoneNumber,
+                        onCheckNow = { viewModel.checkConnectionStatus() },
                         onCancel = { viewModel.cancelLinking() }
                     )
                     is WhatsAppLinkState.Connected -> SuccessContent(
                         syncState = syncState,
                         accuracyState = accuracyState,
                         showAccuracyProgress = shouldRunCloudAccuracy,
+                        onContinue = onConnected,
                         onRetrySync = { viewModel.startWhatsAppSync() },
                         onRetryAccuracy = { viewModel.improveAccuracy() },
                         onDisconnect = { viewModel.disconnect() }
@@ -173,9 +193,15 @@ private fun LoadingContent(message: String = "Checking connection...") {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PhoneInputContent(onSubmit: (String) -> Unit) {
+private fun PhoneInputContent(
+    isKeyboardOpen: Boolean = false,
+    onSubmit: (String) -> Unit
+) {
     var phoneNumber by remember { mutableStateOf("") }
+    var isInputFocused by remember { mutableStateOf(false) }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
 
     // Auto-detect user's region for default country selection
     val regionProvider = koinInject<RegionProvider>()
@@ -209,25 +235,37 @@ private fun PhoneInputContent(onSubmit: (String) -> Unit) {
         selectedCountry.code + phoneNumber
     }
 
+    LaunchedEffect(isKeyboardOpen, isInputFocused) {
+        if (isKeyboardOpen && isInputFocused) {
+            bringIntoViewRequester.bringIntoView()
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Header icon
-        Box(
-            modifier = Modifier
-                .size(80.dp)
-                .clip(CircleShape)
-                .background(PrimaryNeon.copy(alpha = 0.15f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "\uD83D\uDCAC",
-                fontSize = 36.sp
-            )
-        }
+        // Hide decorative hero icon while typing so input + CTA stay comfortably visible above keyboard
+        AnimatedVisibility(visible = !isKeyboardOpen) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .size(80.dp)
+                        .clip(CircleShape)
+                        .background(PrimaryNeon.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PhonelinkSetup,
+                        contentDescription = null,
+                        tint = PrimaryNeon,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
 
-        Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
 
         Text(
             "Link Your WhatsApp",
@@ -245,82 +283,92 @@ private fun PhoneInputContent(onSubmit: (String) -> Unit) {
             textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(if (isKeyboardOpen) 16.dp else 32.dp))
 
-        // Phone input - limit to country-specific digit count
-        OutlinedTextField(
-            value = phoneNumber,
-            onValueChange = { newValue: String ->
-                val digitsOnly = newValue.extractDigits()
-                if (digitsOnly.length <= expectedDigits) {
-                    phoneNumber = digitsOnly
-                }
-            },
-            label = { Text("Phone Number") },
-            placeholder = { Text("812 345 6789") },
-            leadingIcon = {
-                CountryCodePicker(
-                    selectedCountry = selectedCountry,
-                    onCountrySelected = { selectedCountry = it }
-                )
-            },
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Phone,
-                imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(
-                onDone = { 
-                    if (isValid) {
-                        keyboardController?.hide()
-                        onSubmit(fullPhoneNumber)
-                    }
-                }
-            ),
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = PrimaryNeon,
-                unfocusedBorderColor = TextLow,
-                focusedLabelColor = PrimaryNeon,
-                unfocusedLabelColor = TextMedium,
-                cursorColor = PrimaryNeon,
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White
-            ),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Enter phone number" }
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Text(
-            "Enter $expectedDigits digits for ${selectedCountry.name} (${phoneNumber.length}/$expectedDigits)",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isValid) PrimaryNeon else TextLow
-        )
-
-        Spacer(modifier = Modifier.height(32.dp))
-
-        Button(
-            onClick = { 
-                keyboardController?.hide()
-                onSubmit(fullPhoneNumber) 
-            },
-            enabled = isValid,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = PrimaryNeon,
-                contentColor = SpaceBlack
-            ),
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
-            shape = RoundedCornerShape(12.dp)
+                .bringIntoViewRequester(bringIntoViewRequester),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                "Get Pairing Code",
-                fontWeight = FontWeight.Bold
+            // Phone input - limit to country-specific digit count
+            OutlinedTextField(
+                value = phoneNumber,
+                onValueChange = { newValue: String ->
+                    val digitsOnly = newValue.extractDigits()
+                    if (digitsOnly.length <= expectedDigits) {
+                        phoneNumber = digitsOnly
+                    }
+                },
+                label = { Text("Phone Number") },
+                placeholder = { Text("812 345 6789") },
+                leadingIcon = {
+                    CountryCodePicker(
+                        selectedCountry = selectedCountry,
+                        onCountrySelected = { selectedCountry = it }
+                    )
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Phone,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (isValid) {
+                            keyboardController?.hide()
+                            onSubmit(fullPhoneNumber)
+                        }
+                    }
+                ),
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = PrimaryNeon,
+                    unfocusedBorderColor = TextLow,
+                    focusedLabelColor = PrimaryNeon,
+                    unfocusedLabelColor = TextMedium,
+                    cursorColor = PrimaryNeon,
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { isInputFocused = it.isFocused }
+                    .semantics { contentDescription = "Enter phone number" }
             )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                "Enter $expectedDigits digits for ${selectedCountry.name} (${phoneNumber.length}/$expectedDigits)",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isValid) PrimaryNeon else TextLow
+            )
+
+            Spacer(modifier = Modifier.height(if (isKeyboardOpen) 16.dp else 32.dp))
+
+            Button(
+                onClick = {
+                    keyboardController?.hide()
+                    onSubmit(fullPhoneNumber)
+                },
+                enabled = isValid,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PrimaryNeon,
+                    contentColor = SpaceBlack
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(
+                    "Get Pairing Code",
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(if (isKeyboardOpen) 16.dp else 32.dp))
 
         // Privacy info
         PrivacyInfoCard()
@@ -331,6 +379,7 @@ private fun PhoneInputContent(onSubmit: (String) -> Unit) {
 private fun PairingCodeContent(
     code: String,
     phoneNumber: String,
+    onCheckNow: () -> Unit,
     onCancel: () -> Unit,
     viewModel: WhatsAppLinkViewModel = koinViewModel()
 ) {
@@ -429,9 +478,45 @@ private fun PairingCodeContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
-        // Instructions
+        // Guidance banner explaining why WhatsApp push notifications often do not pop up
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = SecondaryNeon.copy(alpha = 0.12f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Icon(
+                    Icons.Default.NotificationsOff,
+                    contentDescription = null,
+                    tint = SecondaryNeon,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        "Didn't get a WhatsApp notification?",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SecondaryNeon,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "WhatsApp often silences pairing notifications (especially in Silent/DND mode or when both WhatsApp and WhatsApp Business are installed). You don't need to wait for the alert — open WhatsApp manually and follow the steps below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextHigh
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Step-by-step manual instructions (including 'Link with phone number instead')
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = Color.White.copy(alpha = 0.05f),
@@ -439,21 +524,40 @@ private fun PairingCodeContent(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    "How to link:",
+                    "How to enter your code manually:",
                     style = MaterialTheme.typography.titleSmall,
                     color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(12.dp))
 
-                InstructionStep(1, "Open WhatsApp on your phone")
-                InstructionStep(2, "Go to Settings > Linked Devices")
-                InstructionStep(3, "Tap \"Link a Device\"")
-                InstructionStep(4, "Enter the code shown above")
+                InstructionStep(1, "Tap \"Copy Code\" above")
+                InstructionStep(2, "Open WhatsApp or WhatsApp Business on your phone")
+                InstructionStep(3, "Tap \u22EE (Android) or Settings (iOS) > Linked devices > Link a device")
+                InstructionStep(4, "Tap \"Link with phone number instead\" at the bottom of the QR scanner")
+                InstructionStep(5, "Paste the 8-character code, then return to Contacts Cleaner")
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Button(
+            onClick = onCheckNow,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = PrimaryNeon,
+                contentColor = SpaceBlack
+            ),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("I've Linked It — Check Connection", fontWeight = FontWeight.Bold)
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         TextButton(onClick = onCancel) {
             Text("Cancel", color = TextMedium)
@@ -495,6 +599,7 @@ private fun SuccessContent(
     syncState: SyncState,
     accuracyState: AccuracyState,
     showAccuracyProgress: Boolean,
+    onContinue: () -> Unit,
     onRetrySync: () -> Unit,
     onRetryAccuracy: () -> Unit,
     onDisconnect: () -> Unit
@@ -533,21 +638,38 @@ private fun SuccessContent(
 
         when (syncState) {
             is SyncState.Syncing -> {
-                LinearProgressIndicator(
-                    progress = { (syncState.percent / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 16.dp),
-                    color = PrimaryNeon,
-                    trackColor = Color.White.copy(alpha = 0.1f)
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    "Syncing WhatsApp contacts (${syncState.percent}%)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextMedium,
-                    textAlign = TextAlign.Center
-                )
+                if (syncState.total <= 0) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp),
+                        color = PrimaryNeon,
+                        trackColor = Color.White.copy(alpha = 0.1f)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        "Connecting & fetching WhatsApp contacts...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMedium,
+                        textAlign = TextAlign.Center
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { (syncState.percent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp),
+                        color = PrimaryNeon,
+                        trackColor = Color.White.copy(alpha = 0.1f)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        "Syncing WhatsApp contacts: ${syncState.synced.formatWithCommas()} / ${syncState.total.formatWithCommas()} (${syncState.percent}%)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMedium,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
             is SyncState.Complete -> {
                 if (showAccuracyProgress) {
@@ -580,6 +702,14 @@ private fun SuccessContent(
                 }
             }
             SyncState.Idle -> {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 16.dp),
+                    color = PrimaryNeon,
+                    trackColor = Color.White.copy(alpha = 0.1f)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     "Preparing WhatsApp contact sync...",
                     style = MaterialTheme.typography.bodyMedium,
@@ -590,6 +720,22 @@ private fun SuccessContent(
         }
 
         Spacer(modifier = Modifier.height(24.dp))
+
+        Button(
+            onClick = onContinue,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = PrimaryNeon,
+                contentColor = SpaceBlack
+            ),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            Text("Continue to Results", fontWeight = FontWeight.Bold)
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
 
         WhatsAppDisconnectButton(
             onClick = onDisconnect,
@@ -717,7 +863,7 @@ private fun ErrorContent(
             ),
             shape = RoundedCornerShape(12.dp)
         ) {
-            Text("Try Again", fontWeight = FontWeight.Bold)
+            Text("Check Connection / Try Again", fontWeight = FontWeight.Bold)
         }
     }
 }

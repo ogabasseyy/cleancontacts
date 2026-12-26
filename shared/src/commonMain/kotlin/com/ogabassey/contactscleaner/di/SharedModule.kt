@@ -4,6 +4,7 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.ogabassey.contactscleaner.data.api.WhatsAppDetectorApi
 import com.ogabassey.contactscleaner.data.db.ContactDatabase
 import com.ogabassey.contactscleaner.data.db.MIGRATION_8_9
+import com.ogabassey.contactscleaner.data.db.MIGRATION_9_10
 import com.ogabassey.contactscleaner.data.db.dao.ContactDao
 import com.ogabassey.contactscleaner.data.db.dao.IgnoredContactDao
 import com.ogabassey.contactscleaner.data.db.dao.UndoDao
@@ -34,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import org.koin.core.module.Module
 import org.koin.dsl.module
+import org.koin.dsl.onClose
 
 /**
  * Shared Koin module for cross-platform dependencies.
@@ -54,7 +56,7 @@ val sharedModule = module {
     // Database (built from platform-specific builder)
     single<ContactDatabase> {
         get<androidx.room.RoomDatabase.Builder<ContactDatabase>>()
-            .addMigrations(MIGRATION_8_9)
+            .addMigrations(MIGRATION_8_9, MIGRATION_9_10)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .setDriver(BundledSQLiteDriver())
             .setQueryCoroutineContext(Dispatchers.IO)
@@ -93,6 +95,8 @@ val sharedModule = module {
             baseUrl = WhatsAppDetectorConfig.baseUrl,
             apiKey = WhatsAppDetectorConfig.apiKey
         )
+    } onClose {
+        it?.close()
     }
     // 2026 Fix: Explicit type parameters for improved readability
     single<WhatsAppDetectorRepository> {

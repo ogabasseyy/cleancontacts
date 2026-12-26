@@ -9,6 +9,7 @@ import com.ogabassey.contactscleaner.data.db.dao.ContactDao
 import com.ogabassey.contactscleaner.data.db.entity.LocalContact
 import com.ogabassey.contactscleaner.data.detector.JunkDetector
 import com.ogabassey.contactscleaner.data.source.ContactsProviderSource
+import com.ogabassey.contactscleaner.util.encodeRawContactList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -40,8 +41,8 @@ class ContactSyncWorker(
                         id = contact.id,
                         displayName = contact.name,
                         normalizedNumber = contact.normalizedNumber,
-                        rawNumbers = contact.numbers.joinToString(","),
-                        rawEmails = contact.emails.joinToString(","),
+                        rawNumbers = encodeRawContactList(contact.numbers),
+                        rawEmails = encodeRawContactList(contact.emails),
                         isWhatsApp = contact.isWhatsApp,
                         isTelegram = contact.isTelegram,
                         isJunk = junkReason != null,

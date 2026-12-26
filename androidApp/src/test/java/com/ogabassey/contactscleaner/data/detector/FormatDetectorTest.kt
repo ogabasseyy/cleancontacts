@@ -65,4 +65,11 @@ class FormatDetectorTest {
         assertNotNull(result)
         assertEquals("+2348012345678", result?.normalizedNumber)
     }
+
+    @Test
+    fun `normalizeToE164 should expand Nigerian local numbers even on US fallback locale`() {
+        assertEquals("+2348031234567", detector.normalizeToE164("0803 123 4567", "NG"))
+        assertEquals("+2348031234567", detector.normalizeToE164("0803 123 4567", "US"))
+        assertEquals("+12025550146", detector.normalizeToE164("(202) 555-0146", "US"))
+    }
 }

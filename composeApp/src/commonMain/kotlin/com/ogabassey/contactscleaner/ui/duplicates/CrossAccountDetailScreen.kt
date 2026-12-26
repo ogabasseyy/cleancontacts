@@ -40,7 +40,8 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun CrossAccountDetailScreen(
     viewModel: CrossAccountViewModel = koinViewModel(),
-    onNavigateBack: () -> Unit = {}
+    onNavigateBack: () -> Unit = {},
+    onNavigateToPaywall: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val contacts by viewModel.crossAccountContacts.collectAsState()
@@ -51,13 +52,33 @@ fun CrossAccountDetailScreen(
     var showBulkConsolidateDialog by remember { mutableStateOf(false) }
     var bulkSelectedAccount by remember { mutableStateOf<AccountInstance?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
         viewModel.loadCrossAccountContacts()
     }
 
+    LaunchedEffect(uiState) {
+        when (val state = uiState) {
+            is CrossAccountUiState.ShowPaywall -> {
+                viewModel.setSelectedContact(null)
+                showBulkConsolidateDialog = false
+                bulkSelectedAccount = null
+                onNavigateToPaywall()
+                viewModel.resetState()
+            }
+            is CrossAccountUiState.Error -> {
+                viewModel.setSelectedContact(null)
+                snackbarHostState.showSnackbar(state.message)
+                viewModel.resetState()
+            }
+            else -> Unit
+        }
+    }
+
     Scaffold(
         containerColor = SpaceBlack,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -278,9 +299,19 @@ fun CrossAccountDetailScreen(
 
     // Bulk Consolidation Dialog
     if (showBulkConsolidateDialog) {
-        // 2026 Fix: Use remember to avoid calling getAllUniqueAccounts() on every recomposition
-        val allAccounts = remember(contacts) {
-            viewModel.getAllUniqueAccounts()
+        val allAccounts = remember(contacts, selectedKeys) {
+            val seen = HashSet<String>()
+            val result = ArrayList<AccountInstance>()
+            for (contact in contacts) {
+                if (contact.matchingKey !in selectedKeys) continue
+                for (account in contact.accounts) {
+                    val key = "${account.accountType}:${account.accountName}"
+                    if (seen.add(key)) {
+                        result.add(account)
+                    }
+                }
+            }
+            if (result.isNotEmpty()) result else viewModel.getAllUniqueAccounts()
         }
 
         AlertDialog(
@@ -579,12 +610,18 @@ private fun SingleContactConsolidationSheet(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Account Selection
+        // Account Selection (deduplicated by accountType + accountName)
+        val uniqueAccounts = remember(contact.accounts) {
+            contact.accounts.distinctBy { "${it.accountType}:${it.accountName}" }
+        }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            contact.accounts.forEach { account ->
+            uniqueAccounts.forEach { account ->
+                val isAccountSelected = selectedAccount != null &&
+                    selectedAccount.accountType == account.accountType &&
+                    selectedAccount.accountName == account.accountName
                 AccountSelectionItem(
                     account = account,
-                    isSelected = selectedAccount == account,
+                    isSelected = isAccountSelected,
                     onSelect = { onAccountSelected(account) }
                 )
             }

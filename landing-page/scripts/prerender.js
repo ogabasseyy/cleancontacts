@@ -27,7 +27,7 @@ const routes = [
   {
     path: '/privacy',
     title: 'Privacy Policy - Contacts Cleaner',
-    description: 'Privacy Policy for Contacts Cleaner. Learn how we protect your data — all contact processing happens locally on your device.',
+    description: 'Privacy Policy for Contacts Cleaner. Standard contact scanning and cleaning run 100% on-device, with encrypted opt-in WhatsApp Cloud verification.',
   },
   {
     path: '/terms',
@@ -141,7 +141,36 @@ function prerenderRoute(route) {
     `<meta property="og:description" content="${escapeAttr(route.description)}" />`
   );
 
-  // Blog post specific: og:type → article, article timestamps, twitter card per post
+  // Replace Twitter title & description on all subpages
+  html = html.replace(
+    /<meta name="twitter:title" content=".*?" \/>/,
+    `<meta name="twitter:title" content="${escapeAttr(route.title)}" />`
+  );
+  html = html.replace(
+    /<meta name="twitter:description" content=".*?" \/>/,
+    `<meta name="twitter:description" content="${escapeAttr(route.description)}" />`
+  );
+
+  // Strip homepage-only MobileApplication and FAQPage JSON-LD blocks on all subpages
+  html = html.replace(
+    /(?:\s*<!--\s*JSON-LD:\s*(?:MobileApplication|FAQPage)\s*-->)?\s*<script type="application\/ld\+json">([\s\S]*?)<\/script>/g,
+    (fullMatch, jsonBody) => {
+      try {
+        const parsed = JSON.parse(jsonBody.trim());
+        const schemaType = parsed?.['@type'];
+        if (schemaType === 'MobileApplication' || schemaType === 'FAQPage') {
+          return '';
+        }
+      } catch {
+        if (/"@type"\s*:\s*"(?:MobileApplication|FAQPage)"/.test(jsonBody)) {
+          return '';
+        }
+      }
+      return fullMatch;
+    }
+  );
+
+  // Blog post specific: og:type → article, article timestamps
   if (route.isBlogPost) {
     html = html.replace(
       /<meta property="og:type" content=".*?" \/>/,
@@ -154,16 +183,6 @@ function prerenderRoute(route) {
       `  <meta property="article:modified_time" content="${route.lastModified}" />`,
     ].join('\n');
     html = html.replace('</head>', `${articleMeta}\n  </head>`);
-
-    // Replace twitter card tags per post
-    html = html.replace(
-      /<meta name="twitter:title" content=".*?" \/>/,
-      `<meta name="twitter:title" content="${escapeAttr(route.title)}" />`
-    );
-    html = html.replace(
-      /<meta name="twitter:description" content=".*?" \/>/,
-      `<meta name="twitter:description" content="${escapeAttr(route.description)}" />`
-    );
   }
 
   // Inject JSON-LD schemas for blog posts (array of schemas)

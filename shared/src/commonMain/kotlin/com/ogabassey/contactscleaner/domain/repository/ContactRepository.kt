@@ -1,14 +1,21 @@
 package com.ogabassey.contactscleaner.domain.repository
 
+import androidx.paging.PagingData
 import com.ogabassey.contactscleaner.data.db.entity.IgnoredContact
 import com.ogabassey.contactscleaner.domain.model.AccountGroupSummary
+import com.ogabassey.contactscleaner.domain.model.BusinessCategoryAssignmentOutcome
+import com.ogabassey.contactscleaner.domain.model.BusinessCategoryLabelAssignment
+import com.ogabassey.contactscleaner.domain.model.BusinessProfileEnrichmentOutcome
 import com.ogabassey.contactscleaner.domain.model.CleanupStatus
 import com.ogabassey.contactscleaner.domain.model.Contact
+import com.ogabassey.contactscleaner.domain.model.ContactBusinessEnrichment
+import com.ogabassey.contactscleaner.domain.model.ContactSaveOutcome
 import com.ogabassey.contactscleaner.domain.model.ContactType
 import com.ogabassey.contactscleaner.domain.model.DuplicateGroupSummary
 import com.ogabassey.contactscleaner.domain.model.ScanStatus
 import com.ogabassey.contactscleaner.domain.model.CrossAccountContact
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 /**
  * Repository interface for contact operations.
@@ -49,6 +56,108 @@ interface ContactRepository {
     suspend fun undoLink(snapshot: Snapshot): Boolean = false
 
     suspend fun saveContacts(contacts: List<Contact>): Boolean
+
+    /**
+     * Insert new contacts and return exact committed vs requested counts so partial commits
+     * still reconcile local caches and pending plans before any retry.
+     */
+    suspend fun saveContactsDetailed(contacts: List<Contact>): ContactSaveOutcome {
+        if (contacts.isEmpty()) return ContactSaveOutcome(savedCount = 0, requestedCount = 0)
+        val saved = saveContacts(contacts)
+        return ContactSaveOutcome(
+            savedCount = if (saved) contacts.size else 0,
+            requestedCount = contacts.size
+        )
+    }
+
+    /**
+     * Update display names in-place for existing contacts (e.g. contacts saved only as raw numbers).
+     */
+    suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean = false
+
+    /**
+     * Restore original contact display names from an undo snapshot without recording a new backup.
+     */
+    suspend fun restoreContactNames(contacts: List<Contact>): Boolean = false
+
+    /**
+     * Populate missing organization, category/title, email, website, address, and description
+     * fields on existing editable contacts from verified WhatsApp Business profiles.
+     */
+    suspend fun enrichContactsWithBusinessProfiles(enrichments: List<ContactBusinessEnrichment>): Boolean = false
+
+    /**
+     * Populate missing WhatsApp Business profile metadata and return per-contact outcomes so
+     * only contacts actually modified or confirmed up-to-date are persisted as completed.
+     */
+    suspend fun enrichContactsWithBusinessProfilesDetailed(
+        enrichments: List<ContactBusinessEnrichment>
+    ): BusinessProfileEnrichmentOutcome {
+        if (enrichments.isEmpty()) {
+            return BusinessProfileEnrichmentOutcome(appliedContactIds = emptySet())
+        }
+        val enriched = enrichContactsWithBusinessProfiles(enrichments)
+        val ids = enrichments.mapTo(LinkedHashSet()) { it.contactId }
+        return if (enriched) {
+            BusinessProfileEnrichmentOutcome(appliedContactIds = ids)
+        } else {
+            BusinessProfileEnrichmentOutcome(
+                appliedContactIds = emptySet(),
+                alreadySatisfiedContactIds = ids
+            )
+        }
+    }
+
+    /**
+     * Create or reuse native device / Google Contact Groups for WhatsApp Business categories
+     * and assign contacts to those groups.
+     *
+     * @return Number of contacts assigned to category labels.
+     */
+    suspend fun assignBusinessCategoryLabels(assignments: List<BusinessCategoryLabelAssignment>): Int = 0
+
+    /**
+     * Create or reuse native contact group labels and return exact per-assignment keys
+     * (`"$contactId|$categoryLabel"`) confirmed as newly assigned or already assigned.
+     */
+    suspend fun assignBusinessCategoryLabelsDetailed(
+        assignments: List<BusinessCategoryLabelAssignment>
+    ): BusinessCategoryAssignmentOutcome {
+        if (assignments.isEmpty()) {
+            return BusinessCategoryAssignmentOutcome(newlyAssignedKeys = emptySet())
+        }
+        val count = assignBusinessCategoryLabels(assignments)
+        if (count < 0) {
+            return BusinessCategoryAssignmentOutcome(
+                newlyAssignedKeys = emptySet(),
+                failed = true
+            )
+        }
+        val allKeys = assignments.mapTo(LinkedHashSet()) { "${it.contactId}|${it.categoryLabel}" }
+        return if (count > 0) {
+            BusinessCategoryAssignmentOutcome(
+                newlyAssignedKeys = allKeys,
+                newlyAssignedContactCount = count
+            )
+        } else {
+            BusinessCategoryAssignmentOutcome(
+                newlyAssignedKeys = emptySet(),
+                alreadyAssignedKeys = allKeys,
+                newlyAssignedContactCount = 0
+            )
+        }
+    }
+
+    /**
+     * Remove specified inactive secondary phone numbers from multi-number contacts,
+     * guaranteeing at least one phone number remains on every edited contact.
+     */
+    suspend fun pruneSecondaryNumbers(removalsByContactId: Map<Long, List<String>>): Boolean = false
+
+    /**
+     * Restore pruned phone numbers onto existing contacts from an undo snapshot.
+     */
+    suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean = false
 
     /**
      * Get duplicate groups summary.
@@ -96,6 +205,26 @@ interface ContactRepository {
     suspend fun getContactsSnapshotByType(type: ContactType): List<Contact>
 
     /**
+     * Whether this repository supports Room Paging 3 streaming for [type].
+     * Defaults to false so Guest mode, mock, and test repositories retain snapshot behavior.
+     */
+    fun supportsPaging(type: ContactType): Boolean = false
+
+    /**
+     * Stream contacts of [type] via Paging 3.
+     * Defaults to emitting a single in-memory page backed by [getContactsSnapshotByType].
+     */
+    fun getContactsPager(type: ContactType): Flow<PagingData<Contact>> = flow {
+        emit(PagingData.from(getContactsSnapshotByType(type)))
+    }
+
+    /**
+     * Fast count of contacts matching [type] without materializing all rows.
+     * Defaults to [getContactsSnapshotByType].size.
+     */
+    suspend fun countContactsByType(type: ContactType): Int = getContactsSnapshotByType(type).size
+
+    /**
      * Restore deleted contacts.
      */
     suspend fun restoreContacts(contacts: List<Contact>): Boolean
@@ -140,6 +269,15 @@ interface ContactRepository {
      * Get unique local phone numbers that can be checked against WhatsApp.
      */
     suspend fun getUniquePhoneNumbersForWhatsAppAccuracy(): List<String>
+
+    /**
+     * Fast delta mode: get unique checkable phone numbers only for contacts currently marked
+     * Non-WhatsApp, contacts with format issues, and multi-number contacts, excluding
+     * numbers already verified in [alreadyVerifiedDigits].
+     */
+    suspend fun getDeltaPhoneNumbersForWhatsAppAccuracy(
+        alreadyVerifiedDigits: Set<String> = emptySet()
+    ): List<String> = getUniquePhoneNumbersForWhatsAppAccuracy().filterNot { it in alreadyVerifiedDigits }
 
     /**
      * Apply explicit WhatsApp number-check results to local contact flags.

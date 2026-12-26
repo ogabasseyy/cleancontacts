@@ -120,11 +120,12 @@ fun PaywallScreen(
                 Spacer(modifier = Modifier.height(24.dp))
 
                 // Features
-                FeatureRow("Delete junk contacts")
-                FeatureRow("Merge duplicates")
-                FeatureRow("Continue cleaning after your free actions")
-                FeatureRow("Review duplicate groups")
-                FeatureRow("Priority support")
+                FeatureRow("Delete junk & non-WhatsApp contacts")
+                FeatureRow("Save unsaved WhatsApp chats & upgrade nicknames")
+                FeatureRow("Enrich Business profiles & Smart Category Labels")
+                FeatureRow("Merge & consolidate cross-account duplicates")
+                FeatureRow("Clean dead secondary numbers with 1-tap Undo")
+                FeatureRow("Unlimited cleanups & priority support")
 
                 Spacer(modifier = Modifier.height(32.dp))
 

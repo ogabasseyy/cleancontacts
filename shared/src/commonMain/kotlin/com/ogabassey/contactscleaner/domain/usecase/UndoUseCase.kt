@@ -1,6 +1,7 @@
 package com.ogabassey.contactscleaner.domain.usecase
 
 import com.ogabassey.contactscleaner.domain.repository.Snapshot
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.ogabassey.contactscleaner.domain.repository.BackupRepository
@@ -10,16 +11,36 @@ class UndoUseCase(
     private val backupRepository: BackupRepository,
     private val contactRepository: ContactRepository
 ) {
+    private suspend fun getLatestUndoableSnapshot(): Snapshot? {
+        val last = backupRepository.getLastSnapshot()
+        if (last != null && last.actionType in UNDOABLE_ACTION_TYPES) {
+            return last
+        }
+        return backupRepository.getAllSnapshots().first().firstOrNull {
+            it.actionType in UNDOABLE_ACTION_TYPES
+        }
+    }
+
     suspend fun undoLastAction(): Result<String> {
-        val snapshot = backupRepository.getLastSnapshot() ?: return Result.failure(Exception("Nothing to undo"))
-        
+        val snapshot = getLatestUndoableSnapshot() ?: return Result.failure(Exception("Nothing to undo"))
         return undo(snapshot)
     }
 
-    companion object { val mutationLock = Mutex() }
+    companion object {
+        val mutationLock = Mutex()
+        val UNDOABLE_ACTION_TYPES = setOf(
+            "LINK",
+            "GROUP",
+            "TRASH",
+            "DELETE",
+            "CONSOLIDATE",
+            "WHATSAPP_NAME_SYNC",
+            "PRUNE_NUMBERS"
+        )
+    }
 
     suspend fun hasPendingUndoFor(snapshot: Snapshot) =
-        snapshot.actionType in setOf("LINK", "GROUP", "TRASH", "DELETE", "CONSOLIDATE") &&
+        snapshot.actionType in UNDOABLE_ACTION_TYPES &&
             backupRepository.getSnapshotById(snapshot.id) == snapshot
 
     suspend fun undo(snapshot: Snapshot, permanent: Boolean = false): Result<String> = mutationLock.withLock {
@@ -30,6 +51,8 @@ class UndoUseCase(
                 "TRASH" -> !permanent || contactRepository.permanentlyDelete(snapshot)
                 "GROUP", "LINK" -> contactRepository.undoLink(snapshot)
                 "DELETE", "CONSOLIDATE" -> contactRepository.restoreContacts(snapshot.contacts)
+                "WHATSAPP_NAME_SYNC" -> contactRepository.restoreContactNames(snapshot.contacts)
+                "PRUNE_NUMBERS" -> contactRepository.restoreContactNumbers(snapshot.contacts)
                 else -> false
             }
             if (success) {
@@ -48,6 +71,6 @@ class UndoUseCase(
     }
     
     suspend fun hasPendingUndo(): Boolean {
-        return backupRepository.getLastSnapshot()?.let { hasPendingUndoFor(it) } == true
+        return getLatestUndoableSnapshot()?.let { hasPendingUndoFor(it) } == true
     }
 }

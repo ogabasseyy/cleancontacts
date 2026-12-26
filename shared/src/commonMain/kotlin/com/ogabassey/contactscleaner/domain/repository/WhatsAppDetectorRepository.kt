@@ -2,7 +2,6 @@ package com.ogabassey.contactscleaner.domain.repository
 
 import com.ogabassey.contactscleaner.data.api.BatchCheckResponse
 import com.ogabassey.contactscleaner.data.api.NumberCheckResult
-import com.ogabassey.contactscleaner.data.api.PairingEvent
 import com.ogabassey.contactscleaner.data.api.SessionStatus
 import com.ogabassey.contactscleaner.data.api.WhatsAppContactsResponse
 import com.ogabassey.contactscleaner.data.db.entity.WhatsAppCacheMeta
@@ -71,16 +70,6 @@ interface WhatsAppDetectorRepository {
     fun checkNumbersBatch(userId: String, numbers: List<String>, batchSize: Int = 50): Flow<WhatsAppCheckProgress>
 
     /**
-     * Connect via WebSocket for real-time pairing events.
-     * Provides instant notifications instead of polling.
-     *
-     * @param userId Unique identifier for the user's session
-     * @param phoneNumber User's phone number in international format
-     * @return Flow emitting pairing events (code, connected, error)
-     */
-    fun connectForPairing(userId: String, phoneNumber: String): Flow<PairingEvent>
-
-    /**
      * Get all WhatsApp contacts with business detection.
      * Returns contacts synced from the linked WhatsApp session.
      *
@@ -91,6 +80,11 @@ interface WhatsAppDetectorRepository {
      * @return WhatsAppContactsResponse with contacts and business detection
      */
     suspend fun getContacts(userId: String): WhatsAppContactsResponse
+
+    /**
+     * Fetch all WhatsApp contacts across every pagination page.
+     */
+    suspend fun getAllContacts(userId: String): WhatsAppContactsResponse = getContacts(userId)
 
     // ============================================
     // WhatsApp Cache Methods (2026 Best Practice)
@@ -112,6 +106,18 @@ interface WhatsAppDetectorRepository {
      * @return Set of normalized phone numbers
      */
     suspend fun getCachedNumbers(): Set<String>
+
+    /**
+     * Get cached explicit WhatsApp number-check results (normalized digits -> hasWhatsApp).
+     */
+    suspend fun getCachedAccuracyResults(): Map<String, Boolean> = emptyMap()
+
+    /**
+     * Get normalized phone digit keys explicitly verified by a fresh USync accuracy check
+     * (`usyncVerifiedAt` within 24 hours), excluding historical `/contacts` entries that have
+     * not yet been audited through USync or whose USync verification has expired.
+     */
+    suspend fun getVerifiedAccuracyNumbers(): Set<String> = emptySet()
 
     /**
      * Get business phone numbers from cache.
@@ -173,6 +179,14 @@ interface WhatsAppDetectorRepository {
      * Stores both confirmed WhatsApp and confirmed non-WhatsApp numbers.
      */
     suspend fun replaceCacheWithAccuracyResults(results: Map<String, Boolean>)
+
+    /**
+     * Non-destructively merge delta number-check results into the existing WhatsApp cache,
+     * preserving previously synced WhatsApp and Business flags while recording newly
+     * verified active/inactive numbers.
+     */
+    suspend fun mergeCacheWithAccuracyResults(results: Map<String, Boolean>) =
+        replaceCacheWithAccuracyResults(results)
 }
 
 /**
@@ -202,7 +216,8 @@ sealed class WhatsAppCheckProgress {
     data class InProgress(
         val checked: Int,
         val total: Int,
-        val whatsappCount: Int
+        val whatsappCount: Int,
+        val latestBatchResults: Map<String, Boolean> = emptyMap()
     ) : WhatsAppCheckProgress()
 
     data class Complete(

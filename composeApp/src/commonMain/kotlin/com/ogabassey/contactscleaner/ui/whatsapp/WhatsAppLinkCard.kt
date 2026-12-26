@@ -6,13 +6,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -217,8 +224,8 @@ fun WhatsAppDisconnectButton(
 }
 
 /**
- * Card to view WhatsApp contacts with business detection.
- * Shown when WhatsApp is connected on iOS.
+ * Card to view WhatsApp contacts, save unsaved chats, replace number-only names with WhatsApp names,
+ * classify Business vs Personal accounts, and export .vcf / .csv backups.
  */
 @Composable
 fun WhatsAppContactsCard(
@@ -229,10 +236,11 @@ fun WhatsAppContactsCard(
         onClick = onViewContacts,
         shape = RoundedCornerShape(16.dp),
         color = PrimaryNeon.copy(alpha = 0.1f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, PrimaryNeon.copy(alpha = 0.25f)),
         modifier = modifier
             .fillMaxWidth()
             .semantics(mergeDescendants = true) {
-                contentDescription = "WhatsApp Contacts. View contacts with business detection & export. Business and Personal contacts included."
+                contentDescription = "Save WhatsApp Names & Unsaved Chats. Replace number-only contacts with WhatsApp names, view Business vs Personal contacts, and export VCF or CSV."
             }
     ) {
         Column(
@@ -241,7 +249,6 @@ fun WhatsAppContactsCard(
             Row(
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Contacts icon
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -250,7 +257,7 @@ fun WhatsAppContactsCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        Icons.Default.Contacts,
+                        Icons.Default.AutoFixHigh,
                         contentDescription = null,
                         tint = PrimaryNeon,
                         modifier = Modifier.size(24.dp)
@@ -261,14 +268,14 @@ fun WhatsAppContactsCard(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "WhatsApp Contacts",
+                        "WhatsApp Cloud Suite & Names",
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "View contacts with business detection & export",
+                        "Save unsaved chats, upgrade placeholder names, enrich business profiles & prune dead numbers",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMedium
                     )
@@ -289,16 +296,147 @@ fun WhatsAppContactsCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FeatureBadge(
+                    icon = Icons.Default.Contacts,
+                    text = "Save & Upgrade",
+                    color = PrimaryNeon
+                )
+                FeatureBadge(
                     icon = Icons.Default.Business,
-                    text = "Business",
+                    text = "Biz Enrich & Labels",
                     color = SecondaryNeon
                 )
                 FeatureBadge(
-                    icon = Icons.Default.Person,
-                    text = "Personal",
+                    icon = Icons.Default.CloudDownload,
+                    text = "VCF / CSV",
                     color = PrimaryNeon
                 )
             }
+        }
+    }
+}
+
+/**
+ * Dedicated Cloud-Unlocked showcase card displayed before the user links WhatsApp Cloud.
+ */
+@Composable
+fun WhatsAppCloudSuiteLockedCard(
+    onLinkClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White.copy(alpha = 0.05f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, SecondaryNeon.copy(alpha = 0.25f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(SecondaryNeon.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.CloudSync,
+                        contentDescription = null,
+                        tint = SecondaryNeon,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(16.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Unlock WhatsApp Cloud Suite",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "Link WhatsApp once to unlock cloud accuracy & contact name recovery",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMedium
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            CloudFeaturePreviewRow(
+                icon = Icons.Default.GpsFixed,
+                title = "Improve Accuracy & Prune Old Numbers",
+                subtitle = "Verify local numbers against WhatsApp & clean dead secondary numbers"
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            CloudFeaturePreviewRow(
+                icon = Icons.Default.AutoFixHigh,
+                title = "Save Unsaved Chats & Upgrade Nicknames",
+                subtitle = "Replace +234... or placeholders like 'Customer 2' with real WhatsApp names"
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            CloudFeaturePreviewRow(
+                icon = Icons.Default.Business,
+                title = "Business Profile Enrichment & Smart Labels",
+                subtitle = "Auto-fill company, email, website & organize into Google/Device Contact Groups"
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            Button(
+                onClick = onLinkClick,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SecondaryNeon,
+                    contentColor = SpaceBlack
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    Icons.Default.LockOpen,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    "Connect WhatsApp Cloud to Unlock",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudFeaturePreviewRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String
+) {
+    Row(verticalAlignment = Alignment.Top) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = PrimaryNeon,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column {
+            Text(
+                title,
+                style = MaterialTheme.typography.labelLarge,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMedium
+            )
         }
     }
 }
@@ -308,8 +446,9 @@ fun WhatsAppAccuracyCard(
     state: AccuracyState,
     onImproveClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onFullAuditClick: (() -> Unit)? = null,
     enabled: Boolean = true,
-    idleMessage: String = "Checks local phone numbers against WhatsApp",
+    idleMessage: String = "Fast-checks Non-WhatsApp, unformatted & multi-number contacts (~5× faster)",
     actionLabel: String? = null
 ) {
     Surface(
@@ -331,9 +470,9 @@ fun WhatsAppAccuracyCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        when (state) {
-                            is AccuracyState.Complete -> Icons.Default.CheckCircle
-                            else -> Icons.Default.Refresh
+                        imageVector = when (state) {
+                            is AccuracyState.Complete -> Icons.Default.Verified
+                            else -> Icons.Default.Bolt
                         },
                         contentDescription = null,
                         tint = SecondaryNeon,
@@ -363,6 +502,7 @@ fun WhatsAppAccuracyCard(
 
             when (state) {
                 is AccuracyState.Checking -> {
+                    val modeBadge = if (state.mode == AccuracyCheckMode.FAST_DELTA) "Fast Delta Check" else "Full Audit"
                     LinearProgressIndicator(
                         progress = { state.percent / 100f },
                         color = SecondaryNeon,
@@ -371,32 +511,80 @@ fun WhatsAppAccuracyCard(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        "${state.checked.formatWithCommas()} of ${state.total.formatWithCommas()} checked",
+                        "$modeBadge • ${state.checked.formatWithCommas()} of ${state.total.formatWithCommas()} (${state.percent}%)",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextMedium
                     )
                 }
                 else -> {
-                    Button(
-                        onClick = onImproveClick,
-                        enabled = enabled && state !is AccuracyState.Checking,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SecondaryNeon,
-                            contentColor = SpaceBlack
-                        ),
-                        shape = RoundedCornerShape(8.dp)
+                    val isSyncWaiting = !enabled && state !is AccuracyState.Checking
+                    val resolvedLabel = when {
+                        isSyncWaiting -> "Syncing Cloud Contacts..."
+                        actionLabel != null -> actionLabel
+                        state is AccuracyState.Complete -> "Fast Verify"
+                        else -> "Fast Verify"
+                    }
+                    val buttonIcon = when {
+                        actionLabel != null && actionLabel.contains("Link", ignoreCase = true) -> Icons.Default.CloudSync
+                        state is AccuracyState.Complete -> Icons.Default.Bolt
+                        else -> Icons.Default.Bolt
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Default.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            actionLabel ?: if (state is AccuracyState.Complete) "Run Again" else "Improve Accuracy",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Button(
+                            onClick = onImproveClick,
+                            enabled = enabled && state !is AccuracyState.Checking,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SecondaryNeon,
+                                contentColor = SpaceBlack
+                            ),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            if (isSyncWaiting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = TextMedium
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = buttonIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                resolvedLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        if (!isSyncWaiting && onFullAuditClick != null) {
+                            OutlinedButton(
+                                onClick = onFullAuditClick,
+                                enabled = enabled && state !is AccuracyState.Checking,
+                                border = androidx.compose.foundation.BorderStroke(1.dp, SecondaryNeon.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.GpsFixed,
+                                    contentDescription = null,
+                                    tint = SecondaryNeon,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    "Full Audit",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = SecondaryNeon,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -408,9 +596,16 @@ private fun accuracyMessage(state: AccuracyState, idleMessage: String): String {
     return when (state) {
         is AccuracyState.Idle -> idleMessage
         is AccuracyState.Checking ->
-            "${state.whatsAppCount.formatWithCommas()} WhatsApp numbers found"
-        is AccuracyState.Complete ->
-            "${state.whatsAppCount.formatWithCommas()} WhatsApp numbers found from ${state.totalChecked.formatWithCommas()} checked"
+            "${state.whatsAppCount.formatWithCommas()} active WhatsApp numbers verified so far"
+        is AccuracyState.Complete -> {
+            if (state.totalChecked == 0) {
+                "All Non-WhatsApp & unformatted contacts are already verified!"
+            } else if (state.mode == AccuracyCheckMode.FAST_DELTA) {
+                "Fast check verified ${state.totalChecked.formatWithCommas()} numbers • ${state.whatsAppCount.formatWithCommas()} active on WhatsApp (${state.updatedCount.formatWithCommas()} updated)"
+            } else {
+                "Full audit checked ${state.totalChecked.formatWithCommas()} numbers • ${state.whatsAppCount.formatWithCommas()} active on WhatsApp (${state.updatedCount.formatWithCommas()} updated)"
+            }
+        }
         is AccuracyState.Error -> state.message
     }
 }

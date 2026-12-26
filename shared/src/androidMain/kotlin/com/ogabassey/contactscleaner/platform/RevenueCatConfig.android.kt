@@ -10,9 +10,17 @@ package com.ogabassey.contactscleaner.platform
  * The server/secret key should never be in source code.
  */
 actual object RevenueCatConfig {
+    private fun String?.validAndroidKey(): String? =
+        this?.trim()?.removeSurrounding("\"")?.trim()
+            ?.takeIf { it.isNotBlank() && !it.startsWith("appl_") }
+
     actual val apiKey: String = run {
-        // Try environment variable first, fall back to default
-        System.getenv("REVENUECAT_API_KEY")?.takeIf { it.isNotEmpty() }
+        // Prefer platform-specific compile-time secret, then shared compile-time secret,
+        // then runtime env (JVM unit tests), then default Google Play public key.
+        Secrets.REVENUECAT_ANDROID_API_KEY.validAndroidKey()
+            ?: Secrets.REVENUECAT_API_KEY.validAndroidKey()
+            ?: System.getenv("REVENUECAT_ANDROID_API_KEY").validAndroidKey()
+            ?: System.getenv("REVENUECAT_API_KEY").validAndroidKey()
             ?: "goog_LygFhrickDOqQmVhowvVQTzfvSv"
     }
 

@@ -28,7 +28,7 @@ import com.ogabassey.contactscleaner.data.db.entity.WhatsAppCacheMeta
         WhatsAppCacheEntry::class,
         WhatsAppCacheMeta::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 @ConstructedBy(ContactDatabaseConstructor::class)

@@ -8,12 +8,16 @@ Contacts Cleaner positions itself as an AI-powered contacts cleanup tool for iPh
 
 Primary product themes:
 
-- Find and merge duplicate contacts, including near-duplicates.
-- Remove junk or incomplete contacts.
-- Standardize phone number formatting.
-- Detect WhatsApp-related contact patterns.
-- Support cross-account cleanup across common account sources.
-- Preserve recoverability with backup and undo flows.
+- Find and merge duplicate contacts, including 82%-similarity fuzzy near-duplicates and cross-account duplicates across Google, iCloud, and local device storage.
+- Remove 12 categories of junk or incomplete contacts while shielding sensitive PII (SSNs, BVNs, PINs), shortcodes, and email-only contacts.
+- Standardize local phone number formatting to international +E.164 format.
+- Unlock the WhatsApp Cloud Suite:
+  - Save unsaved WhatsApp chats and raw number-only contacts (+234 / +1) using real WhatsApp profile and verified business names (with .vcf / .csv preview).
+  - Replace generic placeholder nicknames ("Customer 2", "IG Tailor", "Dispatch") with official WhatsApp names via side-by-side diff review.
+  - Enrich existing contacts with verified WhatsApp Business profile fields — Company, Category, Email, Website URL, Street Address, and Description (Bio on Android) — without overwriting existing data.
+  - Auto-create and assign native Google and Device Contact Groups by WhatsApp Business category (e.g. "WhatsApp • Shopping & Retail", "WhatsApp • Logistics").
+  - Prune dead secondary phone numbers on multi-number contacts while keeping active WhatsApp numbers intact, and bulk-stage non-WhatsApp contacts in Trash.
+- Preserve recoverability with preview-first confirmation for every write, reversible Trash staging, 30-day 1-tap Undo snapshots in History (Trash, Name Upgrades, Secondary Number Pruning, and Duplicate Linking), Safe List protection, and VCF/CSV backup exports.
 
 App store references:
 
@@ -37,9 +41,9 @@ Public support guidance currently emphasizes:
 
 - Duplicate detection uses fuzzy matching across names, phone numbers, and emails.
 - Potential matches above an 82% similarity score are flagged for review.
-- Contact data is processed locally on-device.
-- Merge and delete actions create snapshots.
-- Undo is available through in-app history.
+- Standard contact scanning, duplicate detection, and junk/format cleaning run 100% locally on-device without uploading the address book; optional user-initiated WhatsApp Cloud linking and number verification transmit linked session metadata and phone numbers over encrypted HTTPS to `api.contactscleaner.tech` with no third-party sharing, and sessions/caches are deleted on unlink.
+- Every write uses preview-first confirmation.
+- Destructive and rename actions — Trash, Name Upgrades, Secondary Number Pruning, and Duplicate Linking — create local snapshots in History for 1-tap Undo within 30 days.
 
 Support contact:
 
@@ -52,12 +56,11 @@ Markdown mirror: https://contactscleaner.tech/privacy.md
 
 Key privacy points described on the public site:
 
-- Contacts Cleaner treats privacy as a core product commitment.
-- Contact access is requested to identify duplicates, incomplete entries, and related cleanup issues.
-- Some technical device information may be collected for app performance and support.
-- Contact data is described as being processed locally on-device.
-- Full contact lists are not uploaded unless a user explicitly uses a backup-related feature.
-- Users are told they can revoke contact permissions in device settings.
+- Contacts Cleaner is built around local-first privacy: standard contact scanning, duplicate detection, and junk or phone-format cleaning run 100% on-device without uploading contacts.
+- Contact access is requested locally to identify duplicates, junk entries, formatting issues, and sensitive data shields on the phone.
+- Network transmission occurs only when a user explicitly initiates optional WhatsApp Cloud linking or number verification ("Improve Accuracy"), sending linked WhatsApp session metadata and phone numbers (for USync registration checks) over encrypted HTTPS to `api.contactscleaner.tech` with no contact-list resale or third-party sharing; linked sessions and caches are deleted when unlinked.
+- Minimal technical device and subscription entitlement metadata (via Apple App Store, Google Play, and RevenueCat) is used to deliver purchases and maintain app reliability.
+- Users can export `.vcf` and `.csv` backups directly to destinations they choose, unlink WhatsApp Cloud at any time, and revoke contact permissions in device settings.
 - Privacy contact is provided for policy questions.
 
 Privacy contact:
@@ -74,8 +77,8 @@ Public terms currently cover:
 - Acceptance of terms by using the app.
 - A limited license to download and use the application.
 - Restrictions on decompiling, reverse engineering, or using the app outside intended use.
-- Local processing and privacy references.
-- Subscription and billing language for paid features.
+- Local on-device contact scanning/cleaning, optional user-initiated WhatsApp Cloud verification via `api.contactscleaner.tech`, and non-resale privacy commitments aligned with the Privacy Policy.
+- Paid access via an auto-renewing Monthly subscription (cancels at least 24 hours before period end in App Store / Google Play settings) or a one-time Lifetime purchase with no recurring charges.
 - Limitation of liability language.
 
 Legal contact:

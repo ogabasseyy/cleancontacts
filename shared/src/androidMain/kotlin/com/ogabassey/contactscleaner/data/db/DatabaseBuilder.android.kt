@@ -29,7 +29,7 @@ actual fun getDatabaseBuilder(): RoomDatabase.Builder<ContactDatabase> {
         context,
         ContactDatabase::class.java,
         ContactDatabase.DATABASE_NAME
-    )
+    ).addMigrations(MIGRATION_8_9, MIGRATION_9_10)
 }
 
 /**
@@ -41,5 +41,5 @@ fun createDatabaseBuilder(context: Context): RoomDatabase.Builder<ContactDatabas
         context.applicationContext,
         ContactDatabase::class.java,
         ContactDatabase.DATABASE_NAME
-    )
+    ).addMigrations(MIGRATION_8_9, MIGRATION_9_10)
 }

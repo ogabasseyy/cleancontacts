@@ -1,6 +1,5 @@
 package com.ogabassey.contactscleaner.data.repository
 
-import com.ogabassey.contactscleaner.data.api.PairingEvent
 import com.ogabassey.contactscleaner.data.api.SessionStatus
 import com.ogabassey.contactscleaner.data.api.WhatsAppContactsResponse
 import com.ogabassey.contactscleaner.data.db.entity.WhatsAppCacheMeta
@@ -41,11 +40,11 @@ class DisabledWhatsAppDetectorRepository(
         emit(WhatsAppCheckProgress.Error(reason))
     }
 
-    override fun connectForPairing(userId: String, phoneNumber: String): Flow<PairingEvent> = flow {
-        emit(PairingEvent.Error(reason))
+    override suspend fun getContacts(userId: String): WhatsAppContactsResponse {
+        return WhatsAppContactsResponse(success = false, error = reason)
     }
 
-    override suspend fun getContacts(userId: String): WhatsAppContactsResponse {
+    override suspend fun getAllContacts(userId: String): WhatsAppContactsResponse {
         return WhatsAppContactsResponse(success = false, error = reason)
     }
 

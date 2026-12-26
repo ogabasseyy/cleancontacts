@@ -60,8 +60,9 @@ class ResultsViewModel(
     private val _uiState = MutableStateFlow<ResultsUiState>(ResultsUiState.Idle)
     val uiState: StateFlow<ResultsUiState> = _uiState.asStateFlow()
 
-    // Trial actions tracking (limit is 1)
+    // Trial actions tracking
     val freeActionsRemaining: Flow<Int> = usageRepository.freeActionsRemaining
+    val isPremium: StateFlow<Boolean> = billingRepository.isPremium
 
     // 2026 Best Practice: Pull-to-refresh state for rescan with progress
     private val _isRefreshing = MutableStateFlow(false)

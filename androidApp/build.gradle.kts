@@ -19,41 +19,63 @@ if (localPropertiesFile.exists()) {
 
 
 
-val revenueCatApiKey = localProperties.getProperty("REVENUECAT_API_KEY")
-    ?: System.getenv("REVENUECAT_API_KEY")
-    ?: ""
+fun readConfigProperty(name: String): String? =
+    localProperties.getProperty(name)?.trim()?.removeSurrounding("\"")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(name)?.trim()?.removeSurrounding("\"")?.trim()?.takeIf { it.isNotEmpty() }
+
+val revenueCatApiKey = (
+    readConfigProperty("REVENUECAT_ANDROID_API_KEY")?.takeIf { !it.startsWith("appl_") }
+        ?: readConfigProperty("REVENUECAT_API_KEY")?.takeIf { !it.startsWith("appl_") }
+        ?: ""
+)
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
+val releaseChannel = ((project.findProperty("releaseChannel") as? String)
+    ?.trim()?.removeSurrounding("\"")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: readConfigProperty("RELEASE_CHANNEL")
+    ?: "beta")
+    .trim()
+    .lowercase()
+    .ifEmpty { "beta" }
+val isBetaChannel = releaseChannel != "production"
+val baseAppVersion = providers.fileContents(rootProject.layout.projectDirectory.file("VERSION"))
+    .asText
+    .map { it.trim() }
+    .getOrElse("0.0.0")
 
 
 android {
     namespace = "com.ogabassey.contactscleaner"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.ogabassey.contactscleaner"
         minSdk = 26
         targetSdk = 36
         versionCode = (project.findProperty("ciVersionCode") as? String)?.toIntOrNull() ?: 6
-        versionName = providers.fileContents(rootProject.layout.projectDirectory.file("VERSION")).asText.map { it.trim() }.getOrElse("0.0.0")
+        versionName = if (isBetaChannel) "$baseAppVersion-$releaseChannel" else baseAppVersion
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
         
-        // 2026 Best Practice: Secrets via BuildConfig
-        // TIP: Use an environment variable or local.properties for the real key!
+        // 2026 Best Practice: Secrets & release channel via BuildConfig
         buildConfigField("String", "REVENUECAT_API_KEY", "\"$revenueCatApiKey\"")
+        buildConfigField("String", "RELEASE_CHANNEL", "\"$releaseChannel\"")
+        buildConfigField("boolean", "IS_BETA", "$isBetaChannel")
     }
 
     // 2026 Best Practice: Signing from local.properties (dev) or env vars (CI)
-    val releaseStoreFile = localProperties.getProperty("RELEASE_STORE_FILE")
-        ?: System.getenv("RELEASE_STORE_FILE")
-    val releaseStorePassword = localProperties.getProperty("RELEASE_STORE_PASSWORD")
-        ?: System.getenv("RELEASE_STORE_PASSWORD")
-    val releaseKeyAlias = localProperties.getProperty("RELEASE_KEY_ALIAS")
-        ?: System.getenv("RELEASE_KEY_ALIAS")
-    val releaseKeyPassword = localProperties.getProperty("RELEASE_KEY_PASSWORD")
-        ?: System.getenv("RELEASE_KEY_PASSWORD")
+    val releaseStoreFile = readConfigProperty("RELEASE_STORE_FILE")
+    val releaseStorePassword = readConfigProperty("RELEASE_STORE_PASSWORD")
+    val releaseKeyAlias = readConfigProperty("RELEASE_KEY_ALIAS")
+    val releaseKeyPassword = readConfigProperty("RELEASE_KEY_PASSWORD")
 
     if (releaseStoreFile != null && releaseStorePassword != null
         && releaseKeyAlias != null && releaseKeyPassword != null) {
@@ -138,8 +160,7 @@ dependencies {
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
 
-    // Navigation
-    implementation(libs.androidx.navigation.compose)
+    // Serialization
     implementation(libs.kotlinx.serialization.json)
 
     // Coroutines
@@ -160,12 +181,7 @@ dependencies {
     // Room Persistence - runtime only, KSP is handled by :shared module
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
-    implementation(libs.androidx.room.paging)
-    // Note: Room compiler KSP removed - :shared generates DAO implementations
-
-    // Paging 3
-    implementation(libs.androidx.paging.runtime)
-    implementation(libs.androidx.paging.compose)
+    // Note: Room compiler KSP and multiplatform Paging 3 are handled by :shared and :composeApp
 
     // WorkManager
     implementation(libs.androidx.work.runtime.ktx)
@@ -183,9 +199,6 @@ dependencies {
     
     // Format Detection
     implementation(libs.libphonenumber)
-
-    // DataStore Persistence
-    implementation(libs.androidx.datastore.preferences)
 
     // Note: protobuf-bom removed - it overrides force() directives
     // Protobuf security pins handled via resolutionStrategy.force() in root build.gradle.kts

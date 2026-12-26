@@ -9,6 +9,7 @@ buildscript {
     val bouncyCastleVersion = libsCatalog.findVersion("bouncyCastle").get().requiredVersion
     val nettyVersion = libsCatalog.findVersion("netty").get().requiredVersion
     val openTelemetryVersion = libsCatalog.findVersion("openTelemetry").get().requiredVersion
+    val guavaBaseVersion = libsCatalog.findVersion("guavaBase").get().requiredVersion
     val forcedBouncyCastleModules = listOf(
         "org.bouncycastle:bcpkix-jdk18on",
         "org.bouncycastle:bcprov-jdk18on",
@@ -31,9 +32,6 @@ buildscript {
         "io.opentelemetry:opentelemetry-api",
         "io.opentelemetry:opentelemetry-context"
     ).map { "$it:$openTelemetryVersion" }
-    project.extra["forcedBouncyCastleModules"] = forcedBouncyCastleModules
-    project.extra["forcedNettyModules"] = forcedNettyModules
-    project.extra["forcedOpenTelemetryModules"] = forcedOpenTelemetryModules
 
     configurations.all {
         resolutionStrategy {
@@ -41,6 +39,7 @@ buildscript {
             force("org.jdom:jdom2:$jdom2Version")
             force("org.apache.commons:commons-lang3:$commonsLang3Version")
             force("org.apache.httpcomponents:httpclient:$httpClientVersion")
+            force("com.google.guava:guava:$guavaBaseVersion-jre")
             forcedBouncyCastleModules.forEach(::force)
             forcedNettyModules.forEach(::force)
             forcedOpenTelemetryModules.forEach(::force)
@@ -71,13 +70,6 @@ plugins {
 }
 
 subprojects {
-    @Suppress("UNCHECKED_CAST")
-    val forcedBouncyCastleModules = rootProject.extra["forcedBouncyCastleModules"] as List<String>
-    @Suppress("UNCHECKED_CAST")
-    val forcedNettyModules = rootProject.extra["forcedNettyModules"] as List<String>
-    @Suppress("UNCHECKED_CAST")
-    val forcedOpenTelemetryModules = rootProject.extra["forcedOpenTelemetryModules"] as List<String>
-
     configurations.all {
         resolutionStrategy {
             val jose4jVersion = libs.versions.jose4j.get()
@@ -86,6 +78,41 @@ subprojects {
             val commonsCompressVersion = libs.versions.commonsCompress.get()
             val commonsLang3Version = libs.versions.commonsLang3.get()
             val httpClientVersion = libs.versions.httpClient.get()
+            val bouncyCastleVersion = libs.versions.bouncyCastle.get()
+            val nettyVersion = libs.versions.netty.get()
+            val openTelemetryVersion = libs.versions.openTelemetry.get()
+            val guavaBaseVersion = libs.versions.guavaBase.get()
+            val forcedBouncyCastleModules = listOf(
+                "org.bouncycastle:bcpkix-jdk18on",
+                "org.bouncycastle:bcprov-jdk18on",
+                "org.bouncycastle:bcutil-jdk18on"
+            ).map { "$it:$bouncyCastleVersion" }
+            val forcedNettyModules = listOf(
+                "io.netty:netty-codec-http",
+                "io.netty:netty-codec-http2",
+                "io.netty:netty-codec",
+                "io.netty:netty-buffer",
+                "io.netty:netty-common",
+                "io.netty:netty-handler",
+                "io.netty:netty-handler-proxy",
+                "io.netty:netty-resolver",
+                "io.netty:netty-transport",
+                "io.netty:netty-transport-native-unix-common",
+                "io.netty:netty-codec-socks"
+            ).map { "$it:$nettyVersion" }
+            val forcedOpenTelemetryModules = listOf(
+                "io.opentelemetry:opentelemetry-api",
+                "io.opentelemetry:opentelemetry-context"
+            ).map { "$it:$openTelemetryVersion" }
+
+            // Guava: GHSA / Dependabot #148 deserialization memory allocation fix (preserve -android vs -jre flavor)
+            eachDependency {
+                if (requested.group == "com.google.guava" && requested.name == "guava") {
+                    val flavor = if (requested.version?.endsWith("-android") == true) "android" else "jre"
+                    useVersion("$guavaBaseVersion-$flavor")
+                    because("Patch Guava deserialization allocation vulnerability (>= 33.7.2)")
+                }
+            }
 
             // jose4j: CVE-2023-31582, CVE-2023-51775, CVE-2024-29371
             force("org.bitbucket.b_c:jose4j:$jose4jVersion")

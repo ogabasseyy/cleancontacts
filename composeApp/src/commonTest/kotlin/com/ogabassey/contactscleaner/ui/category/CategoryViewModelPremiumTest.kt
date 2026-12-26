@@ -15,9 +15,12 @@ import com.ogabassey.contactscleaner.domain.repository.BillingRepository
 import com.ogabassey.contactscleaner.domain.repository.ContactRepository
 import com.ogabassey.contactscleaner.domain.repository.UsageRepository
 import com.ogabassey.contactscleaner.util.BackgroundOperationManager
+import com.ogabassey.contactscleaner.util.CleanupOperations
+import com.ogabassey.contactscleaner.util.OperationStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,14 +34,40 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import androidx.lifecycle.viewModelScope
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CategoryViewModelPremiumTest {
+    private val activeOperations = mutableListOf<CleanupOperations>()
+    private val activeViewModels = mutableListOf<CategoryViewModel>()
+
+    private fun createViewModel(
+        contactRepository: ContactRepository,
+        billingRepository: BillingRepository,
+        usageRepository: UsageRepository
+    ): CategoryViewModel {
+        val isolatedOperations = CleanupOperations().also { activeOperations.add(it) }
+        return CategoryViewModel(
+            contactRepository = contactRepository,
+            billingRepository = billingRepository,
+            usageRepository = usageRepository,
+            operations = isolatedOperations
+        ).also { activeViewModels.add(it) }
+    }
+
     @AfterTest
     fun tearDown() {
+        activeViewModels.forEach { it.viewModelScope.cancel() }
+        activeViewModels.clear()
+        activeOperations.forEach {
+            it.cancel(reason = "test_teardown")
+            it.dismiss()
+            it.close()
+        }
+        activeOperations.clear()
         BackgroundOperationManager.cancel(reason = "test_teardown")
         BackgroundOperationManager.dismiss()
         Dispatchers.resetMain()
@@ -49,7 +78,7 @@ class CategoryViewModelPremiumTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val contacts = FakeContactRepository()
         val usage = FakeUsageRepository()
-        val viewModel = CategoryViewModel(
+        val viewModel = createViewModel(
             contactRepository = contacts,
             billingRepository = FakeBillingRepository(isPremium = false),
             usageRepository = usage
@@ -72,11 +101,15 @@ class CategoryViewModelPremiumTest {
 
         withContext(Dispatchers.Default.limitedParallelism(1)) {
             withTimeout(1_000) {
-                while (usage.incrementCount == 0) {
+                while (
+                    usage.incrementCount == 0 ||
+                    viewModel.operations.currentOperation.value?.status == OperationStatus.Running
+                ) {
                     delay(10)
                 }
             }
         }
+        advanceUntilIdle()
         assertEquals(1, usage.incrementCount)
     }
 
@@ -86,7 +119,7 @@ class CategoryViewModelPremiumTest {
         val contacts = FakeContactRepository()
         contacts.mergeDuplicateResult = CleanupStatus.Success("No duplicates found")
         val usage = FakeUsageRepository()
-        val viewModel = CategoryViewModel(
+        val viewModel = createViewModel(
             contactRepository = contacts,
             billingRepository = FakeBillingRepository(isPremium = false),
             usageRepository = usage
@@ -97,6 +130,56 @@ class CategoryViewModelPremiumTest {
 
         assertEquals(0, usage.incrementCount)
         assertEquals(false, contacts.mergeDuplicateStarted.isCompleted)
+    }
+
+    @Test
+    fun pagedCategoryUsesSqlCountWithoutMaterializingContactsAndRefreshesCountOnSingleDelete() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val contacts = FakeContactRepository(pagingEnabled = true)
+        val viewModel = createViewModel(
+            contactRepository = contacts,
+            billingRepository = FakeBillingRepository(isPremium = true),
+            usageRepository = FakeUsageRepository()
+        )
+
+        viewModel.loadCategory(ContactType.FORMAT_ISSUE)
+        advanceUntilIdle()
+
+        assertEquals(true, viewModel.isPagedMode.value)
+        assertEquals(1, viewModel.categoryCount.value)
+        assertEquals(emptyList(), viewModel.contacts.value)
+
+        val target = contacts.peekType(ContactType.FORMAT_ISSUE).single()
+        viewModel.deleteSingleContact(target, ContactType.FORMAT_ISSUE)
+        advanceUntilIdle()
+
+        assertEquals(0, viewModel.categoryCount.value)
+    }
+
+    @Test
+    fun deletingOneMemberOfTwoContactDuplicateGroupDissolvesGroupAndClearsCounts() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val contacts = FakeContactRepository()
+        val viewModel = createViewModel(
+            contactRepository = contacts,
+            billingRepository = FakeBillingRepository(isPremium = true),
+            usageRepository = FakeUsageRepository()
+        )
+
+        viewModel.loadCategory(ContactType.DUP_NUMBER)
+        viewModel.loadGroupContacts("+2348011111111", ContactType.DUP_NUMBER)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.duplicateGroups.value.size)
+        assertEquals(2, viewModel.categoryCount.value)
+        assertEquals(2, viewModel.groupContacts.value.size)
+
+        val firstMember = viewModel.groupContacts.value.first()
+        viewModel.deleteSingleContact(firstMember, ContactType.DUP_NUMBER)
+        advanceUntilIdle()
+
+        assertEquals(emptyList(), viewModel.duplicateGroups.value)
+        assertEquals(0, viewModel.categoryCount.value)
+        assertEquals(emptyList(), viewModel.groupContacts.value)
     }
 
     private class FakeBillingRepository(isPremium: Boolean) : BillingRepository {
@@ -126,13 +209,15 @@ class CategoryViewModelPremiumTest {
         override suspend fun updateRawScannedCount(count: Int) = Unit
     }
 
-    private class FakeContactRepository : ContactRepository {
+    private class FakeContactRepository(
+        private val pagingEnabled: Boolean = false
+    ) : ContactRepository {
         val cleanupStarted = CompletableDeferred<Unit>()
         val cleanupResult = CompletableDeferred<CleanupStatus>()
         val mergeDuplicateStarted = CompletableDeferred<Unit>()
         var mergeDuplicateResult: CleanupStatus? = null
-        private val contactsByType = mapOf(
-            ContactType.FORMAT_ISSUE to listOf(
+        private val contactsByType = mutableMapOf(
+            ContactType.FORMAT_ISSUE to mutableListOf(
                 Contact(
                     id = 1,
                     name = "Local Friend",
@@ -146,8 +231,34 @@ class CategoryViewModelPremiumTest {
                         displayCountry = "Nigeria"
                     )
                 )
+            ),
+            ContactType.DUP_NUMBER to mutableListOf(
+                Contact(
+                    id = 10,
+                    name = "Ada 1",
+                    numbers = listOf("+2348011111111"),
+                    emails = emptyList(),
+                    normalizedNumber = "+2348011111111",
+                    matchingKey = "+2348011111111"
+                ),
+                Contact(
+                    id = 11,
+                    name = "Ada 2",
+                    numbers = listOf("+2348011111111"),
+                    emails = emptyList(),
+                    normalizedNumber = "+2348011111111",
+                    matchingKey = "+2348011111111"
+                )
             )
         )
+
+        fun peekType(type: ContactType): List<Contact> = contactsByType[type].orEmpty().toList()
+
+        override fun supportsPaging(type: ContactType): Boolean =
+            pagingEnabled && !type.name.startsWith("DUP_") && type != ContactType.DUPLICATE
+
+        override suspend fun countContactsByType(type: ContactType): Int =
+            contactsByType[type]?.size ?: 0
 
         override suspend fun standardizeAllFormatIssues(): Flow<CleanupStatus> = flow {
             cleanupStarted.complete(Unit)
@@ -156,14 +267,36 @@ class CategoryViewModelPremiumTest {
         }
 
         override suspend fun scanContacts(): Flow<ScanStatus> = emptyFlow()
-        override suspend fun deleteContacts(contacts: List<Contact>): Result<Unit> = Result.success(Unit)
+        override suspend fun deleteContacts(contacts: List<Contact>): Result<Unit> {
+            val deletedIds = contacts.map { it.id }.toSet()
+            contactsByType.forEach { (type, list) ->
+                list.removeAll { it.id in deletedIds }
+                // Dissolve 2-contact duplicate group when fewer than 2 members remain
+                if (type == ContactType.DUP_NUMBER && list.size < 2) {
+                    list.clear()
+                }
+            }
+            return Result.success(Unit)
+        }
         override suspend fun deleteContactsByIds(contactIds: List<Long>): Boolean = true
         override suspend fun deleteContactsByType(type: ContactType): Flow<CleanupStatus> = emptyFlow()
         override suspend fun mergeContacts(contactIds: List<Long>, customName: String?): Boolean = true
         override suspend fun saveContacts(contacts: List<Contact>): Boolean = true
-        override suspend fun getDuplicateGroups(type: ContactType): List<DuplicateGroupSummary> = emptyList()
+        override suspend fun getDuplicateGroups(type: ContactType): List<DuplicateGroupSummary> {
+            val items = contactsByType[type].orEmpty()
+            return items.groupBy { it.matchingKey.orEmpty() }
+                .filter { it.key.isNotEmpty() && it.value.size > 1 }
+                .map { (key, members) ->
+                    DuplicateGroupSummary(
+                        groupKey = key,
+                        count = members.size,
+                        previewNames = members.mapNotNull { it.name }.joinToString(",")
+                    )
+                }
+        }
         override suspend fun getAccountGroups(): List<AccountGroupSummary> = emptyList()
-        override suspend fun getContactsInGroup(key: String, type: ContactType): List<Contact> = emptyList()
+        override suspend fun getContactsInGroup(key: String, type: ContactType): List<Contact> =
+            contactsByType[type].orEmpty().filter { it.matchingKey == key }
         override suspend fun mergeDuplicateGroups(type: ContactType): Flow<CleanupStatus> = flow {
             mergeDuplicateStarted.complete(Unit)
             mergeDuplicateResult?.let { emit(it) }

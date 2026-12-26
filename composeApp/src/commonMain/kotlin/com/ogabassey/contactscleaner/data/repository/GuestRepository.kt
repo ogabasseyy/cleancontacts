@@ -2,6 +2,7 @@ package com.ogabassey.contactscleaner.data.repository
 
 import com.ogabassey.contactscleaner.data.db.entity.IgnoredContact
 import com.ogabassey.contactscleaner.data.detector.DuplicateDetector
+import com.ogabassey.contactscleaner.data.detector.FormatDetector
 import com.ogabassey.contactscleaner.data.detector.JunkDetector
 import com.ogabassey.contactscleaner.data.detector.SensitiveDataDetector
 import com.ogabassey.contactscleaner.platform.TextAnalyzer
@@ -10,6 +11,7 @@ import com.ogabassey.contactscleaner.domain.model.*
 import com.ogabassey.contactscleaner.domain.repository.*
 import com.ogabassey.contactscleaner.platform.PhoneNumberHandler
 import com.ogabassey.contactscleaner.platform.RegionProvider
+import com.ogabassey.contactscleaner.util.extractDigits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlin.time.Clock
@@ -53,14 +55,20 @@ internal fun guestCards() = listOf(
 // Keep original cards intact and derive the visible address book from the journal.
 internal class GuestRepository(private val groupOnly: Boolean) : ContactRepository, BackupRepository {
     val results = ScanResultProvider()
-    private val detector = DuplicateDetector(PhoneNumberHandler(), object : RegionProvider {
+    private val phoneHandler = PhoneNumberHandler()
+    private val regionProvider = object : RegionProvider {
         override fun getRegionIso() = "US"
         override fun getDisplayCountry(regionCode: String) = "United States"
-    })
+    }
+    private val detector = DuplicateDetector(phoneHandler, regionProvider)
+    private val formatDetector = FormatDetector(phoneHandler, regionProvider)
+    private val junkDetector = JunkDetector(TextAnalyzer())
+    private val sensitiveDetector = SensitiveDataDetector(phoneHandler)
     private val history = MutableStateFlow(emptyList<Snapshot>())
     private val ignored = MutableStateFlow(emptyList<IgnoredContact>())
     private val originals = MutableStateFlow(guestCards())
     private var nextId = 1
+    private var nextSampleContactId = 1000L
 
     private fun visible(): List<Contact> {
         var cards = originals.value.filterNot { card -> ignored.value.any { it.id == card.id.toString() } }
@@ -82,17 +90,53 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         return cards
     }
 
+    private fun duplicatePriority(type: DuplicateType): Int = when (type) {
+        DuplicateType.NUMBER_MATCH -> 4
+        DuplicateType.EMAIL_MATCH -> 3
+        DuplicateType.NAME_MATCH -> 2
+        DuplicateType.SIMILAR_NAME_MATCH -> 1
+    }
+
+    private fun isReadOnlySyncedAccount(accountType: String?): Boolean {
+        if (accountType.isNullOrBlank()) return false
+        return accountType.contains("whatsapp", ignoreCase = true) ||
+            accountType.contains("telegram", ignoreCase = true)
+    }
+
     private fun groups(type: ContactType): List<DuplicateGroup> {
         val grouped = history.value.filter { it.actionType == "GROUP" }.map { it.contacts.map(Contact::id).toSet() }
-        val cards = visible()
-        val matches = detector.detectDuplicates(cards) + detector.detectSimilarNameDuplicates(cards)
-        return matches.filter { group ->
+        val editableCards = visible().filterNot { isReadOnlySyncedAccount(it.accountType) }
+        val rawMatches = detector.detectDuplicates(editableCards) + detector.detectSimilarNameDuplicates(editableCards)
+
+        val assignments = LinkedHashMap<Long, Pair<DuplicateType, String>>()
+        for (group in rawMatches) {
+            for (contact in group.contacts) {
+                val current = assignments[contact.id]
+                if (current == null || duplicatePriority(group.duplicateType) >= duplicatePriority(current.first)) {
+                    assignments[contact.id] = group.duplicateType to group.matchingKey
+                }
+            }
+        }
+
+        val deduplicatedMatches = LinkedHashMap<Pair<DuplicateType, String>, DuplicateGroup>()
+        for (group in rawMatches) {
+            val groupId = group.duplicateType to group.matchingKey
+            if (deduplicatedMatches.containsKey(groupId)) continue
+            val assignedContacts = group.contacts.filter { assignments[it.id] == groupId }
+            if (assignedContacts.size >= 2) {
+                deduplicatedMatches[groupId] = group.copy(contacts = assignedContacts)
+            }
+        }
+
+        return deduplicatedMatches.values.filter { group ->
             group.contacts.map(Contact::id).toSet() !in grouped && when (type) {
                 ContactType.DUPLICATE -> true
                 ContactType.DUP_NUMBER -> group.duplicateType == DuplicateType.NUMBER_MATCH
                 ContactType.DUP_EMAIL -> group.duplicateType == DuplicateType.EMAIL_MATCH
                 ContactType.DUP_SIMILAR_NAME -> group.duplicateType == DuplicateType.SIMILAR_NAME_MATCH
-                ContactType.DUP_CROSS_ACCOUNT -> group.contacts.map { it.accountType to it.accountName }.distinct().size > 1
+                ContactType.DUP_CROSS_ACCOUNT ->
+                    (group.duplicateType == DuplicateType.NUMBER_MATCH || group.duplicateType == DuplicateType.EMAIL_MATCH) &&
+                        group.contacts.map { it.accountType to it.accountName }.distinct().size > 1
                 ContactType.DUP_NAME -> group.duplicateType == DuplicateType.NAME_MATCH
                 else -> false
             }
@@ -101,15 +145,27 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
 
     fun businessCount() = visible().count { it.id == 5L && it.isWhatsApp }
 
+    private fun analyzeRenamedCard(card: Contact, newName: String?): Contact {
+        val sensitive = newName?.let { sensitiveDetector.analyze(it, "US") }
+            ?: card.numbers.firstNotNullOfOrNull { num ->
+                num.takeIf { it.isNotBlank() }?.let { sensitiveDetector.analyze(it, "US") }
+            }
+        val isSensitive = sensitive != null
+        val junk = if (!isSensitive) junkDetector.getJunkType(newName, card.numbers.firstOrNull()) else null
+        return card.copy(
+            name = newName,
+            junkType = junk,
+            isJunk = junk != null,
+            isSensitive = isSensitive,
+            sensitiveDescription = sensitive?.description
+        )
+    }
+
     fun renameSample(id: Long, input: String): Boolean {
         if (input.length > 100 || visible().none { it.id == id }) return false
         val name = input.trim().ifEmpty { null }
-        val sensitive = name?.let { SensitiveDataDetector(PhoneNumberHandler()).analyze(it, "US") }
         originals.value = originals.value.map { card ->
-            if (card.id != id) return@map card
-            val junk = JunkDetector(TextAnalyzer()).getJunkType(name, card.numbers.firstOrNull())
-            card.copy(name = name, junkType = junk, isJunk = junk != null,
-                isSensitive = sensitive != null, sensitiveDescription = sensitive?.description)
+            if (card.id != id) card else analyzeRenamedCard(card, name)
         }
         publish()
         return true
@@ -128,6 +184,18 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         }
         return SampleCheck(cards.map { it.normalizedNumber }.distinct().size,
             matches.map { it.normalizedNumber }.distinct().size, updates.size)
+    }
+
+    private fun Contact.isEligibleNonWhatsApp(): Boolean {
+        if (isWhatsApp || isSensitive) return false
+        if (junkType == JunkType.NO_NUMBER || junkType == JunkType.SHORT_NUMBER) return false
+        val hasDialableNumber = numbers.any { num ->
+            val trimmed = num.trim()
+            trimmed.isNotEmpty() && !trimmed.startsWith("*") && !trimmed.startsWith("#")
+        }
+        if (!hasDialableNumber) return false
+        val acc = accountType?.lowercase().orEmpty()
+        return !acc.contains("whatsapp") && !acc.contains("telegram")
     }
 
     private fun publish(): ScanResult {
@@ -156,7 +224,7 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
             numberDuplicateCount = duplicates.count { it.duplicateType == DuplicateType.NUMBER_MATCH },
             formatIssueCount = cards.count { it.formatIssue != null },
             whatsAppCount = cards.count { it.isWhatsApp },
-            nonWhatsAppCount = cards.count { !it.isWhatsApp }
+            nonWhatsAppCount = cards.count { it.isEligibleNonWhatsApp() }
         ).also { results.scanResult = it }
     }
 
@@ -189,7 +257,7 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         ContactType.TELEGRAM -> visible().filter { it.isTelegram }
         ContactType.SENSITIVE -> visible().filter { it.isSensitive }
         ContactType.WHATSAPP -> visible().filter { it.isWhatsApp }
-        ContactType.NON_WHATSAPP -> visible().filterNot { it.isWhatsApp }
+        ContactType.NON_WHATSAPP -> visible().filter { it.isEligibleNonWhatsApp() }
         else -> groups(type).flatMap { it.contacts }.distinctBy { it.id }
     }
 
@@ -198,15 +266,38 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     override suspend fun getAccountGroups() = visible().groupBy { it.accountType to it.accountName }
         .map { (account, cards) -> AccountGroupSummary(account.first, account.second, cards.size) }
     override suspend fun getDuplicateGroups(type: ContactType) = groups(type).map {
-        DuplicateGroupSummary(it.matchingKey, it.contacts.size, it.contacts.joinToString { c -> c.name.orEmpty() })
+        val groupKey = if (type == ContactType.DUPLICATE) {
+            "${it.duplicateType.name}|${it.matchingKey}"
+        } else {
+            it.matchingKey
+        }
+        DuplicateGroupSummary(groupKey, it.contacts.size, it.contacts.joinToString { c -> c.name.orEmpty() })
     }
-    override suspend fun getContactsInGroup(key: String, type: ContactType) =
-        groups(type).firstOrNull { it.matchingKey == key }?.contacts.orEmpty()
+    override suspend fun getContactsInGroup(key: String, type: ContactType): List<Contact> {
+        val pipeIdx = key.indexOf('|')
+        val parsedType = if (pipeIdx > 0) {
+            runCatching { DuplicateType.valueOf(key.substring(0, pipeIdx)) }.getOrNull()
+        } else null
+        val rawKey = if (parsedType != null) key.substring(pipeIdx + 1) else key
+        return groups(type).firstOrNull { group ->
+            group.matchingKey == rawKey && (parsedType == null || group.duplicateType == parsedType)
+        }?.contacts.orEmpty()
+    }
 
     override suspend fun performBackup(contacts: List<Contact>, actionType: String, description: String) {
-        history.value = listOf(Snapshot(nextId++, contacts, actionType, description,
-            Clock.System.now().toEpochMilliseconds())) + history.value
+        performBackupReturningId(contacts, actionType, description)
+    }
+    override suspend fun performBackupReturningId(
+        contacts: List<Contact>,
+        actionType: String,
+        description: String
+    ): Int? {
+        val id = nextId++
+        history.value = listOf(
+            Snapshot(id, contacts, actionType, description, Clock.System.now().toEpochMilliseconds())
+        ) + history.value
         publish()
+        return id
     }
     override fun getAllSnapshots() = history.asStateFlow()
     override suspend fun getLastSnapshot() = history.value.firstOrNull()
@@ -238,7 +329,22 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         return true
     }
 
+    private fun activeLinkedIds(): Set<Long> =
+        history.value
+            .filter { it.actionType == "LINK" }
+            .flatMap { it.contacts.map(Contact::id) }
+            .toSet()
+
+    private fun activeTrashedIds(): Set<Long> =
+        history.value
+            .filter { it.actionType == "TRASH" }
+            .flatMap { it.contacts.map(Contact::id) }
+            .toSet()
+
     override suspend fun deleteContactsByIds(contactIds: List<Long>): Boolean {
+        if (contactIds.isEmpty() || contactIds.distinct().size != contactIds.size) return false
+        val linkedIds = activeLinkedIds()
+        if (contactIds.any { it in linkedIds }) return false
         val cards = getContactsSnapshotByIds(contactIds)
         if (cards.isEmpty() || cards.size != contactIds.size) return false
         performBackup(cards, "TRASH", "Moved ${cards.size} to Trash")
@@ -250,8 +356,38 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
 
     override suspend fun standardizeFormat(ids: List<Long>): Boolean {
         val next = originals.value.map { card ->
-            if (card.id in ids && card.formatIssue != null)
-                card.copy(numbers = listOfNotNull(card.normalizedNumber), formatIssue = null) else card
+            if (card.id !in ids || card.formatIssue == null) return@map card
+            var updatedAny = false
+            val standardizedNumbers = card.numbers.map { rawNum ->
+                val trimmed = rawNum.trim()
+                if (BaseContactRepository.isNormalizable(trimmed)) {
+                    val normalized = formatDetector.normalizeToE164(trimmed, "US")
+                    if (normalized.startsWith("+") && normalized != rawNum) {
+                        updatedAny = true
+                        normalized
+                    } else {
+                        rawNum
+                    }
+                } else {
+                    rawNum
+                }
+            }
+            if (!updatedAny && card.normalizedNumber != null && card.numbers.size == 1 &&
+                BaseContactRepository.isNormalizable(card.numbers[0])
+            ) {
+                card.copy(
+                    numbers = listOf(card.normalizedNumber!!),
+                    formatIssue = null
+                )
+            } else if (updatedAny) {
+                card.copy(
+                    numbers = standardizedNumbers,
+                    normalizedNumber = card.normalizedNumber ?: standardizedNumbers.firstOrNull { it.startsWith("+") },
+                    formatIssue = null
+                )
+            } else {
+                card
+            }
         }
         if (next == originals.value) return false
         originals.value = next
@@ -264,7 +400,8 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         emit(if (action()) CleanupStatus.Success("Cleanup complete") else CleanupStatus.Error("No matching contacts"))
     }
     override suspend fun deleteContactsByType(type: ContactType) = cleanup {
-        deleteContactsByIds(getContactsSnapshotByType(type).map(Contact::id))
+        val linkedIds = activeLinkedIds()
+        deleteContactsByIds(getContactsSnapshotByType(type).map(Contact::id).filterNot { it in linkedIds })
     }
     override suspend fun standardizeAllFormatIssues() = cleanup {
         standardizeFormat(getContactsSnapshotByType(ContactType.FORMAT_ISSUE).map(Contact::id))
@@ -289,7 +426,143 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     // No native writes, third-party sessions in this fixture.
     override suspend fun refreshContacts(contacts: List<Contact>) = true
     override suspend fun restoreContacts(contacts: List<Contact>) = false
-    override suspend fun saveContacts(contacts: List<Contact>) = false
+    override suspend fun saveContacts(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty()) return true
+        val created = contacts.map { incoming ->
+            val assignedId = nextSampleContactId++
+            incoming.copy(
+                id = assignedId,
+                isWhatsApp = true,
+                accountType = incoming.accountType ?: "com.google",
+                accountName = incoming.accountName ?: "work@example.com",
+                platform_uid = "sample-$assignedId"
+            )
+        }
+        originals.value = originals.value + created
+        publish()
+        return true
+    }
+    override suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean {
+        if (updates.isEmpty()) return true
+        val nonBlankUpdates = updates.mapValues { (_, v) -> v.trim() }
+            .filterValues { it.isNotEmpty() }
+        if (nonBlankUpdates.isEmpty()) return false
+        val trashedIds = activeTrashedIds()
+        val before = originals.value.filter { it.id in nonBlankUpdates.keys && it.id !in trashedIds }
+        if (before.isEmpty()) return false
+        originals.value = originals.value.map { card ->
+            if (card.id in trashedIds) return@map card
+            val newName = nonBlankUpdates[card.id]
+            if (newName != null) analyzeRenamedCard(card, newName) else card
+        }
+        performBackup(before, "WHATSAPP_NAME_SYNC", "Updated ${before.size} contacts with WhatsApp names")
+        return true
+    }
+    override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty()) return false
+        val trashedIds = activeTrashedIds()
+        if (contacts.any { it.id in trashedIds }) return false
+        val byId = contacts.associateBy { it.id }
+        originals.value = originals.value.map { card ->
+            val prev = byId[card.id] ?: return@map card
+            card.copy(
+                name = prev.name,
+                isJunk = prev.isJunk,
+                junkType = prev.junkType,
+                isSensitive = prev.isSensitive,
+                sensitiveDescription = prev.sensitiveDescription
+            )
+        }
+        publish()
+        return true
+    }
+    override suspend fun enrichContactsWithBusinessProfiles(enrichments: List<ContactBusinessEnrichment>): Boolean {
+        if (enrichments.isEmpty()) return true
+        val byId = enrichments.associateBy { it.contactId }
+        originals.value = originals.value.map { card ->
+            val enrichment = byId[card.id] ?: return@map card
+            val updatedEmails = if (!enrichment.emailToAdd.isNullOrBlank() &&
+                card.emails.none { it.equals(enrichment.emailToAdd, ignoreCase = true) }
+            ) {
+                card.emails + enrichment.emailToAdd!!
+            } else {
+                card.emails
+            }
+            card.copy(emails = updatedEmails)
+        }
+        publish()
+        return true
+    }
+    override suspend fun assignBusinessCategoryLabels(assignments: List<BusinessCategoryLabelAssignment>): Int {
+        return assignments.map { it.contactId }.distinct().size
+    }
+    override suspend fun pruneSecondaryNumbers(removalsByContactId: Map<Long, List<String>>): Boolean {
+        if (removalsByContactId.isEmpty()) return true
+        val trashedIds = activeTrashedIds()
+        val targetIds = removalsByContactId.filterValues { list -> list.any { it.isNotBlank() } }.keys
+        if (targetIds.isEmpty()) return false
+        val beforeById = originals.value
+            .filter { it.id in targetIds && it.id !in trashedIds }
+            .associateBy { it.id }
+        if (beforeById.isEmpty()) return false
+        val modifiedBefore = ArrayList<Contact>()
+        originals.value = originals.value.map { card ->
+            if (card.id in trashedIds) return@map card
+            val rawRemovals = removalsByContactId[card.id] ?: return@map card
+            val targetRawSet = rawRemovals.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            if (targetRawSet.isEmpty()) return@map card
+            val targetDigitSet = targetRawSet.map { it.extractDigits() }.filter { it.isNotEmpty() }.toSet()
+            val kept = card.numbers.filterNot { num ->
+                val trimmed = num.trim()
+                val digits = trimmed.extractDigits()
+                trimmed in targetRawSet || (digits.isNotEmpty() && digits in targetDigitSet)
+            }
+            if (kept.isNotEmpty() && kept.size < card.numbers.size) {
+                beforeById[card.id]?.let { modifiedBefore.add(it) }
+                card.copy(
+                    numbers = kept,
+                    normalizedNumber = kept.firstOrNull()?.let { first ->
+                        formatDetector.normalizeToE164(first, "US").takeIf { it.startsWith("+") }
+                    } ?: kept.firstOrNull()
+                )
+            } else {
+                card
+            }
+        }
+        if (modifiedBefore.isNotEmpty()) {
+            performBackup(
+                modifiedBefore,
+                "PRUNE_NUMBERS",
+                "Removed inactive secondary numbers from ${modifiedBefore.size} contacts"
+            )
+            return true
+        }
+        return false
+    }
+    override suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty()) return false
+        val trashedIds = activeTrashedIds()
+        if (contacts.any { it.id in trashedIds }) return false
+        val byId = contacts.associateBy { it.id }
+        originals.value = originals.value.map { card ->
+            val prev = byId[card.id] ?: return@map card
+            val merged = ArrayList<String>(card.numbers.size + prev.numbers.size)
+            val seenDigits = HashSet<String>()
+            val seenRaw = HashSet<String>()
+            for (num in card.numbers + prev.numbers) {
+                val trimmed = num.trim()
+                if (trimmed.isEmpty()) continue
+                val digits = trimmed.extractDigits()
+                val isNew = if (digits.isNotEmpty()) seenDigits.add(digits) else seenRaw.add(trimmed)
+                if (isNew) {
+                    merged.add(num)
+                }
+            }
+            card.copy(numbers = merged)
+        }
+        publish()
+        return true
+    }
     override suspend fun recalculateWhatsAppCounts() = Unit
     override suspend fun clearWhatsAppFlags() = Unit
     override suspend fun applyWhatsAppAccuracyResults(results: Map<String, Boolean>) = 0

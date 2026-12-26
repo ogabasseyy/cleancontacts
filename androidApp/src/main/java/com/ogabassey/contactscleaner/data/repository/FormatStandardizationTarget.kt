@@ -16,8 +16,10 @@ object FormatStandardizationTarget {
         val raw = rawNumber.trim()
         if (raw.isBlank()) return null
 
-        when (raw.firstOrNull()) {
-            '+', '*', '#' -> return null
+        if (BaseContactRepository.hasBlockedFormatPrefix(raw) ||
+            BaseContactRepository.hasDialPauseOrExtension(raw)
+        ) {
+            return null
         }
 
         val providerNormalized = providerNormalizedNumber

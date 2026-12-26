@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Recent Actions (Undo History) ViewModel for Compose Multiplatform.
@@ -28,6 +29,9 @@ class RecentActionsViewModel(
     private val _undoState = MutableStateFlow<UndoState>(UndoState.Idle)
     val undoState: StateFlow<UndoState> = _undoState.asStateFlow()
 
+    private val _loadingSnapshotId = MutableStateFlow<Int?>(null)
+    val loadingSnapshotId: StateFlow<Int?> = _loadingSnapshotId.asStateFlow()
+
     init {
         // Cleanup old snapshots on ViewModel init
         viewModelScope.launch {
@@ -37,6 +41,7 @@ class RecentActionsViewModel(
 
     fun undoAction(snapshot: Snapshot, permanent: Boolean = false) {
         viewModelScope.launch {
+            _loadingSnapshotId.value = snapshot.id
             _undoState.value = UndoState.Loading
             try {
                 val result = com.ogabassey.contactscleaner.domain.usecase.UndoUseCase(
@@ -48,7 +53,60 @@ class RecentActionsViewModel(
                     contactRepository.updateScanResultSummary()
                     _undoState.value = UndoState.Success(if (permanent) "Permanently deleted" else "Action undone")
                 } else {
-                    _undoState.value = UndoState.Error(if (permanent) "Could not delete. Check permissions or changed cards." else "Could not undo. Scan again.")
+                    val reason = result.exceptionOrNull()?.message
+                    _undoState.value = UndoState.Error(
+                        reason ?: if (permanent) "Could not delete. Check permissions or changed cards." else "Could not undo. Scan again."
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _undoState.value = UndoState.Error(e.message ?: "Unknown error")
+            } finally {
+                _loadingSnapshotId.value = null
+            }
+        }
+    }
+
+    /**
+     * Permanently deletes all TRASH snapshots in one pass and refreshes the provider cache once.
+     */
+    fun emptyAllTrash() {
+        viewModelScope.launch {
+            val trashSnapshots = actions.value.filter { it.actionType == "TRASH" }
+            if (trashSnapshots.isEmpty()) return@launch
+
+            _undoState.value = UndoState.Loading
+            try {
+                var deletedContacts = 0
+                var deletedBatches = 0
+                var failedBatches = 0
+
+                com.ogabassey.contactscleaner.domain.usecase.UndoUseCase.mutationLock.withLock {
+                    for (snapshot in trashSnapshots) {
+                        val persisted = backupRepository.getSnapshotById(snapshot.id)
+                        if (persisted != snapshot) continue
+                        if (contactRepository.permanentlyDelete(snapshot)) {
+                            backupRepository.clearLastSnapshot(snapshot.id)
+                            deletedBatches++
+                            deletedContacts += snapshot.contacts.size
+                        } else {
+                            failedBatches++
+                        }
+                    }
+                    if (deletedBatches > 0) {
+                        contactRepository.refreshAfterTrash()
+                        contactRepository.updateScanResultSummary()
+                    }
+                }
+
+                _undoState.value = when {
+                    deletedBatches > 0 && failedBatches == 0 ->
+                        UndoState.Success("Permanently deleted $deletedContacts contacts from Trash")
+                    deletedBatches > 0 ->
+                        UndoState.Success("Deleted $deletedContacts contacts ($failedBatches changed batch(es) kept for review)")
+                    else ->
+                        UndoState.Error("Could not empty Trash. Check permissions or changed cards.")
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e

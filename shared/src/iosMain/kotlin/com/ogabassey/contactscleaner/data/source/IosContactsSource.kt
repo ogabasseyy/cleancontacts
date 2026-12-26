@@ -27,6 +27,8 @@ import platform.Foundation.NSError
 import platform.Foundation.NSString
 import platform.Foundation.create
 
+private const val CN_AUTHORIZATION_STATUS_LIMITED = 4L
+
 /**
  * Deterministic 63-bit positive FNV-1a contact ID derived from an iOS CNContact identifier.
  * Eliminates 31-bit String.hashCode() birthday collisions across 50k+ contacts.
@@ -41,6 +43,12 @@ internal fun stableContactId(identifier: String): Long {
 }
 
 /**
+ * Legacy 31-bit positive contact ID used prior to FNV-1a 63-bit ID migration.
+ */
+internal fun legacyIosContactId(identifier: String): Long =
+    identifier.hashCode().toLong().let { if (it < 0) -it else it }
+
+/**
  * iOS contacts data source using CNContactStore.
  *
  * 2026 KMP Best Practice: Platform-specific data source for iOS.
@@ -49,8 +57,14 @@ internal fun stableContactId(identifier: String): Long {
 class IosContactsSource {
     private val contactStore = CNContactStore()
 
-    private companion object {
-        const val MAX_IOS_BATCH_SIZE = 200
+    companion object {
+        private const val MAX_IOS_BATCH_SIZE = 200
+
+        internal fun stableContactId(identifier: String): Long =
+            com.ogabassey.contactscleaner.data.source.stableContactId(identifier)
+
+        internal fun legacyIosContactId(identifier: String): Long =
+            com.ogabassey.contactscleaner.data.source.legacyIosContactId(identifier)
     }
 
     private data class PendingContactMutation(
@@ -96,14 +110,31 @@ class IosContactsSource {
         }
     }
 
+    private suspend fun ensureReadPermission(): Boolean {
+        val status = CNContactStore.authorizationStatusForEntityType(CNEntityType.CNEntityTypeContacts)
+        if (status == CNAuthorizationStatusAuthorized || status == CN_AUTHORIZATION_STATUS_LIMITED) {
+            return true
+        }
+        return when (status) {
+            CNAuthorizationStatusNotDetermined -> requestContactsPermission()
+            else -> {
+                Logger.d("Logger", "Contacts read permission not granted (status: $status)")
+                false
+            }
+        }
+    }
+
     /**
      * 2026 Best Practice: Check permission before write operations.
+     * Supports iOS 18+ CNAuthorizationStatusLimited (4) partial contact access.
      * Returns false if permission not granted, preventing silent failures.
      */
     private suspend fun ensureWritePermission(): Boolean {
         val status = CNContactStore.authorizationStatusForEntityType(CNEntityType.CNEntityTypeContacts)
+        if (status == CNAuthorizationStatusAuthorized || status == CN_AUTHORIZATION_STATUS_LIMITED) {
+            return true
+        }
         return when (status) {
-            CNAuthorizationStatusAuthorized -> true
             CNAuthorizationStatusNotDetermined -> requestContactsPermission()
             else -> {
                 Logger.d("Logger", "Contacts write permission not granted (status: $status)")
@@ -120,7 +151,7 @@ class IosContactsSource {
         val contacts = mutableListOf<Contact>()
 
         // Request permission first (iOS will show dialog if not yet determined)
-        val hasPermission = requestContactsPermission()
+        val hasPermission = ensureReadPermission()
         if (!hasPermission) {
             error("Contacts permission is required to refresh")
         }
@@ -390,7 +421,10 @@ class IosContactsSource {
         )?.firstOrNull()
     }
 
-    private fun executeBatchedMutations(mutations: List<PendingContactMutation>): Int {
+    private fun executeBatchedMutations(
+        mutations: List<PendingContactMutation>,
+        onBatchCommitted: (Int) -> Unit = {}
+    ): Int {
         if (mutations.isEmpty()) return 0
         var savedCount = 0
 
@@ -404,7 +438,7 @@ class IosContactsSource {
                     saveRequest.updateContact(mutable)
                     addedInChunk++
                 }
-                if (addedInChunk == 0) return@memScoped false
+                if (addedInChunk != chunk.size || addedInChunk == 0) return@memScoped false
                 val errorPtr = alloc<ObjCObjectVar<NSError?>>()
                 val ok = contactStore.executeSaveRequest(saveRequest, error = errorPtr.ptr)
                 ok && errorPtr.value == null
@@ -412,6 +446,7 @@ class IosContactsSource {
 
             if (batchSaved) {
                 savedCount += chunk.size
+                onBatchCommitted(chunk.size)
             } else {
                 // Per-contact fallback so a single read-only container contact does not abort the batch
                 for (mutation in chunk) {
@@ -432,7 +467,10 @@ class IosContactsSource {
                             true
                         }
                     }
-                    if (singleSaved) savedCount++
+                    if (singleSaved) {
+                        savedCount++
+                        onBatchCommitted(1)
+                    }
                 }
             }
         }
@@ -592,7 +630,7 @@ class IosContactsSource {
                     }
                 }
             }
-            savedCount > 0
+            savedCount == contacts.size
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -768,27 +806,36 @@ class IosContactsSource {
     suspend fun getContactsByUids(
         uids: List<String>,
         existingAccountInfo: Map<String, Pair<String?, String?>> = emptyMap()
-    ): List<Contact> = withContext(Dispatchers.IO) {
+    ): List<Contact> = getContactsByUidsOrNull(uids, existingAccountInfo) ?: emptyList()
+
+    /**
+     * Get specific contacts by their identifiers, or null if permission is denied or CNContactStore
+     * encounters an error so callers (such as refreshContacts) never evict cached Room rows on read failure.
+     */
+    suspend fun getContactsByUidsOrNull(
+        uids: List<String>,
+        existingAccountInfo: Map<String, Pair<String?, String?>> = emptyMap()
+    ): List<Contact>? = withContext(Dispatchers.IO) {
         if (uids.isEmpty()) return@withContext emptyList()
 
         // 2026 Best Practice: Check permission before read operations
-        val hasPermission = requestContactsPermission()
+        val hasPermission = ensureReadPermission()
         if (!hasPermission) {
             Logger.d("Logger", "Contacts permission not granted for fetching by UIDs")
-            return@withContext emptyList()
+            return@withContext null
         }
 
         val contacts = mutableListOf<Contact>()
         try {
             val seenIdentifiers = HashSet<String>(uids.size)
             for (chunk in uids.distinct().chunked(MAX_IOS_BATCH_SIZE)) {
-                memScoped {
+                val chunkOk = memScoped {
                     val errorPtr = alloc<ObjCObjectVar<NSError?>>()
                     val request = CNContactFetchRequest(keysToFetch = contactKeysToFetch)
                     request.predicate = CNContact.predicateForContactsWithIdentifiers(chunk)
                     request.unifyResults = false
 
-                    contactStore.enumerateContactsWithFetchRequest(request, error = errorPtr.ptr) { cnContact, _ ->
+                    val enumerated = contactStore.enumerateContactsWithFetchRequest(request, error = errorPtr.ptr) { cnContact, _ ->
                         if (cnContact == null || !seenIdentifiers.add(cnContact.identifier)) return@enumerateContactsWithFetchRequest
                         val uid = cnContact.identifier
 
@@ -804,34 +851,54 @@ class IosContactsSource {
                         contacts.add(contact)
                     }
 
-                    if (errorPtr.value != null) {
+                    if (!enumerated || errorPtr.value != null) {
                         Logger.e("Logger", "Error fetching contacts by UIDs: ${errorPtr.value?.localizedDescription}")
+                        false
+                    } else {
+                        true
                     }
                 }
+                if (!chunkOk) return@withContext null
             }
+            contacts
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Logger.e("Logger", "Error fetching contacts by UIDs: ${e.message}")
+            null
         }
-        contacts
     }
 
     /**
      * Update display names in-place for existing iOS contacts by CNContact identifier.
      */
-    suspend fun updateContactDisplayNames(uidToName: Map<String, String>): Boolean {
+    suspend fun updateContactDisplayNames(
+        uidToName: Map<String, String>,
+        onBatchCommitted: (Int) -> Unit = {}
+    ): Boolean {
         val nonBlank = uidToName.mapValues { (_, v) -> v.trim().takeIf { it.isNotEmpty() } }
             .filterValues { it != null }
         if (nonBlank.isEmpty()) return uidToName.isEmpty()
-        return restoreContactDisplayNames(nonBlank)
+        return applyContactDisplayNames(
+            uidToName = nonBlank,
+            requireAllSaved = false,
+            onBatchCommitted = onBatchCommitted
+        )
     }
 
     /**
      * Restore or update display names in-place for iOS contacts by CNContact identifier.
      * Null or blank target names clear given/family/middle name fields so originally unnamed contacts can be restored.
+     * Requires ALL targeted mutations to save so UndoUseCase never clears a snapshot on partial failure.
      */
-    suspend fun restoreContactDisplayNames(uidToName: Map<String, String?>): Boolean = withContext(Dispatchers.IO) {
+    suspend fun restoreContactDisplayNames(uidToName: Map<String, String?>): Boolean =
+        applyContactDisplayNames(uidToName = uidToName, requireAllSaved = true)
+
+    private suspend fun applyContactDisplayNames(
+        uidToName: Map<String, String?>,
+        requireAllSaved: Boolean,
+        onBatchCommitted: (Int) -> Unit = {}
+    ): Boolean = withContext(Dispatchers.IO) {
         if (uidToName.isEmpty()) return@withContext true
         if (!ensureWritePermission()) return@withContext false
 
@@ -900,7 +967,8 @@ class IosContactsSource {
             }
 
             if (mutations.isEmpty()) return@withContext false
-            executeBatchedMutations(mutations) > 0
+            val savedCount = executeBatchedMutations(mutations, onBatchCommitted)
+            if (requireAllSaved) savedCount == mutations.size else savedCount > 0
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -918,7 +986,9 @@ class IosContactsSource {
         enrichmentsByUid: Map<String, ContactBusinessEnrichment>
     ): Boolean = withContext(Dispatchers.IO) {
         if (enrichmentsByUid.isEmpty()) return@withContext false
-        if (!ensureWritePermission()) return@withContext false
+        if (!ensureWritePermission()) {
+            throw IllegalStateException("Contacts write permission denied")
+        }
 
         try {
             val keysToFetch = listOf(
@@ -931,7 +1001,10 @@ class IosContactsSource {
             )
 
             val fetched = fetchContactsForWriteChunked(enrichmentsByUid.keys, keysToFetch)
-                ?: return@withContext false
+                ?: throw IllegalStateException("Failed to fetch contacts for business profile enrichment")
+            if (fetched.isEmpty()) {
+                throw IllegalStateException("Selected contacts could not be found on device")
+            }
 
             val mutations = ArrayList<PendingContactMutation>()
             for (cnContact in fetched) {
@@ -1022,12 +1095,20 @@ class IosContactsSource {
             }
 
             if (mutations.isEmpty()) return@withContext false
-            executeBatchedMutations(mutations) > 0
+            val saved = executeBatchedMutations(mutations)
+            if (saved < mutations.size) {
+                throw IllegalStateException(
+                    "Could not enrich ${mutations.size - saved} of ${mutations.size} contacts (read-only container or Contacts store error)"
+                )
+            }
+            true
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalStateException) {
             throw e
         } catch (e: Exception) {
             Logger.e("Logger", "Error enriching iOS contacts: ${e.message}")
-            false
+            throw IllegalStateException("Failed to enrich contacts: ${e.message ?: "Contacts store error"}", e)
         }
     }
 
@@ -1051,7 +1132,8 @@ class IosContactsSource {
                     return@withContext -1
                 }
 
-                val assignedUids = HashSet<String>()
+                val newlyAssignedUids = HashSet<String>()
+                var eligibleContactsCount = 0
 
                 for (container in containers) {
                     if (container.type == CNContainerTypeExchange) continue
@@ -1080,6 +1162,7 @@ class IosContactsSource {
                             groupsByLowerName[name.lowercase()] = group
                         }
                     }
+                    if (groupErrPtr.value != null) continue
 
                     val neededLabels = containerContacts
                         .flatMap { labelsByUid[it.identifier].orEmpty() }
@@ -1110,26 +1193,63 @@ class IosContactsSource {
                         }
                     }
 
+                    val existingMemberUidsByGroupId = HashMap<String, MutableSet<String>>()
+                    for (label in neededLabels) {
+                        val group = groupsByLowerName[label.lowercase()] ?: continue
+                        if (existingMemberUidsByGroupId.containsKey(group.identifier)) continue
+                        val memberUids = HashSet<String>()
+                        val memberErrPtr = alloc<ObjCObjectVar<NSError?>>()
+                        val memberReq = CNContactFetchRequest(keysToFetch = listOf(CNContactIdentifierKey))
+                        memberReq.predicate = CNContact.predicateForContactsInGroupWithIdentifier(group.identifier)
+                        memberReq.unifyResults = false
+                        contactStore.enumerateContactsWithFetchRequest(memberReq, error = memberErrPtr.ptr) { member, _ ->
+                            if (member != null) {
+                                memberUids.add(member.identifier)
+                            }
+                        }
+                        existingMemberUidsByGroupId[group.identifier] = memberUids
+                    }
+
                     for (cnContact in containerContacts) {
                         val labels = labelsByUid[cnContact.identifier] ?: continue
-                        val memberReq = CNSaveRequest()
-                        var queuedForContact = false
-                        for (label in labels) {
-                            val group = groupsByLowerName[label.trim().lowercase()] ?: continue
-                            memberReq.addMember(cnContact, toGroup = group)
-                            queuedForContact = true
+                        val targetGroups = labels
+                            .mapNotNull { label -> groupsByLowerName[label.trim().lowercase()] }
+                            .distinctBy { it.identifier }
+                        if (targetGroups.isEmpty()) continue
+
+                        val groupsToAdd = targetGroups.filter { group ->
+                            cnContact.identifier !in existingMemberUidsByGroupId[group.identifier].orEmpty()
                         }
-                        if (queuedForContact) {
-                            val memberErrPtr = alloc<ObjCObjectVar<NSError?>>()
-                            val saved = contactStore.executeSaveRequest(memberReq, error = memberErrPtr.ptr)
-                            if (saved && memberErrPtr.value == null) {
-                                assignedUids.add(cnContact.identifier)
+
+                        if (groupsToAdd.isEmpty()) {
+                            eligibleContactsCount++
+                            continue
+                        }
+
+                        val memberReq = CNSaveRequest()
+                        for (group in groupsToAdd) {
+                            memberReq.addMember(cnContact, toGroup = group)
+                        }
+                        val memberErrPtr = alloc<ObjCObjectVar<NSError?>>()
+                        val saved = contactStore.executeSaveRequest(memberReq, error = memberErrPtr.ptr)
+                        if (saved && memberErrPtr.value == null) {
+                            eligibleContactsCount++
+                            newlyAssignedUids.add(cnContact.identifier)
+                            for (group in groupsToAdd) {
+                                existingMemberUidsByGroupId.getOrPut(group.identifier) { HashSet() }
+                                    .add(cnContact.identifier)
                             }
                         }
                     }
                 }
 
-                assignedUids.size
+                if (newlyAssignedUids.isNotEmpty()) {
+                    newlyAssignedUids.size
+                } else if (eligibleContactsCount > 0) {
+                    0
+                } else {
+                    -1
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -1143,7 +1263,8 @@ class IosContactsSource {
      * Remove inactive secondary phone numbers on iOS contacts while keeping at least one phone number.
      */
     suspend fun pruneSecondaryNumbers(
-        removalsByUid: Map<String, List<String>>
+        removalsByUid: Map<String, List<String>>,
+        onBatchCommitted: (Int) -> Unit = {}
     ): Boolean = withContext(Dispatchers.IO) {
         if (removalsByUid.isEmpty()) return@withContext true
         if (!ensureWritePermission()) return@withContext false
@@ -1180,7 +1301,7 @@ class IosContactsSource {
             }
 
             if (mutations.isEmpty()) return@withContext false
-            executeBatchedMutations(mutations) > 0
+            executeBatchedMutations(mutations, onBatchCommitted) > 0
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1238,7 +1359,8 @@ class IosContactsSource {
             }
 
             if (mutations.isEmpty()) return@withContext true
-            executeBatchedMutations(mutations) > 0
+            val savedCount = executeBatchedMutations(mutations)
+            savedCount == mutations.size
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

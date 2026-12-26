@@ -104,10 +104,19 @@ open class WhatsAppDetectorApi(
             return SessionStatus(connected = false, error = "Invalid user ID format")
         }
         return try {
-            client.get {
+            val response = client.get {
                 url(baseUrl)
                 url.appendPathSegments("session", userId, "status")
-            }.body()
+            }
+            if (!response.status.isSuccess()) {
+                SessionStatus(
+                    connected = false,
+                    error = "HTTP ${response.status.value}",
+                    isTransportError = true
+                )
+            } else {
+                response.body()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

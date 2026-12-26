@@ -227,6 +227,164 @@ class WhatsAppDetectorRepositoryImplTest {
     }
 
     @Test
+    fun mergeCacheWithAccuracyResultsRenewsExpiredLastFullSync() = runBlocking {
+        val now = Clock.System.now().toEpochMilliseconds()
+        val expiredFullSync = now - (25L * 60L * 60L * 1000L)
+        val dao = FakeWhatsAppCacheDao(
+            entries = listOf(
+                WhatsAppCacheEntry(
+                    normalizedNumber = "2348011111111",
+                    hasWhatsApp = true,
+                    isBusiness = true,
+                    lastSynced = expiredFullSync
+                )
+            ),
+            meta = WhatsAppCacheMeta(
+                key = "sync_status",
+                lastFullSync = expiredFullSync,
+                totalCount = 1,
+                businessCount = 1,
+                personalCount = 0,
+                syncInProgress = false
+            )
+        )
+        val repository = WhatsAppDetectorRepositoryImpl(
+            api = WhatsAppDetectorApi(baseUrl = "https://api.example.test", apiKey = "test"),
+            cacheDao = dao
+        )
+
+        assertFalse(repository.isCacheValid())
+        repository.mergeCacheWithAccuracyResults(
+            mapOf("+234 802 222 2222" to true)
+        )
+
+        assertTrue(dao.meta.lastFullSync >= now)
+        assertTrue(repository.isCacheValid())
+        assertEquals(mapOf("2348022222222" to true), repository.getCachedAccuracyResults())
+    }
+
+    @Test
+    fun syncAllContactsToCachePreservesFreshNegativeUsyncDeactivationOverHistoricalChat() = runBlocking {
+        val now = Clock.System.now().toEpochMilliseconds()
+        val dao = FakeWhatsAppCacheDao(
+            entries = listOf(
+                // Fresh USync verification confirmed this number deactivated WhatsApp
+                WhatsAppCacheEntry(
+                    normalizedNumber = "2348055555555",
+                    hasWhatsApp = false,
+                    isBusiness = false,
+                    lastSynced = now - 60_000L
+                )
+            )
+        )
+        // Baileys /contacts still lists an old historical chat JID for 2348055555555
+        val apiWithStaleHistoricalChat = object : WhatsAppDetectorApi("https://api.example.test", "test") {
+            override suspend fun getContacts(userId: String, limit: Int, offset: Int): WhatsAppContactsResponse {
+                return WhatsAppContactsResponse(
+                    success = true,
+                    total = 2,
+                    contacts = listOf(
+                        WhatsAppContact(
+                            jid = "2348055555555@s.whatsapp.net",
+                            phoneNumber = "+2348055555555",
+                            isBusiness = false
+                        ),
+                        WhatsAppContact(
+                            jid = "2348066666666@s.whatsapp.net",
+                            phoneNumber = "+2348066666666",
+                            isBusiness = true
+                        )
+                    )
+                )
+            }
+        }
+        val repository = WhatsAppDetectorRepositoryImpl(api = apiWithStaleHistoricalChat, cacheDao = dao)
+        repository.syncAllContactsToCache("user_1").collect()
+
+        assertEquals(
+            mapOf(
+                "2348055555555" to false,
+                "2348066666666" to true
+            ),
+            repository.getCachedAccuracyResults()
+        )
+        assertEquals(setOf("2348066666666"), dao.getAllNumbers().toSet())
+        assertEquals(1, dao.meta.totalCount)
+        assertEquals(1, dao.meta.businessCount)
+        assertEquals(0, dao.meta.personalCount)
+    }
+
+    @Test
+    fun replaceCacheWithAccuracyResultsPreservesFreshUnsavedSessionContactsAndCounts() = runBlocking {
+        val now = Clock.System.now().toEpochMilliseconds()
+        val dao = FakeWhatsAppCacheDao(
+            entries = listOf(
+                // Unsaved WhatsApp Business chat (not in device address book)
+                WhatsAppCacheEntry(
+                    normalizedNumber = "2348091111111",
+                    hasWhatsApp = true,
+                    isBusiness = true,
+                    lastSynced = now - 60_000L
+                ),
+                // Unsaved WhatsApp Personal chat (not in device address book)
+                WhatsAppCacheEntry(
+                    normalizedNumber = "2348092222222",
+                    hasWhatsApp = true,
+                    isBusiness = false,
+                    lastSynced = now - 60_000L
+                ),
+                // Saved contact that will be audited via USync below
+                WhatsAppCacheEntry(
+                    normalizedNumber = "2348011111111",
+                    hasWhatsApp = true,
+                    isBusiness = true,
+                    lastSynced = now - 60_000L
+                ),
+                // Expired unsaved entry (>24h) -> should be evicted
+                WhatsAppCacheEntry(
+                    normalizedNumber = "2348099999999",
+                    hasWhatsApp = true,
+                    isBusiness = false,
+                    lastSynced = now - (30L * 60L * 60L * 1000L)
+                )
+            ),
+            meta = WhatsAppCacheMeta(
+                key = "sync_status",
+                lastFullSync = now - 60_000L,
+                totalCount = 4,
+                businessCount = 2,
+                personalCount = 2,
+                syncInProgress = false
+            )
+        )
+        val repository = WhatsAppDetectorRepositoryImpl(
+            api = WhatsAppDetectorApi(baseUrl = "https://api.example.test", apiKey = "test"),
+            cacheDao = dao
+        )
+
+        // FULL_AUDIT only checks device address-book numbers
+        repository.replaceCacheWithAccuracyResults(
+            mapOf(
+                "+234 801 111 1111" to true,
+                "+234 802 222 2222" to false
+            )
+        )
+
+        assertEquals(
+            mapOf(
+                "2348091111111" to true,
+                "2348092222222" to true,
+                "2348011111111" to true,
+                "2348022222222" to false
+            ),
+            repository.getCachedAccuracyResults()
+        )
+        assertEquals(2, dao.meta.businessCount)
+        assertEquals(1, dao.meta.personalCount)
+        assertEquals(3, dao.meta.totalCount)
+    }
+
+    @Test
     fun apiResponseToStringRedactsErrorAndWebsite() {
         val status = SessionStatus(connected = false, error = "token-secret-failure", isTransportError = true)
         val contactsResp = WhatsAppContactsResponse(success = false, error = "internal-host-detail")

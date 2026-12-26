@@ -1,10 +1,10 @@
 package com.ogabassey.contactscleaner.util
 
 private val DIAL_PAUSE_OR_EXT_REGEX =
-    Regex("(?i)(?:[,;]|(?:\\d|\\))\\s*(?:ext\\.?|extension|x)\\s*\\d|\\s+(?:ext\\.?|extension|x)\\s*\\d)")
+    Regex("(?i)(?:[,;]|[\\d)]\\s*[-./]?\\s*(?:ext\\.?|extension|x)\\s*\\d|\\s+(?:ext\\.?|extension|x)\\s*\\d)")
 
 private val TRAILING_EXTENSION_REGEX =
-    Regex("(?i)^(.*?[\\d)])\\s*(?:ext\\.?|extension|x)\\s*\\d+.*$")
+    Regex("(?i)^(.*?[\\d)])\\s*[-./]?\\s*(?:ext\\.?|extension|x)\\s*\\d+.*$")
 
 /**
  * Splits a string by a given character and returns only the non-blank segments.
@@ -79,7 +79,7 @@ fun encodeRawContactList(items: List<String>): String {
     if (items.isEmpty()) return ""
     val cleaned = ArrayList<String>(items.size)
     for (i in items.indices) {
-        val trimmed = items[i].trim()
+        val trimmed = items[i].replace('\r', ' ').replace('\n', ' ').trim()
         if (trimmed.isNotEmpty()) {
             cleaned.add(trimmed)
         }
@@ -128,18 +128,23 @@ fun String.decodeRawContactList(): List<String> {
         val trimmedEnd = rawSeg.trimEnd()
         val trimmed = trimmedStart.trimEnd()
         val digitCount = trimmed.count { it.isDigit() }
+        val prevDigits = if (result.isNotEmpty()) {
+            result.last().stripPostDialOrExtension().count { it.isDigit() }
+        } else {
+            0
+        }
+        val startsWithStarOrHash = trimmedStart.startsWith('*') || trimmedStart.startsWith('#')
 
         val canAttachToPreviousPhone = result.isNotEmpty() &&
+            prevDigits >= 7 &&
             '@' !in rawSeg &&
             '@' !in result.last() &&
-            result.last().any { it.isDigit() } &&
-            !trimmed.startsWith('+') &&
+            !trimmedStart.startsWith('+') &&
+            !(startsWithStarOrHash && digitCount >= 7) &&
             trimmed.any { it.isDigit() || it == '*' || it == '#' }
 
-        val isShortPauseOrExtension = digitCount < 7 ||
-            trimmedEnd.endsWith('#') ||
-            trimmedStart.startsWith('*') ||
-            trimmedStart.startsWith('#')
+        val isShortPauseOrExtension = digitCount in 0..6 ||
+            (digitCount <= 8 && !rawSeg.contains(' ') && !startsWithStarOrHash)
 
         if (canAttachToPreviousPhone && isShortPauseOrExtension) {
             val commas = if (pendingCommas <= 0) "," else ",".repeat(pendingCommas + 1)
@@ -160,6 +165,8 @@ fun String.decodeRawContactList(): List<String> {
 fun String.hasDialPauseOrExtension(): Boolean {
     if (isBlank()) return false
     val trimmed = trim()
+    val first = trimmed[0]
+    if (first == '*' || first == '#') return false
     var hasAsciiLetter = false
     for (i in trimmed.indices) {
         when (trimmed[i]) {
@@ -175,9 +182,18 @@ fun String.hasDialPauseOrExtension(): Boolean {
  * Strips any post-dial pause/wait/extension suffix (`,102#`, `;102`, `ext. 102`, `x102`, trailing `#...`)
  * so the base subscriber number can be validated or normalized to E.164 for duplicate/WhatsApp matching
  * without corrupting the base number's length.
+ *
+ * USSD / CLIR codes starting with `*` or `#` (e.g. `#31#08031234567`, `*672025550146`) are returned unchanged.
  */
-internal fun String.stripPostDialOrExtension(): String {
+fun String.stripPostDialOrExtension(): String {
     if (isEmpty()) return this
+    for (i in indices) {
+        val c = this[i]
+        if (!c.isWhitespace()) {
+            if (c == '*' || c == '#') return this
+            break
+        }
+    }
     var base = this
 
     val commaIdx = base.indexOf(',')

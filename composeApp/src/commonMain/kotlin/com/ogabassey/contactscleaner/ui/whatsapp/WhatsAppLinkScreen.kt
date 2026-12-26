@@ -109,7 +109,9 @@ fun WhatsAppLinkScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = {
-                        viewModel.cancelLinking()
+                        if (state !is WhatsAppLinkState.Connected) {
+                            viewModel.cancelLinking()
+                        }
                         onNavigateBack()
                     }) {
                         Icon(

@@ -15,6 +15,7 @@ import com.russhwolf.settings.Settings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -177,7 +178,11 @@ class WhatsAppLinkViewModel(
     }
 
     private fun canonicalPhoneDigits(phone: String?): String? {
-        return phone?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }
+        return phone
+            ?.substringBefore('@')
+            ?.substringBefore(':')
+            ?.filter { it.isDigit() }
+            ?.takeIf { it.isNotEmpty() }
     }
 
     private suspend fun handleVerifiedConnection(
@@ -194,21 +199,20 @@ class WhatsAppLinkViewModel(
 
         timerJob?.cancel()
         timerJob = null
-        pollingJob?.cancel()
+        val jobToStop = pollingJob
         pollingJob = null
+        if (jobToStop != null && currentCoroutineContext()[Job] !== jobToStop) {
+            jobToStop.cancel()
+        }
         _pairingCodeExpiration.value = null
         wasConnected = true
 
         val statusPhoneDigits = canonicalPhoneDigits(status.phoneNumber)
         val previousLinkedDigits = canonicalPhoneDigits(settings.getStringOrNull(KEY_LINKED_PHONE))
-        val phoneChanged = statusPhoneDigits != null &&
-            previousLinkedDigits != null &&
-            statusPhoneDigits != previousLinkedDigits
-
         val effectiveLinkedDigits = statusPhoneDigits ?: canonicalPhoneDigits(pendingPhone)
-        if (effectiveLinkedDigits != null) {
-            settings.putString(KEY_LINKED_PHONE, effectiveLinkedDigits)
-        }
+        val phoneChanged = effectiveLinkedDigits != null &&
+            previousLinkedDigits != null &&
+            effectiveLinkedDigits != previousLinkedDigits
 
         _state.update { WhatsAppLinkState.Connected }
 
@@ -219,13 +223,19 @@ class WhatsAppLinkViewModel(
             accuracyJob = null
             whatsAppRepository.clearCache()
             contactRepository.clearWhatsAppFlags()
+            settings.putString(KEY_LINKED_PHONE, effectiveLinkedDigits)
             lastAppliedCacheSyncMillis = 0L
             _accuracyState.value = AccuracyState.Idle
             startWhatsAppSync()
-        } else if (forceFreshSync || wasWaitingForPairing) {
-            startWhatsAppSync()
-        } else if (!alreadyConnected || _syncState.value is SyncState.Idle || _syncState.value is SyncState.Error) {
-            restoreCacheStateOrSync()
+        } else {
+            if (effectiveLinkedDigits != null) {
+                settings.putString(KEY_LINKED_PHONE, effectiveLinkedDigits)
+            }
+            if (forceFreshSync || wasWaitingForPairing) {
+                startWhatsAppSync()
+            } else if (!alreadyConnected || _syncState.value is SyncState.Idle || _syncState.value is SyncState.Error) {
+                restoreCacheStateOrSync()
+            }
         }
     }
 
@@ -640,8 +650,10 @@ class WhatsAppLinkViewModel(
 
     /**
      * Stop any active pairing (WebSocket or polling) and reset to not linked state.
+     * Does not tear down an active Connected session or its post-link sync/accuracy jobs.
      */
     fun cancelLinking() {
+        if (_state.value is WhatsAppLinkState.Connected) return
         wsJob?.cancel()
         pollingJob?.cancel()
         timerJob?.cancel()

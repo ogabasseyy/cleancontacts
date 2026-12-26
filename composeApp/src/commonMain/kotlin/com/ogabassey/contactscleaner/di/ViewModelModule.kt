@@ -5,6 +5,7 @@ import com.ogabassey.contactscleaner.ui.history.RecentActionsViewModel
 import com.ogabassey.contactscleaner.ui.paywall.PaywallViewModel
 import com.ogabassey.contactscleaner.ui.results.ResultsViewModel
 import com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppLinkViewModel
+import com.ogabassey.contactscleaner.util.encodeRawContactList
 import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
 
@@ -87,8 +88,8 @@ internal fun screenModule(guest: com.ogabassey.contactscleaner.data.repository.G
                         id = card.id,
                         displayName = card.name,
                         normalizedNumber = card.normalizedNumber,
-                        rawNumbers = card.numbers.joinToString(","),
-                        rawEmails = card.emails.joinToString(","),
+                        rawNumbers = encodeRawContactList(card.numbers),
+                        rawEmails = encodeRawContactList(card.emails),
                         isWhatsApp = card.isWhatsApp,
                         isTelegram = card.isTelegram,
                         accountType = card.accountType,
@@ -171,7 +172,9 @@ internal fun screenModule(guest: com.ogabassey.contactscleaner.data.repository.G
             contactDao = get(),
             contactRepository = get(),
             billingRepository = get(),
-            usageRepository = get()
+            usageRepository = get(),
+            ignoredContactDao = get(),
+            regionProvider = get()
         )
     }
 

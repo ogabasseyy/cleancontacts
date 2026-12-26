@@ -15,6 +15,18 @@ interface BackupRepository {
     suspend fun performBackup(contacts: List<Contact>, actionType: String, description: String)
 
     /**
+     * Save a snapshot of contacts before a write-ahead mutation and return its exact snapshot ID.
+     */
+    suspend fun performBackupReturningId(
+        contacts: List<Contact>,
+        actionType: String,
+        description: String
+    ): Int? {
+        performBackup(contacts, actionType, description)
+        return getLastSnapshot()?.takeIf { it.actionType == actionType }?.id
+    }
+
+    /**
      * Get the most recent snapshot.
      */
     suspend fun getLastSnapshot(): Snapshot?

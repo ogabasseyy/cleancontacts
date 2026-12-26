@@ -10,6 +10,7 @@ import com.ogabassey.contactscleaner.data.db.dao.ContactDao
 import com.ogabassey.contactscleaner.data.db.entity.LocalContact
 import com.ogabassey.contactscleaner.domain.model.Contact
 import com.ogabassey.contactscleaner.domain.model.ContactType
+import com.ogabassey.contactscleaner.domain.model.DuplicateType
 import com.ogabassey.contactscleaner.domain.model.JunkType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -108,12 +109,12 @@ object ContactPagerFactory {
         ContactType.JUNK_EMOJI_NAME -> contactDao.countEmojiName()
         ContactType.JUNK_FANCY_FONT -> contactDao.countFancyFontName()
         ContactType.JUNK_SUSPICIOUS -> 0
-        ContactType.DUPLICATE -> contactDao.countDuplicates()
-        ContactType.DUP_NUMBER -> contactDao.countDuplicateNumbers()
-        ContactType.DUP_EMAIL -> contactDao.countDuplicateEmails()
-        ContactType.DUP_NAME -> contactDao.countDuplicateNames()
-        ContactType.DUP_SIMILAR_NAME -> contactDao.countSimilarNames()
-        ContactType.DUP_CROSS_ACCOUNT -> contactDao.countCrossAccountContacts()
+        ContactType.DUPLICATE -> contactDao.countDuplicateContactRows()
+        ContactType.DUP_NUMBER -> contactDao.countDuplicateContactRowsByType(DuplicateType.NUMBER_MATCH.name)
+        ContactType.DUP_EMAIL -> contactDao.countDuplicateContactRowsByType(DuplicateType.EMAIL_MATCH.name)
+        ContactType.DUP_NAME -> contactDao.countDuplicateContactRowsByType(DuplicateType.NAME_MATCH.name)
+        ContactType.DUP_SIMILAR_NAME -> contactDao.countDuplicateContactRowsByType(DuplicateType.SIMILAR_NAME_MATCH.name)
+        ContactType.DUP_CROSS_ACCOUNT -> contactDao.countCrossAccountContactRows()
     }
 
     private fun pagingSourceFor(

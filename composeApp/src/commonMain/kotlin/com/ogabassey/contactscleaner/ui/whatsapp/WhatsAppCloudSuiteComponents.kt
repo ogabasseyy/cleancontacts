@@ -32,7 +32,7 @@ import com.ogabassey.contactscleaner.ui.theme.*
 import com.ogabassey.contactscleaner.util.formatWithCommas
 import com.ogabassey.contactscleaner.util.isIOS
 
-private fun ContactBusinessEnrichment.visibleFieldSummaryLabels(ios: Boolean = isIOS): List<String> =
+internal fun ContactBusinessEnrichment.visibleFieldSummaryLabels(ios: Boolean = isIOS): List<String> =
     fieldSummaryLabels.filterNot { label ->
         ios && (
             label.equals("Bio", ignoreCase = true) ||
@@ -149,7 +149,19 @@ fun WhatsAppCloudSuiteToolbox(
             CloudSuiteActionState.Idle -> Unit
         }
 
-        if (plan == null || plan.totalOpportunities == 0) return@Column
+        val eligibleBusinessEnrichments = plan?.businessEnrichments
+            ?.filter { it.visibleFieldSummaryLabels().isNotEmpty() }
+            .orEmpty()
+
+        if (plan == null || (
+                plan.nicknameUpgrades.isEmpty() &&
+                    eligibleBusinessEnrichments.isEmpty() &&
+                    plan.categoryLabels.isEmpty() &&
+                    plan.deadSecondaryNumbers.isEmpty()
+                )
+        ) {
+            return@Column
+        }
 
         Text(
             text = "WHATSAPP CLOUD SUITE TOOLS",
@@ -175,9 +187,6 @@ fun WhatsAppCloudSuiteToolbox(
             )
         }
 
-        val eligibleBusinessEnrichments = plan.businessEnrichments.filter {
-            it.visibleFieldSummaryLabels().isNotEmpty()
-        }
         if (eligibleBusinessEnrichments.isNotEmpty()) {
             CloudSuiteToolRow(
                 icon = Icons.Default.Storefront,

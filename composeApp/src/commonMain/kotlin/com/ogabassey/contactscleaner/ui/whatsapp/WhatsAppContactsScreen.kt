@@ -73,11 +73,14 @@ fun WhatsAppContactsScreen(
 
     LaunchedEffect(showPaywall) {
         if (showPaywall) {
+            showExportMenu = false
+            showExportDialog = false
             showSaveNamesConfirmDialog = false
             showNicknameUpgradeDialog = false
             showBusinessEnrichmentDialog = false
             showCategoryLabelsDialog = false
             showDeadNumbersDialog = false
+            viewModel.clearExportData()
             viewModel.consumeShowPaywall()
             onNavigateToPaywall()
         }
@@ -300,7 +303,10 @@ fun WhatsAppContactsScreen(
         )
     }
 
-    if (showBusinessEnrichmentDialog && currentSuitePlan != null && currentSuitePlan.businessEnrichments.isNotEmpty()) {
+    if (showBusinessEnrichmentDialog &&
+        currentSuitePlan != null &&
+        currentSuitePlan.businessEnrichments.any { it.visibleFieldSummaryLabels().isNotEmpty() }
+    ) {
         BusinessEnrichmentReviewDialog(
             enrichments = currentSuitePlan.businessEnrichments,
             onDismiss = { showBusinessEnrichmentDialog = false },

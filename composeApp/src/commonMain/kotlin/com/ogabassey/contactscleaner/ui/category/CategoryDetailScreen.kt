@@ -60,6 +60,14 @@ import org.koin.compose.viewmodel.koinViewModel
  */
 private fun Contact.getTargetId(): String = if (isIOS) platform_uid ?: id.toString() else id.toString()
 
+private fun stripDuplicateGroupTypePrefix(groupKey: String): String = when {
+    groupKey.startsWith("NUMBER_MATCH|") -> groupKey.removePrefix("NUMBER_MATCH|")
+    groupKey.startsWith("EMAIL_MATCH|") -> groupKey.removePrefix("EMAIL_MATCH|")
+    groupKey.startsWith("NAME_MATCH|") -> groupKey.removePrefix("NAME_MATCH|")
+    groupKey.startsWith("SIMILAR_NAME_MATCH|") -> groupKey.removePrefix("SIMILAR_NAME_MATCH|")
+    else -> groupKey
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoryDetailScreen(
@@ -589,8 +597,11 @@ fun CategoryDetailScreen(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 // Group key display
+                val displaySelectedGroupKey = remember(selectedGroupKey) {
+                    selectedGroupKey?.let(::stripDuplicateGroupTypePrefix).orEmpty()
+                }
                 Text(
-                    "Matching: $selectedGroupKey",
+                    "Matching: $displaySelectedGroupKey",
                     style = MaterialTheme.typography.bodyMedium,
                     color = accentColor,
                     fontWeight = FontWeight.Medium
@@ -1394,6 +1405,9 @@ private fun DuplicateGroupItem(
     accentColor: Color,
     onGroupClick: (DuplicateGroupSummary) -> Unit
 ) {
+    val displayGroupKey = remember(group.groupKey) {
+        stripDuplicateGroupTypePrefix(group.groupKey)
+    }
     // 2026 Fix: Removed redundant AnimatedVisibility(visible = true)
     // Animation is handled by LazyColumn's item appearance
     Row(
@@ -1402,7 +1416,7 @@ private fun DuplicateGroupItem(
             .glassy(radius = 16.dp)
             .clickable(role = Role.Button) { onGroupClick(group) }
             .semantics(mergeDescendants = true) {
-                contentDescription = "Group ${group.groupKey}, ${group.count} contacts. ${group.previewNames}"
+                contentDescription = "Group $displayGroupKey, ${group.count} contacts. ${group.previewNames}"
             }
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1422,7 +1436,7 @@ private fun DuplicateGroupItem(
         Spacer(modifier = Modifier.width(16.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                group.groupKey,
+                displayGroupKey,
                 color = TextHigh,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,

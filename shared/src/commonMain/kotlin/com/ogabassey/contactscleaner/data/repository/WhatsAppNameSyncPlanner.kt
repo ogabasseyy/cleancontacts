@@ -5,7 +5,9 @@ import com.ogabassey.contactscleaner.data.db.entity.LocalContact
 import com.ogabassey.contactscleaner.domain.model.AccountGroupSummary
 import com.ogabassey.contactscleaner.domain.model.Contact
 import com.ogabassey.contactscleaner.platform.CommonPhoneNumberEngine
+import com.ogabassey.contactscleaner.util.decodeRawContactList
 import com.ogabassey.contactscleaner.util.extractDigits
+import com.ogabassey.contactscleaner.util.stripPostDialOrExtension
 
 data class TargetContactAccount(
     val accountType: String?,
@@ -191,74 +193,19 @@ object WhatsAppNameSyncPlanner {
     }
 
     /**
-     * Splits [rawNumbers] into distinct phone number entries.
-     * - When newline-encoded (`'\n' in rawNumbers`), splits strictly on `'\n'` so commas inside
-     *   individual phone numbers are preserved as DTMF dialer pauses.
-     * - For legacy comma-separated strings without `'\n'`, keeps `< 7`-digit, `#`/`*`, or
-     *   unspaced `<= 7`-digit non-`+` dial-pause/PIN suffixes attached to the preceding number
-     *   (so `"+1 (202) 555-0146,8887777"` and `"+1 (202) 555-0146,102#"` remain single numbers).
+     * Splits [rawNumbers] into distinct phone number entries using the shared
+     * [decodeRawContactList] decoder across newline-encoded and legacy comma-encoded strings.
      */
     internal fun splitRawNumbers(rawNumbers: String): List<String> {
-        if (rawNumbers.isBlank()) return emptyList()
-        if ('\n' in rawNumbers) {
-            return rawNumbers
-                .split('\n')
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-        }
-
-        val rawSegments = rawNumbers.split(',')
-        if (rawSegments.size <= 1) {
-            val single = rawNumbers.trim()
-            return if (single.isNotEmpty()) listOf(single) else emptyList()
-        }
-
-        val result = ArrayList<String>(rawSegments.size)
-        for (segment in rawSegments) {
-            val trimmed = segment.trim()
-            if (result.isEmpty()) {
-                if (trimmed.isNotEmpty()) {
-                    result.add(trimmed)
-                }
-                continue
-            }
-
-            val prevHasDialableNumber = extractNetworkDialablePortion(result.last()).extractDigits().length >= 7
-            if (trimmed.isEmpty()) {
-                if (prevHasDialableNumber) {
-                    result[result.lastIndex] = "${result.last()},"
-                }
-                continue
-            }
-
-            val digits = trimmed.extractDigits()
-            val hasLeadingWhitespace = segment.isNotEmpty() && segment[0].isWhitespace()
-            val isDialPauseSuffix = prevHasDialableNumber && (
-                digits.length < 7 ||
-                    '#' in trimmed ||
-                    '*' in trimmed ||
-                    (!hasLeadingWhitespace && !trimmed.startsWith('+') && !trimmed.startsWith("00") && digits.length <= 7)
-                )
-
-            if (isDialPauseSuffix) {
-                result[result.lastIndex] = "${result.last()},$segment".trim()
-            } else {
-                result.add(trimmed)
-            }
-        }
-        return result
+        return rawNumbers.decodeRawContactList()
     }
 
     /**
-     * Strips any post-connect DTMF pause/wait extension or conference PIN suffix
-     * (after `,` or `;`) once a single phone number entry has been isolated.
+     * Strips any post-connect DTMF pause/wait/extension suffix (`,102#`, `;102`, `ext. 102`, `x102`)
+     * once a single phone number entry has been isolated.
      */
     internal fun extractNetworkDialablePortion(singleRawNumber: String): String {
-        val trimmed = singleRawNumber.trim()
-        val pauseIndex = trimmed.indexOfFirst { it == ',' || it == ';' }
-        if (pauseIndex <= 0) return trimmed
-        val prefix = trimmed.substring(0, pauseIndex).trim()
-        return if (prefix.extractDigits().length >= 7) prefix else trimmed
+        return singleRawNumber.stripPostDialOrExtension().trim()
     }
 
     internal fun resolveEffectiveRegion(local: LocalContact, defaultRegion: String): String {
@@ -275,12 +222,12 @@ object WhatsAppNameSyncPlanner {
         val keys = LinkedHashSet<String>()
         val effectiveRegion = resolveEffectiveRegion(local, defaultRegion)
         if (!local.normalizedNumber.isNullOrBlank()) {
-            addRegionAwareNumberKeys(local.normalizedNumber, effectiveRegion, keys)
+            addRegionAwareNumberKeys(local.normalizedNumber, effectiveRegion, defaultRegion, keys)
         }
         if (local.rawNumbers.isNotBlank()) {
             val parts = splitRawNumbers(local.rawNumbers)
             for (part in parts) {
-                addRegionAwareNumberKeys(part, effectiveRegion, keys)
+                addRegionAwareNumberKeys(part, effectiveRegion, defaultRegion, keys)
             }
         }
         return keys
@@ -289,6 +236,7 @@ object WhatsAppNameSyncPlanner {
     internal fun addRegionAwareNumberKeys(
         rawNumber: String,
         effectiveRegion: String,
+        defaultRegion: String,
         out: MutableSet<String>
     ) {
         val dialable = extractNetworkDialablePortion(rawNumber)
@@ -305,7 +253,26 @@ object WhatsAppNameSyncPlanner {
             }
         }
 
-        val normalized = CommonPhoneNumberEngine.normalizeToE164(dialable, effectiveRegion)
+        val cleanDefault = defaultRegion.trim().uppercase().ifEmpty { "US" }
+        val cleanEffective = effectiveRegion.trim().uppercase().ifEmpty { cleanDefault }
+
+        // If a foreign secondary format-issue number set detectedRegion (e.g. "GB") on a multi-number
+        // contact whose primary number is a valid unflagged local number in defaultRegion (e.g. "202-555-0146" on "US"),
+        // prefer defaultRegion first so foreign calling-code/trunk fallbacks do not hijack the local primary number;
+        // otherwise try effectiveRegion first and fall back to defaultRegion when effectiveRegion fails to produce '+'.
+        val preferDefaultForUnflaggedLocal = !dialable.startsWith('+') &&
+            cleanEffective != cleanDefault &&
+            cleanDefault != "ZZ" &&
+            CommonPhoneNumberEngine.isValidNumber(dialable, cleanDefault) &&
+            CommonPhoneNumberEngine.analyzeFormatIssue(dialable, cleanDefault) == null
+
+        val firstRegion = if (preferDefaultForUnflaggedLocal) cleanDefault else cleanEffective
+        val secondRegion = if (preferDefaultForUnflaggedLocal) cleanEffective else cleanDefault
+
+        var normalized = CommonPhoneNumberEngine.normalizeToE164(dialable, firstRegion)
+        if (!normalized.startsWith("+") && firstRegion != secondRegion && secondRegion != "ZZ") {
+            normalized = CommonPhoneNumberEngine.normalizeToE164(dialable, secondRegion)
+        }
         if (normalized.startsWith("+")) {
             val e164Digits = normalized.extractDigits()
             if (e164Digits.length in 7..15) {
@@ -324,7 +291,7 @@ object WhatsAppNameSyncPlanner {
                 if (subscriber.length in 7..11) {
                     out.add("nat:$subscriber")
                 }
-            } else if (!CommonPhoneNumberEngine.isNanpRegion(effectiveRegion) && digits.length == 10) {
+            } else if (!CommonPhoneNumberEngine.isNanpRegion(cleanEffective) && digits.length == 10) {
                 out.add("nat:$digits")
             }
         }

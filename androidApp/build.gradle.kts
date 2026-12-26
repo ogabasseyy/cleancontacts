@@ -19,13 +19,21 @@ if (localPropertiesFile.exists()) {
 
 
 
-val revenueCatApiKey = localProperties.getProperty("REVENUECAT_API_KEY")
-    ?: System.getenv("REVENUECAT_API_KEY")
-    ?: ""
+fun readConfigProperty(name: String): String? =
+    localProperties.getProperty(name)?.trim()?.removeSurrounding("\"")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(name)?.trim()?.removeSurrounding("\"")?.trim()?.takeIf { it.isNotEmpty() }
+
+val revenueCatApiKey = (
+    readConfigProperty("REVENUECAT_ANDROID_API_KEY")?.takeIf { !it.startsWith("appl_") }
+        ?: readConfigProperty("REVENUECAT_API_KEY")?.takeIf { !it.startsWith("appl_") }
+        ?: ""
+)
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
 
 val releaseChannel = ((project.findProperty("releaseChannel") as? String)
-    ?: localProperties.getProperty("RELEASE_CHANNEL")
-    ?: System.getenv("RELEASE_CHANNEL")
+    ?.trim()?.removeSurrounding("\"")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: readConfigProperty("RELEASE_CHANNEL")
     ?: "beta")
     .trim()
     .lowercase()
@@ -64,14 +72,10 @@ android {
     }
 
     // 2026 Best Practice: Signing from local.properties (dev) or env vars (CI)
-    val releaseStoreFile = localProperties.getProperty("RELEASE_STORE_FILE")
-        ?: System.getenv("RELEASE_STORE_FILE")
-    val releaseStorePassword = localProperties.getProperty("RELEASE_STORE_PASSWORD")
-        ?: System.getenv("RELEASE_STORE_PASSWORD")
-    val releaseKeyAlias = localProperties.getProperty("RELEASE_KEY_ALIAS")
-        ?: System.getenv("RELEASE_KEY_ALIAS")
-    val releaseKeyPassword = localProperties.getProperty("RELEASE_KEY_PASSWORD")
-        ?: System.getenv("RELEASE_KEY_PASSWORD")
+    val releaseStoreFile = readConfigProperty("RELEASE_STORE_FILE")
+    val releaseStorePassword = readConfigProperty("RELEASE_STORE_PASSWORD")
+    val releaseKeyAlias = readConfigProperty("RELEASE_KEY_ALIAS")
+    val releaseKeyPassword = readConfigProperty("RELEASE_KEY_PASSWORD")
 
     if (releaseStoreFile != null && releaseStorePassword != null
         && releaseKeyAlias != null && releaseKeyPassword != null) {

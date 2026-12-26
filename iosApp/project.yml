@@ -46,6 +46,9 @@ targets:
       - name: Compile Kotlin Framework
         script: |
           set -e
+          if [ -x "$SRCROOT/../.gradle/cloud-jdk/Contents/Home/bin/java" ]; then
+            JAVA_HOME="$SRCROOT/../.gradle/cloud-jdk/Contents/Home"
+          fi
           if [ -z "${JAVA_HOME:-}" ] || [ ! -d "$JAVA_HOME" ]; then
             JAVA_HOME=""
             if [ -x /usr/libexec/java_home ]; then
@@ -71,7 +74,7 @@ targets:
             *) export KOTLIN_FRAMEWORK_BUILD_TYPE=debug ;;
           esac
           cd "$SRCROOT/.."
-          ./gradlew :composeApp:embedAndSignAppleFrameworkForXcode
+          sh iosApp/ci_scripts/build-framework.sh
         basedOnDependencyAnalysis: false
     dependencies:
        - framework: ../composeApp/build/xcode-frameworks/composeApp.framework

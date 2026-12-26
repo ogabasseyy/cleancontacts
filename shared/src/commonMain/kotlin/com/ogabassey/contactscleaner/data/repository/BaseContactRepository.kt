@@ -25,11 +25,14 @@ import com.ogabassey.contactscleaner.domain.repository.BackupRepository
 import com.ogabassey.contactscleaner.domain.repository.ContactRepository
 import com.ogabassey.contactscleaner.domain.repository.UsageRepository
 import com.ogabassey.contactscleaner.platform.Logger
-import com.ogabassey.contactscleaner.util.splitAndFilterNotBlank
+import com.ogabassey.contactscleaner.util.decodeRawContactList
+import com.ogabassey.contactscleaner.util.encodeRawContactList
+import com.ogabassey.contactscleaner.util.hasDialPauseOrExtension
 import kotlin.time.Clock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -62,8 +65,6 @@ abstract class BaseContactRepository(
         internal const val MAX_RAW_LIST_LENGTH = 10000
         private const val WHATSAPP_NUMBER_BATCH_SIZE = 1000
         private const val WHATSAPP_APPLY_BATCH_SIZE = 500
-        private val EXTENSION_MARKER_REGEX =
-            Regex("""(?:^|[\s)\d.-])(?:ext\.?|x)\s*\d""", RegexOption.IGNORE_CASE)
         private val CONTACT_DISPLAY_COMPARATOR =
             compareBy<Contact> { it.name.isNullOrBlank() }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name ?: "" }
@@ -79,20 +80,10 @@ abstract class BaseContactRepository(
 
         /**
          * Returns true if the number contains a dial pause (`,`), wait (`;`),
-         * post-dial `#` extension (after index 0), or alphabetic extension (`ext` / `x` + digits).
+         * post-dial `#` extension (after index 0), or alphabetic extension (`ext` / `extension` / `x` + digits).
          */
-        fun hasDialPauseOrExtension(number: String): Boolean {
-            if (number.isEmpty()) return false
-            var hasAsciiLetter = false
-            for (i in number.indices) {
-                when (number[i]) {
-                    ',', ';' -> return true
-                    '#' -> if (i > 0) return true
-                    in 'a'..'z', in 'A'..'Z' -> hasAsciiLetter = true
-                }
-            }
-            return hasAsciiLetter && EXTENSION_MARKER_REGEX.containsMatchIn(number)
-        }
+        fun hasDialPauseOrExtension(number: String): Boolean =
+            number.hasDialPauseOrExtension()
 
         /** Returns true if the number is a candidate for format normalization. */
         fun isNormalizable(number: String): Boolean {
@@ -104,61 +95,14 @@ abstract class BaseContactRepository(
             return !hasDialPauseOrExtension(trimmed)
         }
 
-        internal fun encodeRawList(items: List<String>): String {
-            if (items.isEmpty()) return ""
-            val nonBlank = items.filter { it.isNotBlank() }
-            if (nonBlank.isEmpty()) return ""
-            if (nonBlank.size == 1) {
-                val single = nonBlank[0]
-                return if (',' in single) "$single\n" else single
-            }
-            return nonBlank.joinToString("\n")
-        }
+        internal fun encodeRawList(items: List<String>): String =
+            encodeRawContactList(items)
 
-        internal fun decodeRawNumbers(raw: String): List<String> {
-            if (raw.isBlank()) return emptyList()
-            if ('\n' in raw) {
-                return raw.splitAndFilterNotBlank('\n')
-            }
-            if (',' !in raw) {
-                return listOf(raw)
-            }
-            val parts = raw.split(',')
-            val result = ArrayList<String>(parts.size)
-            var pendingCommas = 0
-            for (part in parts) {
-                if (part.isBlank()) {
-                    if (result.isNotEmpty()) {
-                        pendingCommas++
-                    }
-                    continue
-                }
-                val trimmed = part.trim()
-                val digitCount = trimmed.count { it.isDigit() }
-                val prevDigits = if (result.isNotEmpty()) result.last().count { it.isDigit() } else 0
-                val isDialPauseSuffix = result.isNotEmpty() &&
-                    prevDigits >= 7 &&
-                    !trimmed.startsWith('+') &&
-                    (digitCount < 7 || '#' in trimmed || '*' in trimmed)
-                if (isDialPauseSuffix) {
-                    val separator = if (pendingCommas <= 1) "," else ",".repeat(pendingCommas)
-                    result[result.lastIndex] = result.last() + separator + part
-                } else {
-                    result.add(part)
-                }
-                pendingCommas = 1
-            }
-            return result
-        }
+        internal fun decodeRawNumbers(raw: String): List<String> =
+            raw.decodeRawContactList()
 
-        internal fun decodeRawEmails(raw: String): List<String> {
-            if (raw.isBlank()) return emptyList()
-            return if ('\n' in raw) {
-                raw.splitAndFilterNotBlank('\n')
-            } else {
-                raw.splitAndFilterNotBlank(',')
-            }
-        }
+        internal fun decodeRawEmails(raw: String): List<String> =
+            raw.decodeRawContactList()
     }
 
     protected open val logTag: String = "ContactRepository"
@@ -200,6 +144,39 @@ abstract class BaseContactRepository(
             throw e
         } catch (e: Exception) {
             Logger.w(logTag, "Backup failed after successful $actionType operation: ${e.message}")
+        }
+    }
+
+    protected suspend fun recordWriteAheadBackup(
+        contacts: List<Contact>,
+        actionType: String,
+        description: String
+    ): Int? {
+        if (contacts.isEmpty()) return null
+
+        return try {
+            backupRepository.performBackupReturningId(
+                contacts = contacts,
+                actionType = actionType,
+                description = description
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.w(logTag, "Write-ahead backup failed before $actionType operation: ${e.message}")
+            null
+        }
+    }
+
+    protected suspend fun rollbackWriteAheadBackup(snapshotId: Int?) {
+        if (snapshotId != null) {
+            withContext(NonCancellable) {
+                try {
+                    backupRepository.clearLastSnapshot(snapshotId)
+                } catch (e: Exception) {
+                    Logger.w(logTag, "Failed to clear rolled-back write-ahead snapshot $snapshotId: ${e.message}")
+                }
+            }
         }
     }
 

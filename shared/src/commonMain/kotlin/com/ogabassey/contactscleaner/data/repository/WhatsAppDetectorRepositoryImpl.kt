@@ -252,15 +252,15 @@ class WhatsAppDetectorRepositoryImpl(
 
                 val now = Clock.System.now().toEpochMilliseconds()
 
-                // Merge non-expired USync accuracy entries not already in fresh session chat numbers
-                // so a 24h background chat sync does not wipe USync hasWhatsApp verifications.
+                // Merge non-expired USync accuracy entries:
+                // 1. Preserve fresh entries not present in Baileys /contacts.
+                // 2. Preserve fresh USync deactivation entries (hasWhatsApp == false) even if
+                //    Baileys /contacts still lists an old historical chat JID for those digits.
                 for (existing in cacheDao.getAllEntries()) {
                     val digits = existing.normalizedNumber
-                    if (digits.isNotEmpty() &&
-                        digits !in freshEntriesByDigits &&
-                        existing.lastSynced > 0L &&
+                    val isFresh = existing.lastSynced > 0L &&
                         now - existing.lastSynced < CACHE_VALIDITY_MILLIS
-                    ) {
+                    if (digits.isNotEmpty() && isFresh && (!existing.hasWhatsApp || digits !in freshEntriesByDigits)) {
                         freshEntriesByDigits[digits] = existing
                     }
                 }
@@ -386,6 +386,7 @@ class WhatsAppDetectorRepositoryImpl(
         val dao = cacheDao ?: return@withContext
         syncMutex.withLock {
             val now = Clock.System.now().toEpochMilliseconds()
+            val existingEntries = dao.getAllEntries()
             val existingBusinessNumbers = dao.getBusinessNumbers().toSet()
             val normalizedResults = LinkedHashMap<String, Boolean>()
             for ((number, hasWhatsApp) in results) {
@@ -394,14 +395,34 @@ class WhatsAppDetectorRepositoryImpl(
                     normalizedResults[normalizedNumber] = hasWhatsApp
                 }
             }
-            val entries = normalizedResults.map { (number, hasWhatsApp) ->
-                WhatsAppCacheEntry(
+
+            // Retain non-expired session entries (such as unsaved WhatsApp business/personal chats)
+            // whose numbers were not part of the audited local address-book phone numbers.
+            val mergedByDigits = LinkedHashMap<String, WhatsAppCacheEntry>(
+                existingEntries.size + normalizedResults.size
+            )
+            for (existing in existingEntries) {
+                val digits = existing.normalizedNumber
+                if (digits.isNotEmpty() &&
+                    digits !in normalizedResults &&
+                    existing.lastSynced > 0L &&
+                    now - existing.lastSynced < CACHE_VALIDITY_MILLIS
+                ) {
+                    mergedByDigits[digits] = existing
+                }
+            }
+
+            for ((number, hasWhatsApp) in normalizedResults) {
+                val existing = mergedByDigits[number]
+                mergedByDigits[number] = WhatsAppCacheEntry(
                     normalizedNumber = number,
                     hasWhatsApp = hasWhatsApp,
-                    isBusiness = hasWhatsApp && number in existingBusinessNumbers,
+                    isBusiness = hasWhatsApp && (existing?.isBusiness == true || number in existingBusinessNumbers),
                     lastSynced = now
                 )
             }
+
+            val entries = mergedByDigits.values.toList()
             val businessCount = entries.count { it.hasWhatsApp && it.isBusiness }
             val personalCount = entries.count { it.hasWhatsApp && !it.isBusiness }
             val meta = WhatsAppCacheMeta(
@@ -447,7 +468,9 @@ class WhatsAppDetectorRepositoryImpl(
             val entries = mergedByDigits.values.toList()
             val businessCount = entries.count { it.hasWhatsApp && it.isBusiness }
             val personalCount = entries.count { it.hasWhatsApp && !it.isBusiness }
-            val preservedLastFullSync = existingMeta?.lastFullSync?.takeIf { it > 0L } ?: now
+            val preservedLastFullSync = existingMeta?.lastFullSync
+                ?.takeIf { it > 0L && now - it < CACHE_VALIDITY_MILLIS }
+                ?: now
             val meta = WhatsAppCacheMeta(
                 key = "sync_status",
                 lastFullSync = preservedLastFullSync,

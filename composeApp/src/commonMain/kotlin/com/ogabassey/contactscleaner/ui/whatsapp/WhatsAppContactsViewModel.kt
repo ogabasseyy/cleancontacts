@@ -10,6 +10,7 @@ import com.ogabassey.contactscleaner.data.db.dao.IgnoredContactDao
 import com.ogabassey.contactscleaner.data.repository.WhatsAppCloudSuitePlanner
 import com.ogabassey.contactscleaner.data.repository.WhatsAppNameSyncPlan
 import com.ogabassey.contactscleaner.data.repository.WhatsAppNameSyncPlanner
+import com.ogabassey.contactscleaner.domain.model.BusinessCategoryLabelAssignment
 import com.ogabassey.contactscleaner.domain.model.WhatsAppCloudSuitePlan
 import com.ogabassey.contactscleaner.domain.repository.BillingRepository
 import com.ogabassey.contactscleaner.domain.repository.ContactRepository
@@ -39,6 +40,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.koin.core.component.KoinComponent
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 /**
  * State for WhatsApp contacts screen.
@@ -184,16 +187,50 @@ class WhatsAppContactsViewModel private constructor(
     private val appliedCategoryLabels = HashSet<String>()
     private var loadedPersistenceScope: String? = null
     private val mutationMutex = Mutex()
+    @OptIn(ExperimentalAtomicApi::class)
+    private val userMutationClaimed = AtomicBoolean(false)
     private var businessDetectionJob: Job? = null
     private var exportJob: Job? = null
 
     private val activeContactRepository: ContactRepository?
         get() = repositoryOverride ?: live?.contactRepository
 
-    private val isMutationBusy: Boolean
-        get() = mutationMutex.isLocked ||
+    @OptIn(ExperimentalAtomicApi::class)
+    private val isUserMutationActive: Boolean
+        get() = userMutationClaimed.load() ||
             _saveNamesState.value is SaveWhatsAppNamesState.Saving ||
             _cloudSuiteActionState.value is CloudSuiteActionState.Running
+
+    @OptIn(ExperimentalAtomicApi::class)
+    private fun launchUserMutation(block: suspend () -> Unit) {
+        if (isUserMutationActive || !userMutationClaimed.compareAndSet(false, true)) return
+        try {
+            viewModelScope.launch {
+                try {
+                    mutationMutex.withLock {
+                        block()
+                    }
+                } finally {
+                    userMutationClaimed.store(false)
+                }
+            }
+        } catch (t: Throwable) {
+            userMutationClaimed.store(false)
+            throw t
+        }
+    }
+
+    private fun canonicalPhoneDigits(phone: String?): String? {
+        return phone
+            ?.substringBefore('@')
+            ?.substringBefore(':')
+            ?.filter { it.isDigit() }
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun categoryAssignmentKey(assignment: BusinessCategoryLabelAssignment): String {
+        return "${assignment.contactId}|${assignment.categoryLabel}"
+    }
 
     fun consumeShowPaywall() {
         _showPaywall.value = false
@@ -225,9 +262,9 @@ class WhatsAppContactsViewModel private constructor(
 
     private fun activePersistenceScope(): String {
         val settings = live?.settings ?: return "guest"
-        val linkedDigits = settings.getStringOrNull(WhatsAppLinkViewModel.KEY_LINKED_PHONE)
-            ?.filter { it.isDigit() }
-            ?.takeIf { it.isNotEmpty() }
+        val linkedDigits = canonicalPhoneDigits(
+            settings.getStringOrNull(WhatsAppLinkViewModel.KEY_LINKED_PHONE)
+        )
         val devId = settings.getStringOrNull(KEY_DEVICE_ID)
             ?.takeIf { it.isNotEmpty() }
             ?: "default"
@@ -252,7 +289,7 @@ class WhatsAppContactsViewModel private constructor(
         if (!persistedLabels.isNullOrBlank()) {
             persistedLabels.split('\n')
                 .map { it.trim() }
-                .filter { it.isNotEmpty() }
+                .filter { it.contains('|') }
                 .forEach { appliedCategoryLabels.add(it) }
         }
     }
@@ -299,9 +336,9 @@ class WhatsAppContactsViewModel private constructor(
         if (!koinRegion.isNullOrEmpty()) {
             return koinRegion
         }
-        val linkedDigits = source.settings.getStringOrNull(WhatsAppLinkViewModel.KEY_LINKED_PHONE)
-            ?.filter { it.isDigit() }
-            ?.takeIf { it.isNotEmpty() }
+        val linkedDigits = canonicalPhoneDigits(
+            source.settings.getStringOrNull(WhatsAppLinkViewModel.KEY_LINKED_PHONE)
+        )
         if (linkedDigits != null) {
             val inferred = CommonPhoneNumberEngine.getRegionCode("+$linkedDigits", "ZZ")
             if (inferred.isNotBlank() && inferred != "ZZ") {
@@ -355,14 +392,11 @@ class WhatsAppContactsViewModel private constructor(
                     return@launch
                 }
 
-                status.phoneNumber
-                    ?.filter { it.isDigit() }
-                    ?.takeIf { it.isNotEmpty() }
-                    ?.let { digits ->
-                        if (source.settings.getStringOrNull(WhatsAppLinkViewModel.KEY_LINKED_PHONE).isNullOrBlank()) {
-                            source.settings.putString(WhatsAppLinkViewModel.KEY_LINKED_PHONE, digits)
-                        }
+                canonicalPhoneDigits(status.phoneNumber)?.let { digits ->
+                    if (canonicalPhoneDigits(source.settings.getStringOrNull(WhatsAppLinkViewModel.KEY_LINKED_PHONE)) == null) {
+                        source.settings.putString(WhatsAppLinkViewModel.KEY_LINKED_PHONE, digits)
                     }
+                }
 
                 // Fetch ALL pages instead of truncating at the first 500 contacts
                 val response = source.api.getAllContacts(deviceId)
@@ -403,7 +437,7 @@ class WhatsAppContactsViewModel private constructor(
         syncAppliedItemsFromSettings()
         if (appliedEnrichmentContactIds.isEmpty() && appliedCategoryLabels.isEmpty()) return plan
         val filteredEnrichments = plan.businessEnrichments.filterNot { it.contactId in appliedEnrichmentContactIds }
-        val filteredLabels = plan.categoryLabels.filterNot { it.categoryLabel in appliedCategoryLabels }
+        val filteredLabels = plan.categoryLabels.filterNot { categoryAssignmentKey(it) in appliedCategoryLabels }
         return plan.copy(
             businessEnrichments = filteredEnrichments,
             categoryLabels = filteredLabels
@@ -463,7 +497,7 @@ class WhatsAppContactsViewModel private constructor(
      * Save unsaved WhatsApp numbers and rename phone-number-only contacts using their WhatsApp names.
      */
     fun saveWhatsAppNamesToDeviceContacts() {
-        if (isMutationBusy) return
+        if (isUserMutationActive) return
         val repository = activeContactRepository ?: run {
             _saveNamesState.value = SaveWhatsAppNamesState.Error("Contact saving is unavailable")
             return
@@ -471,70 +505,68 @@ class WhatsAppContactsViewModel private constructor(
         val initialLoaded = _state.value as? WhatsAppContactsState.Loaded ?: return
         if ((initialLoaded.nameSyncPlan?.totalActionableCount ?: 0) == 0) return
 
-        viewModelScope.launch {
-            mutationMutex.withLock {
-                val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return@withLock
-                val plan = loaded.nameSyncPlan ?: return@withLock
-                if (plan.totalActionableCount == 0) return@withLock
+        launchUserMutation {
+            val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return@launchUserMutation
+            val plan = loaded.nameSyncPlan ?: return@launchUserMutation
+            if (plan.totalActionableCount == 0) return@launchUserMutation
 
-                runWithPremiumGate {
-                    _saveNamesState.value = SaveWhatsAppNamesState.Saving(
-                        "Saving ${plan.totalActionableCount} WhatsApp contact names..."
-                    )
-                    try {
-                        var savedNew = 0
-                        var renamedExisting = 0
+            runWithPremiumGate {
+                _saveNamesState.value = SaveWhatsAppNamesState.Saving(
+                    "Saving ${plan.totalActionableCount} WhatsApp contact names..."
+                )
+                try {
+                    var savedNew = 0
+                    var renamedExisting = 0
 
-                        if (plan.newContactsToSave.isNotEmpty()) {
-                            _saveNamesState.value = SaveWhatsAppNamesState.Saving(
-                                "Adding ${plan.newCount} unsaved WhatsApp contacts..."
-                            )
-                            val inserted = repository.saveContacts(plan.newContactsToSave)
-                            if (!inserted) {
-                                _saveNamesState.value = SaveWhatsAppNamesState.Error(
-                                    "Could not save new contacts. Please ensure Contacts write permission is granted."
-                                )
-                                return@runWithPremiumGate false
-                            }
-                            savedNew = plan.newCount
-                        }
-
-                        if (plan.existingContactsToRename.isNotEmpty()) {
-                            _saveNamesState.value = SaveWhatsAppNamesState.Saving(
-                                "Updating ${plan.renameCount} number-only contacts with WhatsApp names..."
-                            )
-                            val updated = repository.updateContactDisplayNames(plan.existingContactsToRename)
-                            if (!updated) {
-                                if (savedNew > 0) {
-                                    refreshPlansAfterMutation(loaded.contacts)
-                                    _saveNamesState.value = SaveWhatsAppNamesState.Error(
-                                        "Saved $savedNew new contacts, but could not rename existing number-only contacts."
-                                    )
-                                    return@runWithPremiumGate true
-                                }
-                                _saveNamesState.value = SaveWhatsAppNamesState.Error(
-                                    "Could not update existing number-only contacts. Please check Contacts permission."
-                                )
-                                return@runWithPremiumGate false
-                            }
-                            renamedExisting = plan.renameCount
-                        }
-
-                        refreshPlansAfterMutation(loaded.contacts)
-
-                        _saveNamesState.value = SaveWhatsAppNamesState.Success(
-                            savedNewCount = savedNew,
-                            renamedExistingCount = renamedExisting
+                    if (plan.newContactsToSave.isNotEmpty()) {
+                        _saveNamesState.value = SaveWhatsAppNamesState.Saving(
+                            "Adding ${plan.newCount} unsaved WhatsApp contacts..."
                         )
-                        true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        _saveNamesState.value = SaveWhatsAppNamesState.Error(
-                            e.message ?: "Failed to save WhatsApp contact names"
-                        )
-                        false
+                        val inserted = repository.saveContacts(plan.newContactsToSave)
+                        if (!inserted) {
+                            _saveNamesState.value = SaveWhatsAppNamesState.Error(
+                                "Could not save new contacts. Please ensure Contacts write permission is granted."
+                            )
+                            return@runWithPremiumGate false
+                        }
+                        savedNew = plan.newCount
                     }
+
+                    if (plan.existingContactsToRename.isNotEmpty()) {
+                        _saveNamesState.value = SaveWhatsAppNamesState.Saving(
+                            "Updating ${plan.renameCount} number-only contacts with WhatsApp names..."
+                        )
+                        val updated = repository.updateContactDisplayNames(plan.existingContactsToRename)
+                        if (!updated) {
+                            if (savedNew > 0) {
+                                refreshPlansAfterMutation(loaded.contacts)
+                                _saveNamesState.value = SaveWhatsAppNamesState.Error(
+                                    "Saved $savedNew new contacts, but could not rename existing number-only contacts."
+                                )
+                                return@runWithPremiumGate true
+                            }
+                            _saveNamesState.value = SaveWhatsAppNamesState.Error(
+                                "Could not update existing number-only contacts. Please check Contacts permission."
+                            )
+                            return@runWithPremiumGate false
+                        }
+                        renamedExisting = plan.renameCount
+                    }
+
+                    refreshPlansAfterMutation(loaded.contacts)
+
+                    _saveNamesState.value = SaveWhatsAppNamesState.Success(
+                        savedNewCount = savedNew,
+                        renamedExistingCount = renamedExisting
+                    )
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _saveNamesState.value = SaveWhatsAppNamesState.Error(
+                        e.message ?: "Failed to save WhatsApp contact names"
+                    )
+                    false
                 }
             }
         }
@@ -552,7 +584,7 @@ class WhatsAppContactsViewModel private constructor(
      * Tool 1: Replace selected placeholder / nickname contact names with official WhatsApp names.
      */
     fun applyNicknameUpgrades(selectedContactIds: Set<Long>) {
-        if (selectedContactIds.isEmpty() || isMutationBusy) return
+        if (selectedContactIds.isEmpty() || isUserMutationActive) return
         val repository = activeContactRepository ?: run {
             _cloudSuiteActionState.value = CloudSuiteActionState.Error("Contact editing is unavailable")
             return
@@ -560,40 +592,38 @@ class WhatsAppContactsViewModel private constructor(
         val initialLoaded = _state.value as? WhatsAppContactsState.Loaded ?: return
         if (initialLoaded.cloudSuitePlan?.nicknameUpgrades.orEmpty().none { it.contactId in selectedContactIds }) return
 
-        viewModelScope.launch {
-            mutationMutex.withLock {
-                val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return@withLock
-                val candidates = loaded.cloudSuitePlan?.nicknameUpgrades.orEmpty()
-                    .filter { it.contactId in selectedContactIds }
-                if (candidates.isEmpty()) return@withLock
+        launchUserMutation {
+            val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return@launchUserMutation
+            val candidates = loaded.cloudSuitePlan?.nicknameUpgrades.orEmpty()
+                .filter { it.contactId in selectedContactIds }
+            if (candidates.isEmpty()) return@launchUserMutation
 
-                runWithPremiumGate {
-                    _cloudSuiteActionState.value = CloudSuiteActionState.Running(
-                        "Upgrading ${candidates.size} contact names from WhatsApp..."
-                    )
-                    try {
-                        val updates = candidates.associate { it.contactId to it.whatsAppName }
-                        val updated = repository.updateContactDisplayNames(updates)
-                        if (!updated) {
-                            _cloudSuiteActionState.value = CloudSuiteActionState.Error(
-                                "Could not update contact names. Please check Contacts write permission."
-                            )
-                            return@runWithPremiumGate false
-                        }
-                        refreshPlansAfterMutation(loaded.contacts)
-                        _cloudSuiteActionState.value = CloudSuiteActionState.Success(
-                            title = "Contact Names Upgraded!",
-                            summary = "Updated ${updates.size} contacts with official WhatsApp names. Undo anytime in History."
-                        )
-                        true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
+            runWithPremiumGate {
+                _cloudSuiteActionState.value = CloudSuiteActionState.Running(
+                    "Upgrading ${candidates.size} contact names from WhatsApp..."
+                )
+                try {
+                    val updates = candidates.associate { it.contactId to it.whatsAppName }
+                    val updated = repository.updateContactDisplayNames(updates)
+                    if (!updated) {
                         _cloudSuiteActionState.value = CloudSuiteActionState.Error(
-                            e.message ?: "Failed to upgrade contact names"
+                            "Could not update contact names. Please check Contacts write permission."
                         )
-                        false
+                        return@runWithPremiumGate false
                     }
+                    refreshPlansAfterMutation(loaded.contacts)
+                    _cloudSuiteActionState.value = CloudSuiteActionState.Success(
+                        title = "Contact Names Upgraded!",
+                        summary = "Updated ${updates.size} contacts with official WhatsApp names. Undo anytime in History."
+                    )
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _cloudSuiteActionState.value = CloudSuiteActionState.Error(
+                        e.message ?: "Failed to upgrade contact names"
+                    )
+                    false
                 }
             }
         }
@@ -603,7 +633,7 @@ class WhatsAppContactsViewModel private constructor(
      * Tool 2: Enrich selected contacts with WhatsApp Business profile details.
      */
     fun applyBusinessProfileEnrichments(selectedContactIds: Set<Long>) {
-        if (selectedContactIds.isEmpty() || isMutationBusy) return
+        if (selectedContactIds.isEmpty() || isUserMutationActive) return
         val repository = activeContactRepository ?: run {
             _cloudSuiteActionState.value = CloudSuiteActionState.Error("Contact enrichment is unavailable")
             return
@@ -611,44 +641,43 @@ class WhatsAppContactsViewModel private constructor(
         val initialLoaded = _state.value as? WhatsAppContactsState.Loaded ?: return
         if (initialLoaded.cloudSuitePlan?.businessEnrichments.orEmpty().none { it.contactId in selectedContactIds }) return
 
-        viewModelScope.launch {
-            mutationMutex.withLock {
-                val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return@withLock
-                val enrichments = loaded.cloudSuitePlan?.businessEnrichments.orEmpty()
-                    .filter { it.contactId in selectedContactIds }
-                if (enrichments.isEmpty()) return@withLock
+        launchUserMutation {
+            val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return@launchUserMutation
+            val enrichments = loaded.cloudSuitePlan?.businessEnrichments.orEmpty()
+                .filter { it.contactId in selectedContactIds }
+            if (enrichments.isEmpty()) return@launchUserMutation
 
-                runWithPremiumGate {
-                    _cloudSuiteActionState.value = CloudSuiteActionState.Running(
-                        "Enriching ${enrichments.size} business contacts..."
-                    )
-                    try {
-                        val enriched = repository.enrichContactsWithBusinessProfiles(enrichments)
-                        appliedEnrichmentContactIds.addAll(enrichments.map { it.contactId })
-                        persistAppliedEnrichments()
-                        refreshPlansAfterMutation(loaded.contacts)
+            runWithPremiumGate {
+                _cloudSuiteActionState.value = CloudSuiteActionState.Running(
+                    "Enriching ${enrichments.size} business contacts..."
+                )
+                try {
+                    val enriched = repository.enrichContactsWithBusinessProfiles(enrichments)
+                    // Only mark/persist enrichments AFTER repository write completes without throwing
+                    appliedEnrichmentContactIds.addAll(enrichments.map { it.contactId })
+                    persistAppliedEnrichments()
+                    refreshPlansAfterMutation(loaded.contacts)
 
-                        if (!enriched) {
-                            _cloudSuiteActionState.value = CloudSuiteActionState.Success(
-                                title = "Business Details Up to Date",
-                                summary = "Selected contacts already have these business details"
-                            )
-                            return@runWithPremiumGate false
-                        }
-
+                    if (!enriched) {
                         _cloudSuiteActionState.value = CloudSuiteActionState.Success(
-                            title = "Business Profiles Enriched!",
-                            summary = "Populated missing business details (company, category, email, website, or address) on ${enrichments.size} contacts."
+                            title = "Business Details Up to Date",
+                            summary = "Selected contacts already have these business details"
                         )
-                        true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        _cloudSuiteActionState.value = CloudSuiteActionState.Error(
-                            e.message ?: "Failed to enrich business profiles"
-                        )
-                        false
+                        return@runWithPremiumGate false
                     }
+
+                    _cloudSuiteActionState.value = CloudSuiteActionState.Success(
+                        title = "Business Profiles Enriched!",
+                        summary = "Populated missing business details (company, category, email, website, or address) on ${enrichments.size} contacts."
+                    )
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _cloudSuiteActionState.value = CloudSuiteActionState.Error(
+                        e.message ?: "Failed to enrich business profiles"
+                    )
+                    false
                 }
             }
         }
@@ -658,7 +687,7 @@ class WhatsAppContactsViewModel private constructor(
      * Tool 3: Create and assign native Google / Device Contact Group labels by WhatsApp Business category.
      */
     fun applyBusinessCategoryLabels(selectedLabels: Set<String>) {
-        if (selectedLabels.isEmpty() || isMutationBusy) return
+        if (selectedLabels.isEmpty() || isUserMutationActive) return
         val repository = activeContactRepository ?: run {
             _cloudSuiteActionState.value = CloudSuiteActionState.Error("Contact group labeling is unavailable")
             return
@@ -666,51 +695,46 @@ class WhatsAppContactsViewModel private constructor(
         val initialLoaded = _state.value as? WhatsAppContactsState.Loaded ?: return
         if (initialLoaded.cloudSuitePlan?.categoryLabels.orEmpty().none { it.categoryLabel in selectedLabels }) return
 
-        viewModelScope.launch {
-            mutationMutex.withLock {
-                val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return@withLock
-                val assignments = loaded.cloudSuitePlan?.categoryLabels.orEmpty()
-                    .filter { it.categoryLabel in selectedLabels }
-                if (assignments.isEmpty()) return@withLock
+        launchUserMutation {
+            val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return@launchUserMutation
+            val assignments = loaded.cloudSuitePlan?.categoryLabels.orEmpty()
+                .filter { it.categoryLabel in selectedLabels }
+            if (assignments.isEmpty()) return@launchUserMutation
 
-                runWithPremiumGate {
-                    _cloudSuiteActionState.value = CloudSuiteActionState.Running(
-                        "Creating ${selectedLabels.size} business category labels..."
-                    )
-                    try {
-                        val assignedCount = repository.assignBusinessCategoryLabels(assignments)
-                        if (assignedCount < 0) {
-                            _cloudSuiteActionState.value = CloudSuiteActionState.Error(
-                                "Could not create business category labels. Please check Contacts write permission."
-                            )
-                            return@runWithPremiumGate false
-                        }
-                        if (assignedCount == 0) {
-                            appliedCategoryLabels.addAll(selectedLabels)
-                            persistAppliedLabels()
-                            refreshPlansAfterMutation(loaded.contacts)
-                            _cloudSuiteActionState.value = CloudSuiteActionState.Success(
-                                title = "Business Labels Up to Date",
-                                summary = "Selected business contacts are already assigned to their category groups."
-                            )
-                            return@runWithPremiumGate false
-                        }
-                        appliedCategoryLabels.addAll(selectedLabels)
-                        persistAppliedLabels()
-                        refreshPlansAfterMutation(loaded.contacts)
-                        _cloudSuiteActionState.value = CloudSuiteActionState.Success(
-                            title = "Smart Business Labels Applied!",
-                            summary = "Assigned $assignedCount business contacts across ${selectedLabels.size} searchable contact groups."
-                        )
-                        true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
+            runWithPremiumGate {
+                _cloudSuiteActionState.value = CloudSuiteActionState.Running(
+                    "Creating ${selectedLabels.size} business category labels..."
+                )
+                try {
+                    val assignedCount = repository.assignBusinessCategoryLabels(assignments)
+                    if (assignedCount < 0) {
                         _cloudSuiteActionState.value = CloudSuiteActionState.Error(
-                            e.message ?: "Failed to create business category labels"
+                            "Could not create category labels. Check Contacts permissions or account support."
                         )
-                        false
+                        return@runWithPremiumGate false
                     }
+                    appliedCategoryLabels.addAll(assignments.map(::categoryAssignmentKey))
+                    persistAppliedLabels()
+                    refreshPlansAfterMutation(loaded.contacts)
+                    if (assignedCount == 0) {
+                        _cloudSuiteActionState.value = CloudSuiteActionState.Success(
+                            title = "Labels Already Applied",
+                            summary = "Selected business contacts are already assigned to their category groups."
+                        )
+                        return@runWithPremiumGate false
+                    }
+                    _cloudSuiteActionState.value = CloudSuiteActionState.Success(
+                        title = "Smart Business Labels Applied!",
+                        summary = "Assigned $assignedCount business contacts across ${selectedLabels.size} searchable contact groups."
+                    )
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _cloudSuiteActionState.value = CloudSuiteActionState.Error(
+                        e.message ?: "Failed to create business category labels"
+                    )
+                    false
                 }
             }
         }
@@ -720,7 +744,7 @@ class WhatsAppContactsViewModel private constructor(
      * Tool 4: Remove inactive secondary phone numbers while keeping active WhatsApp numbers intact.
      */
     fun applyDeadSecondaryNumberCleanup(selectedContactIds: Set<Long>) {
-        if (selectedContactIds.isEmpty() || isMutationBusy) return
+        if (selectedContactIds.isEmpty() || isUserMutationActive) return
         val repository = activeContactRepository ?: run {
             _cloudSuiteActionState.value = CloudSuiteActionState.Error("Phone number cleanup is unavailable")
             return
@@ -728,41 +752,39 @@ class WhatsAppContactsViewModel private constructor(
         val initialLoaded = _state.value as? WhatsAppContactsState.Loaded ?: return
         if (initialLoaded.cloudSuitePlan?.deadSecondaryNumbers.orEmpty().none { it.contactId in selectedContactIds }) return
 
-        viewModelScope.launch {
-            mutationMutex.withLock {
-                val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return@withLock
-                val selectedCandidates = loaded.cloudSuitePlan?.deadSecondaryNumbers.orEmpty()
-                    .filter { it.contactId in selectedContactIds }
-                if (selectedCandidates.isEmpty()) return@withLock
+        launchUserMutation {
+            val loaded = _state.value as? WhatsAppContactsState.Loaded ?: return@launchUserMutation
+            val selectedCandidates = loaded.cloudSuitePlan?.deadSecondaryNumbers.orEmpty()
+                .filter { it.contactId in selectedContactIds }
+            if (selectedCandidates.isEmpty()) return@launchUserMutation
 
-                runWithPremiumGate {
-                    val totalNumbers = selectedCandidates.sumOf { it.inactiveNumbersToRemove.size }
-                    _cloudSuiteActionState.value = CloudSuiteActionState.Running(
-                        "Removing $totalNumbers inactive secondary numbers..."
-                    )
-                    try {
-                        val removals = selectedCandidates.associate { it.contactId to it.inactiveNumbersToRemove }
-                        val pruned = repository.pruneSecondaryNumbers(removals)
-                        if (!pruned) {
-                            _cloudSuiteActionState.value = CloudSuiteActionState.Error(
-                                "Could not remove secondary numbers. Active primary numbers were kept untouched."
-                            )
-                            return@runWithPremiumGate false
-                        }
-                        refreshPlansAfterMutation(loaded.contacts)
-                        _cloudSuiteActionState.value = CloudSuiteActionState.Success(
-                            title = "Secondary Numbers Cleaned!",
-                            summary = "Removed $totalNumbers inactive numbers from ${removals.size} contacts while keeping active WhatsApp numbers. Undo anytime in History."
-                        )
-                        true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
+            runWithPremiumGate {
+                val totalNumbers = selectedCandidates.sumOf { it.inactiveNumbersToRemove.size }
+                _cloudSuiteActionState.value = CloudSuiteActionState.Running(
+                    "Removing $totalNumbers inactive secondary numbers..."
+                )
+                try {
+                    val removals = selectedCandidates.associate { it.contactId to it.inactiveNumbersToRemove }
+                    val pruned = repository.pruneSecondaryNumbers(removals)
+                    if (!pruned) {
                         _cloudSuiteActionState.value = CloudSuiteActionState.Error(
-                            e.message ?: "Failed to clean secondary numbers"
+                            "Could not remove secondary numbers. Active primary numbers were kept untouched."
                         )
-                        false
+                        return@runWithPremiumGate false
                     }
+                    refreshPlansAfterMutation(loaded.contacts)
+                    _cloudSuiteActionState.value = CloudSuiteActionState.Success(
+                        title = "Secondary Numbers Cleaned!",
+                        summary = "Removed $totalNumbers inactive numbers from ${removals.size} contacts while keeping active WhatsApp numbers. Undo anytime in History."
+                    )
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _cloudSuiteActionState.value = CloudSuiteActionState.Error(
+                        e.message ?: "Failed to clean secondary numbers"
+                    )
+                    false
                 }
             }
         }
@@ -851,9 +873,8 @@ class WhatsAppContactsViewModel private constructor(
     }
 
     fun exportToCsv() {
-        val contacts = getFilteredContacts()
         launchExport(
-            contacts = contacts,
+            contactsProvider = ::getFilteredContacts,
             fileName = "whatsapp_contacts.csv",
             mimeType = ExportFormat.CSV.mimeType,
             formatLabel = "CSV",
@@ -862,9 +883,8 @@ class WhatsAppContactsViewModel private constructor(
     }
 
     fun exportToVCard() {
-        val contacts = getFilteredContacts()
         launchExport(
-            contacts = contacts,
+            contactsProvider = ::getFilteredContacts,
             fileName = "whatsapp_contacts.vcf",
             mimeType = ExportFormat.VCARD.mimeType,
             formatLabel = "vCard",
@@ -876,103 +896,65 @@ class WhatsAppContactsViewModel private constructor(
      * Export only unsaved + number-only contacts with their WhatsApp names as a preview vCard (.vcf).
      */
     fun exportNameSyncPreviewToVCard() {
-        if (isMutationBusy) return
-        val initialPreview = (_state.value as? WhatsAppContactsState.Loaded)
-            ?.nameSyncPlan
-            ?.previewContacts
-            .orEmpty()
-        if (initialPreview.isEmpty()) return
-
-        exportJob?.cancel()
-        exportJob = viewModelScope.launch {
-            mutationMutex.withLock {
-                val preview = (_state.value as? WhatsAppContactsState.Loaded)
+        launchExport(
+            contactsProvider = {
+                (_state.value as? WhatsAppContactsState.Loaded)
                     ?.nameSyncPlan
                     ?.previewContacts
                     .orEmpty()
-                if (preview.isEmpty()) return@withLock
-
-                runWithPremiumGate {
-                    val content = withContext(Dispatchers.Default) {
-                        buildVCardString(preview)
-                    }
-                    _exportData.update { content }
-                    _exportPayload.update {
-                        WhatsAppExportPayload(
-                            content = content,
-                            fileName = "whatsapp_names_preview.vcf",
-                            mimeType = ExportFormat.VCARD.mimeType,
-                            formatLabel = "WhatsApp Names vCard Preview",
-                            contactCount = preview.size
-                        )
-                    }
-                    true
-                }
-            }
-        }
+            },
+            fileName = "whatsapp_names_preview.vcf",
+            mimeType = ExportFormat.VCARD.mimeType,
+            formatLabel = "WhatsApp Names vCard Preview",
+            builder = ::buildVCardString
+        )
     }
 
     /**
      * Export only unsaved + number-only contacts with their WhatsApp names as a preview CSV.
      */
     fun exportNameSyncPreviewToCsv() {
-        if (isMutationBusy) return
-        val initialPreview = (_state.value as? WhatsAppContactsState.Loaded)
-            ?.nameSyncPlan
-            ?.previewContacts
-            .orEmpty()
-        if (initialPreview.isEmpty()) return
-
-        exportJob?.cancel()
-        exportJob = viewModelScope.launch {
-            mutationMutex.withLock {
-                val preview = (_state.value as? WhatsAppContactsState.Loaded)
+        launchExport(
+            contactsProvider = {
+                (_state.value as? WhatsAppContactsState.Loaded)
                     ?.nameSyncPlan
                     ?.previewContacts
                     .orEmpty()
-                if (preview.isEmpty()) return@withLock
-
-                runWithPremiumGate {
-                    val content = withContext(Dispatchers.Default) {
-                        buildCsvString(preview)
-                    }
-                    _exportData.update { content }
-                    _exportPayload.update {
-                        WhatsAppExportPayload(
-                            content = content,
-                            fileName = "whatsapp_names_preview.csv",
-                            mimeType = ExportFormat.CSV.mimeType,
-                            formatLabel = "WhatsApp Names CSV Preview",
-                            contactCount = preview.size
-                        )
-                    }
-                    true
-                }
-            }
-        }
+            },
+            fileName = "whatsapp_names_preview.csv",
+            mimeType = ExportFormat.CSV.mimeType,
+            formatLabel = "WhatsApp Names CSV Preview",
+            builder = ::buildCsvString
+        )
     }
 
     private fun launchExport(
-        contacts: List<WhatsAppContact>,
+        contactsProvider: () -> List<WhatsAppContact>,
         fileName: String,
         mimeType: String,
         formatLabel: String,
         builder: (List<WhatsAppContact>) -> String
     ) {
+        if (contactsProvider().isEmpty()) return
         exportJob?.cancel()
         exportJob = viewModelScope.launch {
-            val content = withContext(Dispatchers.Default) {
-                builder(contacts)
-            }
-            _exportData.update { content }
-            _exportPayload.update {
-                WhatsAppExportPayload(
-                    content = content,
-                    fileName = fileName,
-                    mimeType = mimeType,
-                    formatLabel = formatLabel,
-                    contactCount = contacts.size
-                )
+            val contacts = contactsProvider()
+            if (contacts.isEmpty()) return@launch
+            runWithPremiumGate {
+                val content = withContext(Dispatchers.Default) {
+                    builder(contacts)
+                }
+                _exportData.update { content }
+                _exportPayload.update {
+                    WhatsAppExportPayload(
+                        content = content,
+                        fileName = fileName,
+                        mimeType = mimeType,
+                        formatLabel = formatLabel,
+                        contactCount = contacts.size
+                    )
+                }
+                true
             }
         }
     }

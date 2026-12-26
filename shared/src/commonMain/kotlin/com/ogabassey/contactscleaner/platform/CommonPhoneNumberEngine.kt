@@ -441,12 +441,17 @@ object CommonPhoneNumberEngine {
 
         val baseNumber = number.stripPostDialOrExtension()
         val digits = baseNumber.extractDigits()
-        if (digits.length !in 4..MAX_E164_DIGITS) return false
 
         // 1. Explicit '+' international validation (works for any region including "ZZ")
         if (firstChar == '+') {
-            return resolveInternational(digits) != null
+            if (digits.startsWith("0") || digits.length < 4) return false
+            if (digits.length <= MAX_E164_DIGITS && resolveInternational(digits) != null) {
+                return true
+            }
+            return stripRedundantTrunkAfterCallingCode(digits) != null
         }
+
+        if (digits.length !in 4..MAX_E164_DIGITS) return false
 
         val normalizedRegion = normalizeRegionIso(region)
 
@@ -462,14 +467,11 @@ object CommonPhoneNumberEngine {
             return resolveInternational(withoutIdd) != null
         }
 
-        // 3. Special case: Nigeria bare international (234 + 10 valid mobile digits = 13 digits)
-        if (normalizedRegion == "NG" && digits.length == 13 && digits.startsWith("234")) {
-            return isValidNigerianNationalNumber(digits.substring(3))
-        }
-
-        // 4. Local/national validation for the given region
+        // 3. Local/national or same-country bare international validation for the given region
         val spec = byRegionIso[normalizedRegion] ?: return false
-        return isValidLocalForSpec(digits, spec)
+        if (isValidLocalForSpec(digits, spec)) return true
+        return digits.startsWith(spec.countryCode) &&
+            resolveInternational(digits)?.countryCode == spec.countryCode
     }
 
     fun analyzeFormatIssue(
@@ -691,14 +693,18 @@ object CommonPhoneNumberEngine {
                 if (resolved != null && national.length in resolved.nationalLengths) resolved else null
             }
             else -> specs.firstOrNull {
-                national.length in it.nationalLengths && !(it.trunkPrefix == "0" && national.startsWith("0"))
+                val trunk = it.trunkPrefix
+                val hasDomesticTrunk = trunk != null &&
+                    (trunk == "0" || trunk.length > 1) &&
+                    national.startsWith(trunk)
+                national.length in it.nationalLengths && !hasDomesticTrunk
             }
         }
     }
 
     private fun stripRedundantTrunkAfterCallingCode(digits: String): String? {
         val len = digits.length
-        if (len < 5 || len > MAX_E164_DIGITS + 1) return null
+        if (len < 5 || len > MAX_E164_DIGITS + 2) return null
 
         val codeLen = when {
             len >= 5 && byCallingCode.containsKey(digits.substring(0, 3)) -> 3
@@ -707,19 +713,27 @@ object CommonPhoneNumberEngine {
             else -> return null
         }
 
-        if (digits[codeLen] != '0') return null
-        val specs = byCallingCode.getValue(digits.substring(0, codeLen))
-        val allowsRedundantZero = specs.any {
-            it.trunkPrefix == "0" || (it.regionIso == "MC" && digits.startsWith("37706") && len == 13)
-        }
-        if (!allowsRedundantZero) return null
+        val callingCode = digits.substring(0, codeLen)
+        val nationalWithTrunk = digits.substring(codeLen)
+        val specs = byCallingCode.getValue(callingCode)
 
-        val stripped = digits.substring(0, codeLen) + digits.substring(codeLen + 1)
-        return if (stripped.length in 4..MAX_E164_DIGITS && resolveInternational(stripped) != null) {
-            stripped
-        } else {
-            null
+        for (spec in specs) {
+            val trunk = when {
+                spec.trunkPrefix == "0" || (spec.trunkPrefix != null && spec.trunkPrefix.length > 1) ->
+                    spec.trunkPrefix
+                spec.regionIso == "MC" && digits.startsWith("37706") && len == 13 ->
+                    "0"
+                else -> null
+            } ?: continue
+
+            if (nationalWithTrunk.startsWith(trunk)) {
+                val stripped = callingCode + nationalWithTrunk.substring(trunk.length)
+                if (stripped.length in 4..MAX_E164_DIGITS && resolveInternational(stripped) != null) {
+                    return stripped
+                }
+            }
         }
+        return null
     }
 
     private fun resolveNanpRegion(national: String): String {
@@ -832,6 +846,12 @@ object CommonPhoneNumberEngine {
         val trunk = spec.trunkPrefix
         if (trunk == null) {
             if (spec.countryCode == "39" && isBarePlus39International(digits)) {
+                return "+$digits"
+            }
+            if (spec.countryCode != "39" &&
+                digits.startsWith(spec.countryCode) &&
+                (digits.length - spec.countryCode.length) in spec.nationalLengths
+            ) {
                 return "+$digits"
             }
             if (digits.length in spec.nationalLengths) {

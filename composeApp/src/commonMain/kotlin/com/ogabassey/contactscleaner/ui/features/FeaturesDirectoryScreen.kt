@@ -98,7 +98,7 @@ fun FeaturesDirectoryScreen(
             AppFeatureDirectoryItem(
                 id = "wa_business_enrich",
                 title = "WhatsApp Business Profile Enrichment",
-                summary = "Populate missing Company, Category, Business Email, Website URLs, Street Address, and Bio on existing contacts without overwriting user data.",
+                summary = "Populate missing Company, Category, Business Email, Website URLs, Street Address, and Business Description (Bio on Android) on existing contacts without overwriting user data.",
                 badge = "New • Cloud Suite",
                 category = FeatureDirectoryCategory.WHATSAPP_CLOUD,
                 icon = Icons.Default.Storefront,

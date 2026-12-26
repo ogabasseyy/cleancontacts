@@ -1,6 +1,7 @@
 package com.ogabassey.contactscleaner.data.repository
 
 import com.ogabassey.contactscleaner.data.db.entity.LocalContact
+import com.ogabassey.contactscleaner.util.encodeRawContactList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -186,7 +187,12 @@ class WhatsAppAccuracyMatcherTest {
 
         val singleNumberWithDialPause = contact(
             id = 21,
-            rawNumbers = "+1 (202) 555-0146,8887777",
+            rawNumbers = encodeRawContactList(listOf("+1 (202) 555-0146,8887777")),
+            isWhatsApp = true
+        )
+        val singleNumberWithLegacyHashExtension = contact(
+            id = 22,
+            rawNumbers = "+1 (202) 555-0146,102#",
             isWhatsApp = true
         )
 
@@ -195,11 +201,42 @@ class WhatsAppAccuracyMatcherTest {
             WhatsAppAccuracyMatcher.extractUniquePhoneNumbers(listOf(multiNumberWithPrimaryNormalized))
         )
 
-        // Single-number confirmed WhatsApp contact with dial-pause PIN is NOT misclassified as multi-number
+        // Single-number confirmed WhatsApp contacts with dial-pause PINs are NOT misclassified as multi-number
         assertEquals(
             emptyList(),
-            WhatsAppAccuracyMatcher.extractDeltaPhoneNumbersForFastCheck(listOf(singleNumberWithDialPause))
+            WhatsAppAccuracyMatcher.extractDeltaPhoneNumbersForFastCheck(
+                listOf(singleNumberWithDialPause, singleNumberWithLegacyHashExtension)
+            )
         )
+    }
+
+    @Test
+    fun stripsPostDialExtensionsAndRedundantInternationalTrunkZeroesForCheckAndApply() {
+        val usWithExtension = contact(
+            id = 30,
+            rawNumbers = "+1 (202) 555-0146 ext. 102",
+            isWhatsApp = false
+        )
+        val ukWithRedundantTrunkZero = contact(
+            id = 31,
+            rawNumbers = "+44 (0) 7700 900123",
+            isWhatsApp = false
+        )
+
+        val checkNumbers = WhatsAppAccuracyMatcher.extractUniquePhoneNumbers(
+            listOf(usWithExtension, ukWithRedundantTrunkZero)
+        )
+        assertEquals(listOf("12025550146", "447700900123"), checkNumbers)
+
+        val updated = WhatsAppAccuracyMatcher.applyResults(
+            contacts = listOf(usWithExtension, ukWithRedundantTrunkZero),
+            results = mapOf(
+                "12025550146" to true,
+                "447700900123" to true
+            )
+        )
+        assertEquals(true, updated[0].isWhatsApp)
+        assertEquals(true, updated[1].isWhatsApp)
     }
 
     private fun contact(

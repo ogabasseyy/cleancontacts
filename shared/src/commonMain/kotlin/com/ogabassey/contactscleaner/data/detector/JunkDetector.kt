@@ -3,8 +3,8 @@ package com.ogabassey.contactscleaner.data.detector
 import com.ogabassey.contactscleaner.domain.model.Contact
 import com.ogabassey.contactscleaner.domain.model.JunkContact
 import com.ogabassey.contactscleaner.domain.model.JunkType
-import com.ogabassey.contactscleaner.platform.Logger
 import com.ogabassey.contactscleaner.platform.TextAnalyzer
+import com.ogabassey.contactscleaner.util.stripPostDialOrExtension
 
 /**
  * Detects junk contacts based on various criteria.
@@ -20,14 +20,25 @@ class JunkDetector(
         // 2026 Security: Prevent DoS with massive inputs before regex processing
         private const val MAX_INPUT_LENGTH = 1000
         private const val REPETITIVE_THRESHOLD = 6 // 6+ consecutive same digits = repetitive
+
+        private val VALID_POST_DIAL_SUFFIX_REGEX = Regex(
+            "(?i)^(?:" +
+                "[,;#][0-9*#,;\\s.-]*(?:(?:ext\\.?|extension|x)\\s*\\d[0-9*#,;\\s.-]*)?" +
+                "|" +
+                "\\s*[-./]?\\s*(?:ext\\.?|extension|x)\\s*\\d[0-9*#,;\\s.-]*" +
+                ")$"
+        )
     }
 
     // 2026 Optimization: O(N) character checks instead of regex engine overhead
 
-    /** Valid phone number chars: digits, whitespace, +, -, parentheses, dot, dial pauses (, ;), and carrier codes (* #) */
-    private fun isValidNumberChar(c: Char): Boolean =
-        c in '0'..'9' || c.isWhitespace() || c == '+' || c == '-' || c == '(' || c == ')' ||
-            c == '.' || c == ',' || c == ';' || c == '*' || c == '#'
+    /** Valid base subscriber number chars (no mid-number '*' or '#'): digits, whitespace, +, -, parentheses, dot */
+    private fun isValidBaseNumberChar(c: Char): Boolean =
+        c in '0'..'9' || c.isWhitespace() || c == '+' || c == '-' || c == '(' || c == ')' || c == '.'
+
+    /** Valid USSD / carrier service code chars (starts with '*' or '#') */
+    private fun isValidUssdNumberChar(c: Char): Boolean =
+        isValidBaseNumberChar(c) || c == ',' || c == ';' || c == '*' || c == '#'
 
     /** Valid numerical name chars: digits and basic phone punctuation (excluding '.' so "..." stays SYMBOL_NAME) */
     private fun isNumericalNameChar(c: Char): Boolean =
@@ -72,17 +83,32 @@ class JunkDetector(
         if (number.length > MAX_INPUT_LENGTH) return JunkType.LONG_NUMBER
         if (name.length > MAX_INPUT_LENGTH) return JunkType.LONG_NAME
 
-        // 2. Number Analysis (number is guaranteed non-null here after isNullOrBlank check)
-        // 2026 Optimization: Single pass loop to validate chars, count digits, and check repetition
-        // This avoids allocating a 'cleanedNumber' string and iterating multiple times.
+        val trimmedNumber = number.trim()
+        val firstChar = trimmedNumber[0]
+        val isUssdPrefix = firstChar == '*' || firstChar == '#'
+
+        val numberToValidate = if (isUssdPrefix) {
+            trimmedNumber
+        } else {
+            val strippedBase = number.stripPostDialOrExtension()
+            if (strippedBase.length < number.length) {
+                val suffix = number.substring(strippedBase.length)
+                if (!VALID_POST_DIAL_SUFFIX_REGEX.matches(suffix)) {
+                    return JunkType.INVALID_CHAR
+                }
+            }
+            strippedBase
+        }
+
+        // 2. Number Analysis (single-pass char validation, digit count, and repetition on base number)
         var digitCount = 0
         var lastDigit = '\u0000'
         var currentConsecutive = 0
         var maxConsecutive = 0
 
-        for (c in number) {
-            // Check for invalid chars first
-            if (!isValidNumberChar(c)) {
+        for (c in numberToValidate) {
+            val validChar = if (isUssdPrefix) isValidUssdNumberChar(c) else isValidBaseNumberChar(c)
+            if (!validChar) {
                 return JunkType.INVALID_CHAR
             }
 
@@ -106,11 +132,9 @@ class JunkDetector(
         // Final update for maxConsecutive
         if (currentConsecutive > maxConsecutive) maxConsecutive = currentConsecutive
 
-        val trimmedNumber = number.trim()
-        val isUssdOrServiceCode = digitCount > 0 &&
-            (trimmedNumber.startsWith("*") || trimmedNumber.startsWith("#"))
+        val isUssdOrServiceCode = isUssdPrefix && digitCount >= 2
 
-        // Short Number (< 6 digits), exempting USSD / carrier service codes (e.g. *737#, *310#)
+        // Short Number (< 6 digits), exempting USSD / carrier service codes with >= 2 digits (e.g. *737#, *310#)
         if (digitCount < 6 && !isUssdOrServiceCode) {
             return JunkType.SHORT_NUMBER
         }

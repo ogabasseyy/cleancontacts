@@ -103,6 +103,36 @@ class CategoryViewModel(
     // 2026 Best Practice: Mutex for thread-safe access to pendingAction
     private val actionMutex = Mutex()
     private var pendingAction: (suspend () -> Boolean)? = null
+    private var ownedOperationId: String? = null
+
+    init {
+        var runningOperationId: String? = operations.currentOperation.value
+            ?.takeIf { it.status == OperationStatus.Running }
+            ?.id
+        viewModelScope.launch(Dispatchers.Default) {
+            operations.currentOperation.collect { operation ->
+                when {
+                    operation == null -> {
+                        runningOperationId = null
+                    }
+                    operation.status == OperationStatus.Running -> {
+                        runningOperationId = operation.id
+                    }
+                    runningOperationId == operation.id -> {
+                        runningOperationId = null
+                        val type = activeType
+                        val handledByOwningCleanup =
+                            ownedOperationId == operation.id &&
+                                (operation.status == OperationStatus.Completed ||
+                                    operation.status == OperationStatus.Failed)
+                        if (type != null && !handledByOwningCleanup) {
+                            loadCategory(type)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     override fun onCleared() {
         Logger.w(TAG, "onCleared currentOperation=${backgroundOperationForLogs()}")
@@ -364,6 +394,7 @@ class CategoryViewModel(
             return false
         }
 
+        ownedOperationId = operations.currentOperation.value?.id
         // Hide the old processing overlay - BackgroundOperationManager handles UI now
         _uiState.value = CategoryUiState.Success()
         return true
@@ -390,6 +421,7 @@ class CategoryViewModel(
         operationType: OperationType,
         chargeFreeActionOnSuccess: Boolean
     ) {
+        ownedOperationId = operations.currentOperation.value?.id
         try {
             var finalStatus: CleanupStatus? = null
 
@@ -498,9 +530,16 @@ class CategoryViewModel(
                                 val refreshedSnapshot = contactRepository.getContactsSnapshotByType(type)
                                 _contacts.value = refreshedSnapshot
                                 _categoryCount.value = refreshedSnapshot.size
-                                val activeGroupKey = _groupContacts.value
+                                val surviving = _groupContacts.value
                                     .firstOrNull { it.id != contact.id }
-                                    ?.matchingKey
+                                val activeGroupKey = surviving?.matchingKey?.let { matchingKey ->
+                                    if (type == ContactType.DUPLICATE && surviving.duplicateType != null) {
+                                        val compositeKey = "${surviving.duplicateType?.name}|${surviving.matchingKey}"
+                                        if (groups.any { it.groupKey == compositeKey }) compositeKey else matchingKey
+                                    } else {
+                                        matchingKey
+                                    }
+                                }
                                 _groupContacts.value = if (activeGroupKey != null && groups.any { it.groupKey == activeGroupKey }) {
                                     contactRepository.getContactsInGroup(activeGroupKey, type)
                                 } else {

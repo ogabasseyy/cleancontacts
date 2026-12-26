@@ -50,9 +50,15 @@ class FormatStandardizationTargetTest {
             providerNormalizedNumber = "+12345",
             detectMissingPlus = { error("detector should not be called") }
         )
+        val iddPrefixTarget = FormatStandardizationTarget.resolve(
+            rawNumber = "00442079460958",
+            providerNormalizedNumber = "+442079460958",
+            detectMissingPlus = { error("detector should not be called") }
+        )
 
         assertNull(hashTarget)
         assertNull(starTarget)
+        assertNull(iddPrefixTarget)
     }
 
     @Test
@@ -64,6 +70,7 @@ class FormatStandardizationTargetTest {
             "08079182146#102",
             "(202) 555-0118 ext 102",
             "(202) 555-0118 ext. 45",
+            "(202) 555-0118 extension 102",
             "2348079182146 x99",
             "2348079182146x99"
         )

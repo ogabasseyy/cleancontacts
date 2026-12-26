@@ -61,6 +61,11 @@ class ContactRepositoryImpl constructor(
         private const val WHATSAPP_CACHE_VALIDITY_MILLIS = 24L * 60L * 60L * 1000L
     }
 
+    private data class WriteAheadMutationOutcome(
+        val succeeded: Boolean,
+        val anyCommitted: Boolean
+    )
+
     private suspend fun getValidCachedWhatsAppResults(): Map<String, Boolean> {
         val dao = whatsAppCacheDao ?: return emptyMap()
         val meta = dao.getMeta() ?: return emptyMap()
@@ -263,36 +268,56 @@ class ContactRepositoryImpl constructor(
 
     override suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean {
         if (updates.isEmpty()) return true
+        val outcome = UndoUseCase.mutationLock.withLock {
+            performUpdateContactDisplayNamesLocked(updates)
+        }
+        if (!outcome.anyCommitted) return false
+        val rebuilt = rebuildLocalCacheFromProvider()
+        return outcome.succeeded && rebuilt
+    }
+
+    private suspend fun performUpdateContactDisplayNamesLocked(
+        updates: Map<Long, String>
+    ): WriteAheadMutationOutcome {
         val nonBlankUpdates = updates.mapValues { (_, v) -> v.trim() }
             .filterValues { it.isNotEmpty() }
-        if (nonBlankUpdates.isEmpty()) return false
+        if (nonBlankUpdates.isEmpty()) {
+            return WriteAheadMutationOutcome(succeeded = false, anyCommitted = false)
+        }
 
         val beforeSnapshot = getContactsSnapshotByIds(nonBlankUpdates.keys.toList())
-        if (beforeSnapshot.isEmpty()) return false
+        if (beforeSnapshot.isEmpty()) {
+            return WriteAheadMutationOutcome(succeeded = false, anyCommitted = false)
+        }
 
-        recordBackupSafely(
+        val snapshotId = recordWriteAheadBackup(
             contacts = beforeSnapshot,
             actionType = "WHATSAPP_NAME_SYNC",
             description = "Updated ${beforeSnapshot.size} contacts with WhatsApp names"
         )
-        val snapshotId = backupRepository.getLastSnapshot()
-            ?.takeIf { it.actionType == "WHATSAPP_NAME_SYNC" }
-            ?.id
 
+        var committedCount = 0
         val updated = try {
-            contactsProviderSource.updateContactDisplayNames(nonBlankUpdates)
+            contactsProviderSource.updateContactDisplayNames(nonBlankUpdates) { count ->
+                committedCount += count
+            }
         } catch (e: CancellationException) {
+            if (committedCount == 0) {
+                rollbackWriteAheadBackup(snapshotId)
+            }
             throw e
         } catch (e: Exception) {
-            rollbackWriteAheadSnapshot("WHATSAPP_NAME_SYNC", snapshotId)
+            if (committedCount == 0) {
+                rollbackWriteAheadBackup(snapshotId)
+            }
             throw e
         }
 
-        if (updated) {
-            return rebuildLocalCacheFromProvider()
+        val anyCommitted = updated || committedCount > 0
+        if (!anyCommitted) {
+            rollbackWriteAheadBackup(snapshotId)
         }
-        rollbackWriteAheadSnapshot("WHATSAPP_NAME_SYNC", snapshotId)
-        return false
+        return WriteAheadMutationOutcome(succeeded = updated, anyCommitted = anyCommitted)
     }
 
     override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
@@ -348,32 +373,50 @@ class ContactRepositoryImpl constructor(
         removalsByContactId: Map<Long, List<String>>
     ): Boolean {
         if (removalsByContactId.isEmpty()) return true
-        val beforeSnapshot = getContactsSnapshotByIds(removalsByContactId.keys.toList())
-        if (beforeSnapshot.isEmpty()) return false
+        val outcome = UndoUseCase.mutationLock.withLock {
+            performPruneSecondaryNumbersLocked(removalsByContactId)
+        }
+        if (!outcome.anyCommitted) return false
+        val rebuilt = rebuildLocalCacheFromProvider()
+        return outcome.succeeded && rebuilt
+    }
 
-        recordBackupSafely(
+    private suspend fun performPruneSecondaryNumbersLocked(
+        removalsByContactId: Map<Long, List<String>>
+    ): WriteAheadMutationOutcome {
+        val beforeSnapshot = getContactsSnapshotByIds(removalsByContactId.keys.toList())
+        if (beforeSnapshot.isEmpty()) {
+            return WriteAheadMutationOutcome(succeeded = false, anyCommitted = false)
+        }
+
+        val snapshotId = recordWriteAheadBackup(
             contacts = beforeSnapshot,
             actionType = "PRUNE_NUMBERS",
             description = "Pruned inactive secondary numbers on ${beforeSnapshot.size} contacts"
         )
-        val snapshotId = backupRepository.getLastSnapshot()
-            ?.takeIf { it.actionType == "PRUNE_NUMBERS" }
-            ?.id
 
+        var committedCount = 0
         val pruned = try {
-            contactsProviderSource.pruneSecondaryNumbers(removalsByContactId)
+            contactsProviderSource.pruneSecondaryNumbers(removalsByContactId) { count ->
+                committedCount += count
+            }
         } catch (e: CancellationException) {
+            if (committedCount == 0) {
+                rollbackWriteAheadBackup(snapshotId)
+            }
             throw e
         } catch (e: Exception) {
-            rollbackWriteAheadSnapshot("PRUNE_NUMBERS", snapshotId)
+            if (committedCount == 0) {
+                rollbackWriteAheadBackup(snapshotId)
+            }
             throw e
         }
 
-        if (pruned) {
-            return rebuildLocalCacheFromProvider()
+        val anyCommitted = pruned || committedCount > 0
+        if (!anyCommitted) {
+            rollbackWriteAheadBackup(snapshotId)
         }
-        rollbackWriteAheadSnapshot("PRUNE_NUMBERS", snapshotId)
-        return false
+        return WriteAheadMutationOutcome(succeeded = pruned, anyCommitted = anyCommitted)
     }
 
     override suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean {
@@ -395,24 +438,6 @@ class ContactRepositoryImpl constructor(
         return contacts.filterNot { card ->
             card.id in trashedIds ||
                 (card.platform_uid?.substringBefore(':')?.let { it in trashedRawIds } == true)
-        }
-    }
-
-    private suspend fun rollbackWriteAheadSnapshot(expectedActionType: String, snapshotId: Int?) {
-        try {
-            if (snapshotId != null) {
-                backupRepository.clearLastSnapshot(snapshotId)
-            } else {
-                backupRepository.getLastSnapshot()?.let {
-                    if (it.actionType == expectedActionType) {
-                        backupRepository.clearLastSnapshot(it.id)
-                    }
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Logger.w(logTag, "Failed to clear rolled-back $expectedActionType snapshot: ${e.message}")
         }
     }
 
@@ -755,9 +780,10 @@ class ContactRepositoryImpl constructor(
             val whatsAppIds = contactsProviderSource.getWhatsAppContactIds()
             val telegramIds = contactsProviderSource.getTelegramContactIds()
 
-            // 1. Fetch fresh data from provider
+            // 1. Fetch fresh data from provider (abort without evicting Room rows on permission/provider failure)
             val before = contactsProviderSource.trashTokens(ids)
-            val freshContacts = contactsProviderSource.getContactsSnapshot(ids, whatsAppIds, telegramIds)
+            val freshContacts = contactsProviderSource.getContactsSnapshotOrNull(ids, whatsAppIds, telegramIds)
+                ?: return false
             val versions = ScanVersion(before, contactsProviderSource.trashTokens(ids))
 
             // 2. Process contacts using shared BaseContactRepository helper

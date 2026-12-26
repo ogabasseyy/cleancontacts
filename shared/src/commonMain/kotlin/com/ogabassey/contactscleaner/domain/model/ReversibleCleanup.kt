@@ -18,6 +18,16 @@ fun groupedIds(saved: List<Set<String>>, current: List<List<String?>>): Set<Stri
 fun trashVersions(cards: List<Contact>): Set<Pair<Long, String>> =
     cards.mapNotNull { card -> card.platform_uid?.let { card.id to it } }.toSet()
 
+private val EMBEDDED_NEWLINE_RUN_REGEX = Regex("[\\r\\n]+")
+
+private fun equalIgnoringEmbeddedNewlines(a: String, b: String): Boolean {
+    if (a == b) return true
+    if (a.replace('\r', ' ').replace('\n', ' ') == b.replace('\r', ' ').replace('\n', ' ')) {
+        return true
+    }
+    return a.replace(EMBEDDED_NEWLINE_RUN_REGEX, " ") == b.replace(EMBEDDED_NEWLINE_RUN_REGEX, " ")
+}
+
 // The search index flattens lists. Use native values for review, including dial pauses.
 fun liveTrashCards(indexed: List<Contact>, live: List<Contact>): List<Contact>? {
     val byUid = live.associateBy { it.platform_uid }
@@ -25,9 +35,9 @@ fun liveTrashCards(indexed: List<Contact>, live: List<Contact>): List<Contact>? 
     return indexed.map { card ->
         val current = byUid[card.platform_uid ?: return null] ?: return null
         if (current.id != card.id) return null
-        if (current.name.orEmpty() != card.name.orEmpty()) return null
-        if (current.emails.joinToString(",") != card.emails.joinToString(",")) return null
-        if (current.numbers.joinToString(",") != card.numbers.joinToString(",")) return null
+        if (!equalIgnoringEmbeddedNewlines(current.name.orEmpty(), card.name.orEmpty())) return null
+        if (!equalIgnoringEmbeddedNewlines(current.emails.joinToString(","), card.emails.joinToString(","))) return null
+        if (!equalIgnoringEmbeddedNewlines(current.numbers.joinToString(","), card.numbers.joinToString(","))) return null
         current.copy(accountName = card.accountName, accountType = card.accountType)
     }
 }

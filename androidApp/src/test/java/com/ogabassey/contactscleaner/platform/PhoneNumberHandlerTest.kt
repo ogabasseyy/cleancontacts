@@ -134,4 +134,30 @@ class PhoneNumberHandlerTest {
         assertEquals("IN", phoneNumberHandler.getRegionCode("96071 23456", "IN"))
         assertEquals("NG", phoneNumberHandler.getRegionCode("2348031234567", "US"))
     }
+
+    @Test
+    fun normalizeAnalyzeAndRegion_handlesBareInternationalOnGermanLocaleAndSharedPlus7WithoutHijacking() {
+        // Bare international numbers on trunkPrefix == "0" countries (DE) must not double-prefix +49
+        assertEquals("+491701234567", phoneNumberHandler.normalizeToE164("491701234567", "DE"))
+        assertEquals("+33612345678", phoneNumberHandler.normalizeToE164("33612345678", "DE"))
+        assertEquals("+447400123456", phoneNumberHandler.normalizeToE164("447400123456", "DE"))
+
+        assertEquals("+491701234567", phoneNumberHandler.analyzeFormatIssue("491701234567", "DE")?.normalizedNumber)
+        assertEquals("+33612345678", phoneNumberHandler.analyzeFormatIssue("33612345678", "DE")?.normalizedNumber)
+        assertEquals("+447400123456", phoneNumberHandler.analyzeFormatIssue("447400123456", "DE")?.normalizedNumber)
+
+        assertEquals("DE", phoneNumberHandler.getRegionCode("491701234567", "DE"))
+        assertEquals("FR", phoneNumberHandler.getRegionCode("33612345678", "DE"))
+        assertEquals("GB", phoneNumberHandler.getRegionCode("447400123456", "DE"))
+
+        // Shared +7 calling code: RU number dialed with domestic trunk '8' on KZ must not become Taiwan +886
+        assertNull(phoneNumberHandler.analyzeFormatIssue("8 (862) 234-56-78", "KZ"))
+        assertEquals("+78622345678", phoneNumberHandler.normalizeToE164("8 (862) 234-56-78", "KZ"))
+        assertEquals("RU", phoneNumberHandler.getRegionCode("8 (862) 234-56-78", "KZ"))
+
+        // USSD/CLIR codes and post-dial extensions in normalizeToE164
+        assertEquals("3108031234567", phoneNumberHandler.normalizeToE164(" #31#08031234567", "NG"))
+        assertEquals("+12025550146", phoneNumberHandler.normalizeToE164("+1 (202) 555-0146,102#", "US"))
+        assertEquals("+491701234567", phoneNumberHandler.normalizeToE164("0170-1234567-x99", "DE"))
+    }
 }

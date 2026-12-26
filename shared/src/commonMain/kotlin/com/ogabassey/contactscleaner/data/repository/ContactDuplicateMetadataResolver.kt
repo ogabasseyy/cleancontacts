@@ -50,14 +50,62 @@ object ContactDuplicateMetadataResolver {
     internal fun buildDuplicateAssignments(
         groups: List<DuplicateGroup>
     ): Map<Long, Pair<DuplicateType, String>> {
-        val assignments = mutableMapOf<Long, Pair<DuplicateType, String>>()
+        val assignments = LinkedHashMap<Long, Pair<DuplicateType, String>>()
+        val groupCounts = HashMap<Pair<DuplicateType, String>, Int>()
 
         groups.forEach { group ->
-            group.contacts.forEach { contact ->
+            val targetGroup = group.duplicateType to group.matchingKey
+            val targetPriority = priorityOf(group.duplicateType)
+            val distinctContacts = group.contacts.distinctBy { it.id }
+            if (distinctContacts.size < 2) return@forEach
+
+            val tentativeCounts = HashMap<Pair<DuplicateType, String>, Int>()
+            val eligibleIds = ArrayList<Long>(distinctContacts.size)
+            var existingInTarget = groupCounts[targetGroup] ?: 0
+
+            for (contact in distinctContacts) {
                 val current = assignments[contact.id]
-                if (current == null || priorityOf(group.duplicateType) >= priorityOf(current.first)) {
-                    assignments[contact.id] = group.duplicateType to group.matchingKey
+                when {
+                    current == null -> eligibleIds.add(contact.id)
+                    current == targetGroup -> Unit
+                    targetPriority > priorityOf(current.first) -> {
+                        val remaining = (tentativeCounts[current] ?: groupCounts[current] ?: 0) - 1
+                        tentativeCounts[current] = remaining
+                        eligibleIds.add(contact.id)
+                    }
+                    targetPriority == priorityOf(current.first) -> {
+                        val currentSize = tentativeCounts[current] ?: groupCounts[current] ?: 0
+                        if (currentSize > 2) {
+                            tentativeCounts[current] = currentSize - 1
+                            eligibleIds.add(contact.id)
+                        }
+                    }
                 }
+            }
+
+            if (existingInTarget + eligibleIds.size >= 2) {
+                for (contactId in eligibleIds) {
+                    val previous = assignments.put(contactId, targetGroup)
+                    if (previous != null && previous != targetGroup) {
+                        val updatedPrev = (groupCounts[previous] ?: 1) - 1
+                        if (updatedPrev <= 0) {
+                            groupCounts.remove(previous)
+                        } else {
+                            groupCounts[previous] = updatedPrev
+                        }
+                    }
+                    existingInTarget++
+                }
+                groupCounts[targetGroup] = existingInTarget
+            }
+        }
+
+        // Remove any singleton remnants left behind if a higher-priority group stole a member
+        val iterator = assignments.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if ((groupCounts[entry.value] ?: 0) < 2) {
+                iterator.remove()
             }
         }
 
@@ -69,7 +117,7 @@ object ContactDuplicateMetadataResolver {
      * no duplicate-group assignment. Never falls back to [LocalContact.displayName] so name-only
      * contacts with different or missing numbers never collide across accounts.
      */
-    internal fun defaultMatchingKey(contact: LocalContact): String? {
+    fun defaultMatchingKey(contact: LocalContact): String? {
         return contact.normalizedNumber?.trim()?.takeIf { it.isNotEmpty() }
             ?: contact.rawNumbers
                 .decodeRawContactList()

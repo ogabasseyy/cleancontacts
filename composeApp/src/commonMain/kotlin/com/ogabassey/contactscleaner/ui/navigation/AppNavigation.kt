@@ -153,10 +153,18 @@ fun AppNavigation(
                         onNavigateBack = { navController.popBackStack() },
                         onNavigateToResults = {
                             if (!navController.popBackStack<ResultsRoute>(inclusive = false)) {
-                                navController.navigate(
-                                    ResultsRoute(autoRescan = scanResultProvider.scanResult == null)
-                                ) {
-                                    launchSingleTop = true
+                                if (guest == null && scanResultProvider.scanResult == null) {
+                                    if (!navController.popBackStack<DashboardRoute>(inclusive = false)) {
+                                        navController.navigate(DashboardRoute) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                } else {
+                                    navController.navigate(
+                                        ResultsRoute(autoRescan = scanResultProvider.scanResult == null)
+                                    ) {
+                                        launchSingleTop = true
+                                    }
                                 }
                             }
                         },
@@ -231,14 +239,15 @@ fun AppNavigation(
                 }
 
                 composable<PaywallRoute> { backStackEntry ->
-                    PaywallScreen(
-                        onDismiss = {
-                            if (backStackEntry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                                navController.currentBackStackEntry?.id == backStackEntry.id
-                            ) {
-                                navController.popBackStack()
-                            }
+                    val dismissPaywall = {
+                        if (backStackEntry.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                            navController.currentBackStackEntry?.id == backStackEntry.id
+                        ) {
+                            navController.popBackStack()
                         }
+                    }
+                    PaywallScreen(
+                        onDismiss = dismissPaywall
                     )
                 }
 

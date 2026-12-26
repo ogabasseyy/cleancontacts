@@ -11,7 +11,7 @@ export const TermsCard: React.FC = () => {
         
         <div className="flex items-center gap-2 mb-8">
            <span className="h-1 w-12 bg-brand rounded-full"></span>
-           <span className="text-xs font-mono text-brand tracking-widest uppercase">Last Updated: January 2025</span>
+           <span className="text-xs font-mono text-brand tracking-widest uppercase">Last Updated: December 2026</span>
         </div>
 
         <h1 className="text-4xl md:text-5xl font-extrabold mb-8 bg-clip-text text-transparent bg-gradient-to-b from-white to-gray-500">
@@ -37,16 +37,19 @@ export const TermsCard: React.FC = () => {
         </section>
 
         <section className="mb-12">
-          <h2 className="text-2xl font-bold text-white mb-4">3. User Data & Privacy</h2>
+          <h2 className="text-2xl font-bold text-white mb-4">3. User Data &amp; Privacy</h2>
           <p className="leading-relaxed">
-            We respect your privacy. As detailed in our Privacy Policy, your contact data is processed locally on your device. We do not sell your data. By using our service, you agree to the data practices described in our Privacy Policy.
+            We respect your privacy. As detailed in our Privacy Policy, standard contact scanning, duplicate detection, and junk or phone-format cleaning run <strong className="text-white">100% locally on your device</strong> without uploading your address book. Network transmission occurs only when you explicitly initiate optional features such as WhatsApp Cloud session linking or number verification via <code className="text-brand">api.contactscleaner.tech</code>. We never sell, rent, or share your contact data with third parties. By using our Service, you agree to the data practices described in our Privacy Policy.
           </p>
         </section>
 
         <section className="mb-12">
-          <h2 className="text-2xl font-bold text-white mb-4">4. Subscriptions & Billing</h2>
+          <h2 className="text-2xl font-bold text-white mb-4">4. Subscriptions &amp; Billing</h2>
+          <p className="leading-relaxed mb-4">
+            Premium features of Contacts Cleaner are offered through an <strong className="text-white">auto-renewing Monthly subscription</strong> or a <strong className="text-white">one-time Lifetime purchase</strong>.
+          </p>
           <p className="leading-relaxed">
-            Some features of the Service may be billed on a subscription basis. You will be billed in advance on a recurring and periodic basis ("Billing Cycle"). Billing cycles are set either on a monthly or annual basis, depending on the type of subscription plan you select when purchasing a Subscription.
+            Monthly subscriptions are billed in advance on a recurring monthly cycle and automatically renew unless cancelled at least 24 hours before the end of the current billing period. Your Apple App Store or Google Play account will be charged for renewal within 24 hours prior to the end of the current period, and you can manage or cancel your subscription at any time in your App Store or Google Play account settings. The Lifetime option is a single one-time purchase with no recurring charges.
           </p>
         </section>
 

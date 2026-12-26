@@ -3,6 +3,7 @@ package com.ogabassey.contactscleaner.data.repository
 import com.ogabassey.contactscleaner.data.db.entity.LocalContact
 import com.ogabassey.contactscleaner.platform.CommonPhoneNumberEngine
 import com.ogabassey.contactscleaner.util.extractDigits
+import com.ogabassey.contactscleaner.util.stripPostDialOrExtension
 
 object WhatsAppAccuracyMatcher {
     private data class CandidateLookupKey(
@@ -136,7 +137,12 @@ object WhatsAppAccuracyMatcher {
 
         val normalized = LinkedHashMap<String, Boolean>()
         for ((number, hasWhatsApp) in results) {
-            val digits = number.extractDigits()
+            val stripped = number.stripPostDialOrExtension().trim()
+            val digits = if (stripped.startsWith('+')) {
+                extractValidE164Digits(stripped) ?: stripped.extractDigits()
+            } else {
+                stripped.extractDigits()
+            }
             if (digits.length in 8..15) {
                 normalized[digits] = hasWhatsApp
             }
@@ -170,13 +176,14 @@ object WhatsAppAccuracyMatcher {
 
         val numbers = ArrayList<String>(parts.size)
         for (index in parts.indices) {
-            val trimmed = WhatsAppNameSyncPlanner.extractNetworkDialablePortion(parts[index])
+            val trimmed = parts[index].stripPostDialOrExtension().trim()
             if (trimmed.isEmpty() || trimmed[0] == '*' || trimmed[0] == '#') continue
 
-            // Fast path 1: Already explicit international E.164 (+...) -> skip libphonenumber parse
+            // Fast path 1: Explicit international '+' number -> normalize through CommonPhoneNumberEngine
+            // so "+1 (202) 555-0146 ext. 102" and "+44 (0) 7700 900123" send clean E.164 digits to /check.
             if (trimmed[0] == '+') {
-                val intlDigits = trimmed.extractDigits()
-                if (intlDigits.length in 8..15 && !intlDigits.startsWith('0')) {
+                val intlDigits = extractValidE164Digits(trimmed)
+                if (intlDigits != null) {
                     numbers.add(intlDigits)
                     continue
                 }
@@ -240,17 +247,19 @@ object WhatsAppAccuracyMatcher {
 
         val parts = WhatsAppNameSyncPlanner.splitRawNumbers(contact.rawNumbers)
         for (index in parts.indices) {
-            val trimmed = WhatsAppNameSyncPlanner.extractNetworkDialablePortion(parts[index])
+            val trimmed = parts[index].stripPostDialOrExtension().trim()
             if (trimmed.isEmpty() || trimmed[0] == '*' || trimmed[0] == '#') continue
 
             val candidatesByDigits = LinkedHashMap<String, Boolean>(3)
             val rawDigits = trimmed.extractDigits()
+            var resolvedPlusDigits: String? = null
 
             if (trimmed[0] == '+') {
-                // Explicit international format: rawDigits is already E.164 digits
-                if (rawDigits.length in 8..15 && !rawDigits.startsWith('0')) {
-                    candidatesByDigits[rawDigits] = true
-                    if (rawDigits == contactNormDigits) usedContactNorm = true
+                // Explicit international format: normalize through CommonPhoneNumberEngine to strip redundant trunk 0s
+                resolvedPlusDigits = extractValidE164Digits(trimmed)
+                if (resolvedPlusDigits != null) {
+                    candidatesByDigits[resolvedPlusDigits] = true
+                    if (resolvedPlusDigits == contactNormDigits) usedContactNorm = true
                 }
             } else if (parts.size == 1 && contactNormDigits != null) {
                 // Single-number contact with pre-computed +E.164 normalizedNumber
@@ -279,7 +288,7 @@ object WhatsAppAccuracyMatcher {
             }
 
             if (rawDigits.length in 8..15 && !candidatesByDigits.containsKey(rawDigits)) {
-                candidatesByDigits[rawDigits] = trimmed[0] == '+'
+                candidatesByDigits[rawDigits] = trimmed[0] == '+' && resolvedPlusDigits == null
             }
 
             if (candidatesByDigits.isNotEmpty()) {
@@ -299,9 +308,11 @@ object WhatsAppAccuracyMatcher {
     }
 
     private fun extractValidE164Digits(value: String?): String? {
-        val trimmed = value?.trim() ?: return null
+        val trimmed = value?.stripPostDialOrExtension()?.trim() ?: return null
         if (!trimmed.startsWith('+')) return null
-        return trimmed.extractDigits().takeIf { it.length in 8..15 && !it.startsWith('0') }
+        val normalized = CommonPhoneNumberEngine.normalizeToE164(trimmed, "ZZ")
+        if (!normalized.startsWith('+')) return null
+        return normalized.extractDigits().takeIf { it.length in 8..15 && !it.startsWith('0') }
     }
 
     private fun doesPartNormalizeToContactNorm(
@@ -311,7 +322,8 @@ object WhatsAppAccuracyMatcher {
         detectedRegion: String?
     ): Boolean {
         if (dialable.startsWith('+')) {
-            return rawDigits == contactNormDigits
+            val intlDigits = extractValidE164Digits(dialable) ?: rawDigits
+            return intlDigits == contactNormDigits
         }
         if (!detectedRegion.isNullOrBlank() && !detectedRegion.equals("ZZ", ignoreCase = true)) {
             val engineDigits = extractValidE164Digits(

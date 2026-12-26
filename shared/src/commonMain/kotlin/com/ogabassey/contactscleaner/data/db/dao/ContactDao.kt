@@ -34,38 +34,38 @@ interface ContactDao {
                 WHERE is_whatsapp = 0
                 AND TRIM(raw_numbers) != ''
                 AND is_sensitive = 0
-                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
                 AND TRIM(raw_numbers) NOT LIKE '*%'
                 AND TRIM(raw_numbers) NOT LIKE '#%'
                 AND (junk_type IS NULL OR junk_type NOT IN ('NO_NUMBER', 'SHORT_NUMBER'))
                 AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
             ) as nonWhatsAppCount,
-            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as junkCount,
+            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as junkCount,
             (SELECT COUNT(*) FROM (
                 SELECT duplicate_type, matching_key FROM contacts
                 WHERE duplicate_type IS NOT NULL
                 AND matching_key IS NOT NULL AND matching_key != ''
-                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
                 AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
                 GROUP BY duplicate_type, matching_key
                 HAVING COUNT(*) > 1
             )) as duplicateCount,
-            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as noNameCount,
-            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as noNumberCount,
-            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'INVALID_CHAR' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as invalidCharCount,
-            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'LONG_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as longNumberCount,
-            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SHORT_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as shortNumberCount,
-            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'REPETITIVE_DIGITS' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as repetitiveNumberCount,
-            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SYMBOL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as symbolNameCount,
-            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NUMERICAL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as numericalNameCount,
-            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'EMOJI_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as emojiNameCount,
-            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'FANCY_FONT_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as fancyFontCount,
+            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as noNameCount,
+            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as noNumberCount,
+            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'INVALID_CHAR' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as invalidCharCount,
+            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'LONG_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as longNumberCount,
+            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SHORT_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as shortNumberCount,
+            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'REPETITIVE_DIGITS' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as repetitiveNumberCount,
+            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SYMBOL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as symbolNameCount,
+            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NUMERICAL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as numericalNameCount,
+            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'EMOJI_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as emojiNameCount,
+            SUM(CASE WHEN is_junk = 1 AND is_sensitive = 0 AND junk_type = 'FANCY_FONT_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as fancyFontCount,
             (SELECT COUNT(DISTINCT COALESCE(account_type, '') || ':' || COALESCE(account_name, '')) FROM contacts WHERE account_type IS NOT NULL AND account_type != '') as accountCount,
             (SELECT COUNT(*) FROM (
                 SELECT matching_key FROM contacts
                 WHERE duplicate_type = 'NUMBER_MATCH'
                 AND matching_key IS NOT NULL AND matching_key != ''
-                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
                 AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
                 GROUP BY matching_key
                 HAVING COUNT(*) > 1
@@ -74,7 +74,7 @@ interface ContactDao {
                 SELECT matching_key FROM contacts
                 WHERE duplicate_type = 'EMAIL_MATCH'
                 AND matching_key IS NOT NULL AND matching_key != ''
-                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
                 AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
                 GROUP BY matching_key
                 HAVING COUNT(*) > 1
@@ -83,18 +83,18 @@ interface ContactDao {
                 SELECT matching_key FROM contacts
                 WHERE duplicate_type = 'NAME_MATCH'
                 AND matching_key IS NOT NULL AND matching_key != ''
-                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
                 AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
                 GROUP BY matching_key
                 HAVING COUNT(*) > 1
             )) as duplicateNameCount,
-            SUM(CASE WHEN is_format_issue = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as formatIssueCount,
-            SUM(CASE WHEN is_sensitive = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') THEN 1 ELSE 0 END) as sensitiveCount,
+            SUM(CASE WHEN is_format_issue = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) THEN 1 ELSE 0 END) as formatIssueCount,
+            SUM(CASE WHEN is_sensitive = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') THEN 1 ELSE 0 END) as sensitiveCount,
             (SELECT COUNT(*) FROM (
                 SELECT matching_key FROM contacts
                 WHERE duplicate_type = 'SIMILAR_NAME_MATCH'
                 AND matching_key IS NOT NULL AND matching_key != ''
-                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
                 AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
                 GROUP BY matching_key
                 HAVING COUNT(*) > 1
@@ -102,16 +102,20 @@ interface ContactDao {
             (SELECT COUNT(*) FROM (
                 SELECT matching_key FROM contacts
                 WHERE matching_key IS NOT NULL AND matching_key != ''
-                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+                AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
                 AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
                 AND (duplicate_type IS NULL OR duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH'))
                 AND (TRIM(raw_numbers) != '' OR TRIM(raw_emails) != '')
                 AND (
                     duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH')
-                    OR matching_key LIKE '+%'
-                    OR matching_key LIKE '%@%'
-                    OR (TRIM(raw_numbers) != '' AND matching_key = normalized_number)
-                    OR (duplicate_type IS NULL AND TRIM(raw_numbers) != '' AND matching_key != COALESCE(display_name, '') AND matching_key != LOWER(TRIM(COALESCE(display_name, ''))))
+                    OR (
+                        duplicate_type IS NULL
+                        AND (
+                            matching_key LIKE '+%'
+                            OR matching_key LIKE '%@%'
+                            OR (normalized_number IS NOT NULL AND normalized_number != '' AND matching_key = normalized_number)
+                        )
+                    )
                 )
                 GROUP BY matching_key
                 HAVING COUNT(DISTINCT COALESCE(account_type,'') || ':' || COALESCE(account_name,'')) > 1
@@ -132,7 +136,7 @@ interface ContactDao {
         WHERE is_whatsapp = 0
         AND TRIM(raw_numbers) != ''
         AND is_sensitive = 0
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND TRIM(raw_numbers) NOT LIKE '*%'
         AND TRIM(raw_numbers) NOT LIKE '#%'
         AND (junk_type IS NULL OR junk_type NOT IN ('NO_NUMBER', 'SHORT_NUMBER'))
@@ -143,7 +147,7 @@ interface ContactDao {
     @Query("SELECT COUNT(*) FROM contacts WHERE is_telegram = 1")
     suspend fun countTelegram(): Int
 
-    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun countJunk(): Int
 
     @Query("""
@@ -151,7 +155,7 @@ interface ContactDao {
             SELECT duplicate_type, matching_key FROM contacts
             WHERE duplicate_type IS NOT NULL
             AND matching_key IS NOT NULL AND matching_key != ''
-            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
             AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
             GROUP BY duplicate_type, matching_key
             HAVING COUNT(*) > 1
@@ -159,34 +163,34 @@ interface ContactDao {
     """)
     suspend fun countDuplicates(): Int
 
-    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun countNoName(): Int
 
-    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun countNoNumber(): Int
 
-    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'INVALID_CHAR' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'INVALID_CHAR' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun countInvalidChar(): Int
 
-    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'LONG_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'LONG_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun countLongNumber(): Int
 
-    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SHORT_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SHORT_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun countShortNumber(): Int
 
-    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'REPETITIVE_DIGITS' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'REPETITIVE_DIGITS' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun countRepetitiveNumber(): Int
 
-    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SYMBOL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SYMBOL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun countSymbolName(): Int
 
-    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NUMERICAL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NUMERICAL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun countNumericalName(): Int
 
-    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'EMOJI_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'EMOJI_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun countEmojiName(): Int
 
-    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'FANCY_FONT_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT COUNT(*) FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'FANCY_FONT_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun countFancyFontName(): Int
 
     @Query("SELECT COUNT(DISTINCT COALESCE(account_type, '') || ':' || COALESCE(account_name, '')) FROM contacts WHERE account_type IS NOT NULL AND account_type != ''")
@@ -197,7 +201,7 @@ interface ContactDao {
             SELECT matching_key FROM contacts
             WHERE duplicate_type = 'NUMBER_MATCH'
             AND matching_key IS NOT NULL AND matching_key != ''
-            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
             AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
             GROUP BY matching_key
             HAVING COUNT(*) > 1
@@ -210,7 +214,7 @@ interface ContactDao {
             SELECT matching_key FROM contacts
             WHERE duplicate_type = 'EMAIL_MATCH'
             AND matching_key IS NOT NULL AND matching_key != ''
-            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
             AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
             GROUP BY matching_key
             HAVING COUNT(*) > 1
@@ -223,7 +227,7 @@ interface ContactDao {
             SELECT matching_key FROM contacts
             WHERE duplicate_type = 'NAME_MATCH'
             AND matching_key IS NOT NULL AND matching_key != ''
-            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
             AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
             GROUP BY matching_key
             HAVING COUNT(*) > 1
@@ -231,10 +235,10 @@ interface ContactDao {
     """)
     suspend fun countDuplicateNames(): Int
 
-    @Query("SELECT COUNT(*) FROM contacts WHERE is_format_issue = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT COUNT(*) FROM contacts WHERE is_format_issue = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun countFormatIssues(): Int
 
-    @Query("SELECT COUNT(*) FROM contacts WHERE is_sensitive = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')")
+    @Query("SELECT COUNT(*) FROM contacts WHERE is_sensitive = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')")
     suspend fun countSensitive(): Int
 
     @Query("""
@@ -242,7 +246,7 @@ interface ContactDao {
             SELECT matching_key FROM contacts
             WHERE duplicate_type = 'SIMILAR_NAME_MATCH'
             AND matching_key IS NOT NULL AND matching_key != ''
-            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
             AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
             GROUP BY matching_key
             HAVING COUNT(*) > 1
@@ -258,16 +262,20 @@ interface ContactDao {
         SELECT COUNT(*) FROM (
             SELECT matching_key FROM contacts
             WHERE matching_key IS NOT NULL AND matching_key != ''
-            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
             AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
             AND (duplicate_type IS NULL OR duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH'))
             AND (TRIM(raw_numbers) != '' OR TRIM(raw_emails) != '')
             AND (
                 duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH')
-                OR matching_key LIKE '+%'
-                OR matching_key LIKE '%@%'
-                OR (TRIM(raw_numbers) != '' AND matching_key = normalized_number)
-                OR (duplicate_type IS NULL AND TRIM(raw_numbers) != '' AND matching_key != COALESCE(display_name, '') AND matching_key != LOWER(TRIM(COALESCE(display_name, ''))))
+                OR (
+                    duplicate_type IS NULL
+                    AND (
+                        matching_key LIKE '+%'
+                        OR matching_key LIKE '%@%'
+                        OR (normalized_number IS NOT NULL AND normalized_number != '' AND matching_key = normalized_number)
+                    )
+                )
             )
             GROUP BY matching_key
             HAVING COUNT(DISTINCT COALESCE(account_type,'') || ':' || COALESCE(account_name,'')) > 1
@@ -275,35 +283,118 @@ interface ContactDao {
     """)
     suspend fun countCrossAccountContacts(): Int
 
+    @Query("""
+        SELECT COUNT(*) FROM contacts
+        WHERE duplicate_type IS NOT NULL
+        AND matching_key IS NOT NULL AND matching_key != ''
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
+        AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
+        AND EXISTS (
+            SELECT 1 FROM contacts c2
+            WHERE c2.duplicate_type = contacts.duplicate_type
+            AND c2.matching_key = contacts.matching_key
+            AND c2.id != contacts.id
+            AND c2.id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
+            AND (c2.account_type IS NULL OR c2.account_type = '' OR (LOWER(c2.account_type) NOT LIKE '%whatsapp%' AND LOWER(c2.account_type) NOT LIKE '%telegram%'))
+        )
+    """)
+    suspend fun countDuplicateContactRows(): Int
+
+    @Query("""
+        SELECT COUNT(*) FROM contacts
+        WHERE duplicate_type = :duplicateType
+        AND matching_key IS NOT NULL AND matching_key != ''
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
+        AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
+        AND EXISTS (
+            SELECT 1 FROM contacts c2
+            WHERE c2.duplicate_type = contacts.duplicate_type
+            AND c2.matching_key = contacts.matching_key
+            AND c2.id != contacts.id
+            AND c2.id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
+            AND (c2.account_type IS NULL OR c2.account_type = '' OR (LOWER(c2.account_type) NOT LIKE '%whatsapp%' AND LOWER(c2.account_type) NOT LIKE '%telegram%'))
+        )
+    """)
+    suspend fun countDuplicateContactRowsByType(duplicateType: String): Int
+
+    @Query("""
+        SELECT COUNT(*) FROM contacts
+        WHERE (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
+        AND (duplicate_type IS NULL OR duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH'))
+        AND (TRIM(raw_numbers) != '' OR TRIM(raw_emails) != '')
+        AND (
+            duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH')
+            OR (
+                duplicate_type IS NULL
+                AND (
+                    matching_key LIKE '+%'
+                    OR matching_key LIKE '%@%'
+                    OR (normalized_number IS NOT NULL AND normalized_number != '' AND matching_key = normalized_number)
+                )
+            )
+        )
+        AND matching_key IN (
+            SELECT matching_key FROM contacts
+            WHERE matching_key IS NOT NULL AND matching_key != ''
+            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
+            AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
+            AND (duplicate_type IS NULL OR duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH'))
+            AND (TRIM(raw_numbers) != '' OR TRIM(raw_emails) != '')
+            AND (
+                duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH')
+                OR (
+                    duplicate_type IS NULL
+                    AND (
+                        matching_key LIKE '+%'
+                        OR matching_key LIKE '%@%'
+                        OR (normalized_number IS NOT NULL AND normalized_number != '' AND matching_key = normalized_number)
+                    )
+                )
+            )
+            GROUP BY matching_key
+            HAVING COUNT(DISTINCT COALESCE(account_type,'') || ':' || COALESCE(account_name,'')) > 1
+        )
+    """)
+    suspend fun countCrossAccountContactRows(): Int
+
     /**
      * Get all contacts that exist in multiple editable accounts by phone/email identity.
      */
     @Query("""
         SELECT * FROM contacts
         WHERE (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (duplicate_type IS NULL OR duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH'))
         AND (TRIM(raw_numbers) != '' OR TRIM(raw_emails) != '')
         AND (
             duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH')
-            OR matching_key LIKE '+%'
-            OR matching_key LIKE '%@%'
-            OR (TRIM(raw_numbers) != '' AND matching_key = normalized_number)
-            OR (duplicate_type IS NULL AND TRIM(raw_numbers) != '' AND matching_key != COALESCE(display_name, '') AND matching_key != LOWER(TRIM(COALESCE(display_name, ''))))
+            OR (
+                duplicate_type IS NULL
+                AND (
+                    matching_key LIKE '+%'
+                    OR matching_key LIKE '%@%'
+                    OR (normalized_number IS NOT NULL AND normalized_number != '' AND matching_key = normalized_number)
+                )
+            )
         )
         AND matching_key IN (
             SELECT matching_key FROM contacts
             WHERE matching_key IS NOT NULL AND matching_key != ''
-            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
             AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
             AND (duplicate_type IS NULL OR duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH'))
             AND (TRIM(raw_numbers) != '' OR TRIM(raw_emails) != '')
             AND (
                 duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH')
-                OR matching_key LIKE '+%'
-                OR matching_key LIKE '%@%'
-                OR (TRIM(raw_numbers) != '' AND matching_key = normalized_number)
-                OR (duplicate_type IS NULL AND TRIM(raw_numbers) != '' AND matching_key != COALESCE(display_name, '') AND matching_key != LOWER(TRIM(COALESCE(display_name, ''))))
+                OR (
+                    duplicate_type IS NULL
+                    AND (
+                        matching_key LIKE '+%'
+                        OR matching_key LIKE '%@%'
+                        OR (normalized_number IS NOT NULL AND normalized_number != '' AND matching_key = normalized_number)
+                    )
+                )
             )
             GROUP BY matching_key
             HAVING COUNT(DISTINCT COALESCE(account_type,'') || ':' || COALESCE(account_name,'')) > 1
@@ -318,16 +409,20 @@ interface ContactDao {
     @Query("""
         SELECT * FROM contacts
         WHERE matching_key = :matchingKey
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
         AND (duplicate_type IS NULL OR duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH'))
         AND (TRIM(raw_numbers) != '' OR TRIM(raw_emails) != '')
         AND (
             duplicate_type IN ('NUMBER_MATCH', 'EMAIL_MATCH')
-            OR matching_key LIKE '+%'
-            OR matching_key LIKE '%@%'
-            OR (TRIM(raw_numbers) != '' AND matching_key = normalized_number)
-            OR (duplicate_type IS NULL AND TRIM(raw_numbers) != '' AND matching_key != COALESCE(display_name, '') AND matching_key != LOWER(TRIM(COALESCE(display_name, ''))))
+            OR (
+                duplicate_type IS NULL
+                AND (
+                    matching_key LIKE '+%'
+                    OR matching_key LIKE '%@%'
+                    OR (normalized_number IS NOT NULL AND normalized_number != '' AND matching_key = normalized_number)
+                )
+            )
         )
         ORDER BY account_type, account_name
     """)
@@ -341,7 +436,7 @@ interface ContactDao {
         FROM contacts
         WHERE duplicate_type IS NOT NULL
         AND matching_key IS NOT NULL AND matching_key != ''
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
         GROUP BY duplicate_type, matching_key
         HAVING COUNT(*) > 1
@@ -349,16 +444,16 @@ interface ContactDao {
     """)
     suspend fun getAllDuplicateGroups(): List<DuplicateGroupSummary>
 
-    @Query("SELECT matching_key as groupKey, COUNT(*) as count, COALESCE(GROUP_CONCAT(display_name), '') as previewNames FROM contacts WHERE duplicate_type = 'NUMBER_MATCH' AND matching_key IS NOT NULL AND matching_key != '' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) GROUP BY matching_key HAVING COUNT(*) > 1 ORDER BY count DESC")
+    @Query("SELECT matching_key as groupKey, COUNT(*) as count, COALESCE(GROUP_CONCAT(display_name), '') as previewNames FROM contacts WHERE duplicate_type = 'NUMBER_MATCH' AND matching_key IS NOT NULL AND matching_key != '' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) GROUP BY matching_key HAVING COUNT(*) > 1 ORDER BY count DESC")
     suspend fun getDuplicateNumberGroups(): List<DuplicateGroupSummary>
 
-    @Query("SELECT matching_key as groupKey, COUNT(*) as count, COALESCE(GROUP_CONCAT(display_name), '') as previewNames FROM contacts WHERE duplicate_type = 'EMAIL_MATCH' AND matching_key IS NOT NULL AND matching_key != '' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) GROUP BY matching_key HAVING COUNT(*) > 1 ORDER BY count DESC")
+    @Query("SELECT matching_key as groupKey, COUNT(*) as count, COALESCE(GROUP_CONCAT(display_name), '') as previewNames FROM contacts WHERE duplicate_type = 'EMAIL_MATCH' AND matching_key IS NOT NULL AND matching_key != '' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) GROUP BY matching_key HAVING COUNT(*) > 1 ORDER BY count DESC")
     suspend fun getDuplicateEmailGroups(): List<DuplicateGroupSummary>
 
-    @Query("SELECT matching_key as groupKey, COUNT(*) as count, COALESCE(GROUP_CONCAT(display_name), '') as previewNames FROM contacts WHERE duplicate_type = 'NAME_MATCH' AND matching_key IS NOT NULL AND matching_key != '' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) GROUP BY matching_key HAVING COUNT(*) > 1 ORDER BY count DESC")
+    @Query("SELECT matching_key as groupKey, COUNT(*) as count, COALESCE(GROUP_CONCAT(display_name), '') as previewNames FROM contacts WHERE duplicate_type = 'NAME_MATCH' AND matching_key IS NOT NULL AND matching_key != '' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) GROUP BY matching_key HAVING COUNT(*) > 1 ORDER BY count DESC")
     suspend fun getDuplicateNameGroups(): List<DuplicateGroupSummary>
 
-    @Query("SELECT matching_key as groupKey, COUNT(*) as count, COALESCE(GROUP_CONCAT(display_name), '') as previewNames FROM contacts WHERE duplicate_type = 'SIMILAR_NAME_MATCH' AND matching_key IS NOT NULL AND matching_key != '' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) GROUP BY matching_key HAVING COUNT(*) > 1 ORDER BY count DESC")
+    @Query("SELECT matching_key as groupKey, COUNT(*) as count, COALESCE(GROUP_CONCAT(display_name), '') as previewNames FROM contacts WHERE duplicate_type = 'SIMILAR_NAME_MATCH' AND matching_key IS NOT NULL AND matching_key != '' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) GROUP BY matching_key HAVING COUNT(*) > 1 ORDER BY count DESC")
     suspend fun getSimilarNameGroups(): List<DuplicateGroupSummary>
 
     @Query("SELECT account_type as accountType, account_name as accountName, COUNT(*) as count FROM contacts WHERE account_type IS NOT NULL AND account_type != '' GROUP BY account_type, account_name ORDER BY count DESC")
@@ -370,7 +465,7 @@ interface ContactDao {
         WHERE duplicate_type IS NOT NULL
         AND matching_key IS NOT NULL AND matching_key != ''
         AND (duplicate_type || '|' || matching_key) = :compositeKey
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
     """)
     suspend fun getContactsByCompositeDuplicateKey(compositeKey: String): List<LocalContact>
@@ -379,21 +474,21 @@ interface ContactDao {
         SELECT * FROM contacts
         WHERE duplicate_type = :duplicateType
         AND matching_key = :key
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
     """)
     suspend fun getContactsByDuplicateTypeAndKey(duplicateType: String, key: String): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE matching_key = :key AND duplicate_type = 'NUMBER_MATCH' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT * FROM contacts WHERE matching_key = :key AND duplicate_type = 'NUMBER_MATCH' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getContactsByNumberKey(key: String): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE matching_key = :key AND duplicate_type = 'EMAIL_MATCH' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT * FROM contacts WHERE matching_key = :key AND duplicate_type = 'EMAIL_MATCH' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getContactsByEmailKey(key: String): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE matching_key = :key AND duplicate_type = 'NAME_MATCH' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT * FROM contacts WHERE matching_key = :key AND duplicate_type = 'NAME_MATCH' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getContactsByNameKey(key: String): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE matching_key = :key AND duplicate_type = 'SIMILAR_NAME_MATCH' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT * FROM contacts WHERE matching_key = :key AND duplicate_type = 'SIMILAR_NAME_MATCH' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getContactsBySimilarNameKey(key: String): List<LocalContact>
 
     // --- ID Lists ---
@@ -402,7 +497,7 @@ interface ContactDao {
         WHERE is_whatsapp = 0
         AND TRIM(raw_numbers) != ''
         AND is_sensitive = 0
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND TRIM(raw_numbers) NOT LIKE '*%'
         AND TRIM(raw_numbers) NOT LIKE '#%'
         AND (junk_type IS NULL OR junk_type NOT IN ('NO_NUMBER', 'SHORT_NUMBER'))
@@ -410,40 +505,40 @@ interface ContactDao {
     """)
     suspend fun getNonWhatsAppContactIds(): List<Long>
 
-    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getJunkContactIds(): List<Long>
 
-    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getNoNameContactIds(): List<Long>
 
-    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getNoNumberContactIds(): List<Long>
 
-    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'INVALID_CHAR' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'INVALID_CHAR' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getInvalidCharContactIds(): List<Long>
 
-    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'LONG_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'LONG_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getLongNumberContactIds(): List<Long>
 
-    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SHORT_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SHORT_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getShortNumberContactIds(): List<Long>
 
-    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'REPETITIVE_DIGITS' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'REPETITIVE_DIGITS' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getRepetitiveNumberContactIds(): List<Long>
 
-    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SYMBOL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SYMBOL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getSymbolNameContactIds(): List<Long>
 
-    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NUMERICAL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NUMERICAL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getNumericalNameContactIds(): List<Long>
 
-    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'EMOJI_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'EMOJI_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getEmojiNameContactIds(): List<Long>
 
-    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'FANCY_FONT_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT id FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'FANCY_FONT_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getFancyFontNameContactIds(): List<Long>
 
-    @Query("SELECT id FROM contacts WHERE is_format_issue = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT id FROM contacts WHERE is_format_issue = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getFormatIssueIds(): List<Long>
 
     // --- Multiplatform Room Paging 3 Queries (Android + iOS KMP) ---
@@ -462,7 +557,7 @@ interface ContactDao {
         WHERE is_whatsapp = 0
         AND TRIM(raw_numbers) != ''
         AND is_sensitive = 0
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND TRIM(raw_numbers) NOT LIKE '*%'
         AND TRIM(raw_numbers) NOT LIKE '#%'
         AND (junk_type IS NULL OR junk_type NOT IN ('NO_NUMBER', 'SHORT_NUMBER'))
@@ -475,7 +570,7 @@ interface ContactDao {
         SELECT * FROM contacts
         WHERE is_junk = 1
         AND is_sensitive = 0
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
         ORDER BY CASE WHEN TRIM(COALESCE(display_name, '')) = '' THEN 1 ELSE 0 END ASC, COALESCE(display_name, '') COLLATE NOCASE ASC, id ASC
     """)
@@ -484,7 +579,7 @@ interface ContactDao {
     @Query("""
         SELECT * FROM contacts
         WHERE is_format_issue = 1
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
         ORDER BY CASE WHEN TRIM(COALESCE(display_name, '')) = '' THEN 1 ELSE 0 END ASC, COALESCE(display_name, '') COLLATE NOCASE ASC, id ASC
     """)
@@ -493,7 +588,7 @@ interface ContactDao {
     @Query("""
         SELECT * FROM contacts
         WHERE is_sensitive = 1
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         ORDER BY CASE WHEN TRIM(COALESCE(display_name, '')) = '' THEN 1 ELSE 0 END ASC, COALESCE(display_name, '') COLLATE NOCASE ASC, id ASC
     """)
     fun getSensitiveContactsPagingSource(): PagingSource<Int, LocalContact>
@@ -503,14 +598,14 @@ interface ContactDao {
         WHERE is_junk = 1
         AND is_sensitive = 0
         AND junk_type = :junkType
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
         ORDER BY CASE WHEN TRIM(COALESCE(display_name, '')) = '' THEN 1 ELSE 0 END ASC, COALESCE(display_name, '') COLLATE NOCASE ASC, id ASC
     """)
     fun getJunkByTypePagingSource(junkType: String): PagingSource<Int, LocalContact>
 
     // --- Snapshot Queries ---
-    @Query("SELECT * FROM contacts WHERE is_format_issue = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY detected_region ASC, normalized_number ASC")
+    @Query("SELECT * FROM contacts WHERE is_format_issue = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY detected_region ASC, normalized_number ASC")
     suspend fun getFormatIssueContactsSnapshot(): List<LocalContact>
 
     @Query("SELECT * FROM contacts WHERE id IN (:ids)")
@@ -533,7 +628,7 @@ interface ContactDao {
         WHERE is_whatsapp = 0
         AND TRIM(raw_numbers) != ''
         AND is_sensitive = 0
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND TRIM(raw_numbers) NOT LIKE '*%'
         AND TRIM(raw_numbers) NOT LIKE '#%'
         AND (junk_type IS NULL OR junk_type NOT IN ('NO_NUMBER', 'SHORT_NUMBER'))
@@ -541,71 +636,70 @@ interface ContactDao {
     """)
     suspend fun getNonWhatsAppContactsSnapshot(): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
+    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))")
     suspend fun getJunkContactsSnapshot(): List<LocalContact>
 
     @Query("""
         SELECT * FROM contacts
         WHERE duplicate_type IS NOT NULL
         AND matching_key IS NOT NULL AND matching_key != ''
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
-        AND (duplicate_type || '|' || matching_key) IN (
-            SELECT duplicate_type || '|' || matching_key FROM contacts
-            WHERE duplicate_type IS NOT NULL
-            AND matching_key IS NOT NULL AND matching_key != ''
-            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
-            AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
-            GROUP BY duplicate_type, matching_key
-            HAVING COUNT(*) > 1
+        AND EXISTS (
+            SELECT 1 FROM contacts c2
+            WHERE c2.duplicate_type = contacts.duplicate_type
+            AND c2.matching_key = contacts.matching_key
+            AND c2.id != contacts.id
+            AND c2.id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
+            AND (c2.account_type IS NULL OR c2.account_type = '' OR (LOWER(c2.account_type) NOT LIKE '%whatsapp%' AND LOWER(c2.account_type) NOT LIKE '%telegram%'))
         )
     """)
     suspend fun getDuplicateContactsSnapshot(): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_sensitive = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')")
+    @Query("SELECT * FROM contacts WHERE is_sensitive = 1 AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')")
     suspend fun getSensitiveContactsSnapshot(): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
+    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
     suspend fun getNoNameContactsSnapshot(): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
+    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NO_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
     suspend fun getNoNumberContactsSnapshot(): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'INVALID_CHAR' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
+    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'INVALID_CHAR' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
     suspend fun getInvalidCharContactsSnapshot(): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'LONG_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
+    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'LONG_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
     suspend fun getLongNumberContactsSnapshot(): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SHORT_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
+    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SHORT_NUMBER' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
     suspend fun getShortNumberContactsSnapshot(): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'REPETITIVE_DIGITS' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
+    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'REPETITIVE_DIGITS' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
     suspend fun getRepetitiveNumberContactsSnapshot(): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SYMBOL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
+    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'SYMBOL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
     suspend fun getSymbolNameContactsSnapshot(): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NUMERICAL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
+    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'NUMERICAL_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
     suspend fun getNumericalNameContactsSnapshot(): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'EMOJI_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
+    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'EMOJI_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
     suspend fun getEmojiNameContactsSnapshot(): List<LocalContact>
 
-    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'FANCY_FONT_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
+    @Query("SELECT * FROM contacts WHERE is_junk = 1 AND is_sensitive = 0 AND junk_type = 'FANCY_FONT_NAME' AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*') AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%')) ORDER BY display_name ASC")
     suspend fun getFancyFontNameContactsSnapshot(): List<LocalContact>
 
     @Query("""
         SELECT * FROM contacts
         WHERE duplicate_type = 'NUMBER_MATCH'
         AND matching_key IS NOT NULL AND matching_key != ''
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
         AND matching_key IN (
             SELECT matching_key FROM contacts
             WHERE duplicate_type = 'NUMBER_MATCH'
             AND matching_key IS NOT NULL AND matching_key != ''
-            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
             AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
             GROUP BY matching_key
             HAVING COUNT(*) > 1
@@ -618,13 +712,13 @@ interface ContactDao {
         SELECT * FROM contacts
         WHERE duplicate_type = 'EMAIL_MATCH'
         AND matching_key IS NOT NULL AND matching_key != ''
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
         AND matching_key IN (
             SELECT matching_key FROM contacts
             WHERE duplicate_type = 'EMAIL_MATCH'
             AND matching_key IS NOT NULL AND matching_key != ''
-            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
             AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
             GROUP BY matching_key
             HAVING COUNT(*) > 1
@@ -637,13 +731,13 @@ interface ContactDao {
         SELECT * FROM contacts
         WHERE duplicate_type = 'NAME_MATCH'
         AND matching_key IS NOT NULL AND matching_key != ''
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
         AND matching_key IN (
             SELECT matching_key FROM contacts
             WHERE duplicate_type = 'NAME_MATCH'
             AND matching_key IS NOT NULL AND matching_key != ''
-            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
             AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
             GROUP BY matching_key
             HAVING COUNT(*) > 1
@@ -656,13 +750,13 @@ interface ContactDao {
         SELECT * FROM contacts
         WHERE duplicate_type = 'SIMILAR_NAME_MATCH'
         AND matching_key IS NOT NULL AND matching_key != ''
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
         AND matching_key IN (
             SELECT matching_key FROM contacts
             WHERE duplicate_type = 'SIMILAR_NAME_MATCH'
             AND matching_key IS NOT NULL AND matching_key != ''
-            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+            AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
             AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
             GROUP BY matching_key
             HAVING COUNT(*) > 1
@@ -692,7 +786,7 @@ interface ContactDao {
         SELECT * FROM contacts
         WHERE is_junk = 1
         AND is_sensitive = 0
-        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id GLOB '[0-9]*')
+        AND id NOT IN (SELECT CAST(id AS INTEGER) FROM ignored_contacts WHERE id != '' AND id NOT GLOB '*[^0-9]*')
         AND (account_type IS NULL OR account_type = '' OR (LOWER(account_type) NOT LIKE '%whatsapp%' AND LOWER(account_type) NOT LIKE '%telegram%'))
         ORDER BY display_name ASC
     """)

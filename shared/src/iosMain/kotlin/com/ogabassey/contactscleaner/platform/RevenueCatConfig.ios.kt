@@ -9,13 +9,20 @@ import platform.Foundation.NSBundle
  * to the default value. For different environments, override via Info.plist.
  */
 actual object RevenueCatConfig {
+    private fun String?.validIosKey(): String? =
+        this?.trim()?.removeSurrounding("\"")?.trim()
+            ?.takeIf { it.isNotBlank() && !it.startsWith("$(") && !it.startsWith("goog_") }
+
     actual val apiKey: String = run {
         // Try to read from Info.plist first, then compile-time Secrets, fall back to default
+        val plistIosKey = (NSBundle.mainBundle.objectForInfoDictionaryKey("REVENUECAT_IOS_API_KEY") as? String)
+            .validIosKey()
         val plistKey = (NSBundle.mainBundle.objectForInfoDictionaryKey("REVENUECAT_API_KEY") as? String)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() && !it.startsWith("$(") }
-        plistKey
-            ?: com.ogabassey.contactscleaner.platform.Secrets.REVENUECAT_API_KEY.takeIf { it.isNotBlank() }
+            .validIosKey()
+        plistIosKey
+            ?: plistKey
+            ?: Secrets.REVENUECAT_IOS_API_KEY.validIosKey()
+            ?: Secrets.REVENUECAT_API_KEY.validIosKey()
             ?: "appl_vmizWISapAnNocTguqHShpbggNq"
     }
 

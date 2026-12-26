@@ -23,13 +23,23 @@ class BackupRepositoryImpl(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     override suspend fun performBackup(contacts: List<Contact>, actionType: String, description: String) {
+        performBackupReturningId(contacts, actionType, description)
+    }
+
+    override suspend fun performBackupReturningId(
+        contacts: List<Contact>,
+        actionType: String,
+        description: String
+    ): Int? {
         val jsonString = json.encodeToString(contacts)
-        undoDao.insert(UndoLog(
+        val log = UndoLog(
             actionType = actionType,
             originalDataJson = jsonString,
             description = description,
             timestamp = Clock.System.now().toEpochMilliseconds()
-        ))
+        )
+        val insertedId = undoDao.insert(log).toInt()
+        return insertedId
     }
 
     override suspend fun getLastSnapshot(): Snapshot? {

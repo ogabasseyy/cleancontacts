@@ -8,15 +8,15 @@ if (localPropertiesFile.exists()) {
     localPropertiesFile.inputStream().use { localProperties.load(it) }
 }
 
-val waApiKey = localProperties.getProperty("WHATSAPP_DETECTOR_API_KEY")
-    ?: System.getenv("WHATSAPP_DETECTOR_API_KEY")
-    ?: ""
-val waBaseUrl = localProperties.getProperty("WHATSAPP_DETECTOR_BASE_URL")
-    ?: System.getenv("WHATSAPP_DETECTOR_BASE_URL")
-    ?: "https://api.contactscleaner.tech"
-val rcApiKey = localProperties.getProperty("REVENUECAT_API_KEY")
-    ?: System.getenv("REVENUECAT_API_KEY")
-    ?: ""
+fun readConfigProperty(name: String): String? =
+    localProperties.getProperty(name)?.trim()?.removeSurrounding("\"")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(name)?.trim()?.removeSurrounding("\"")?.trim()?.takeIf { it.isNotEmpty() }
+
+val waApiKey = readConfigProperty("WHATSAPP_DETECTOR_API_KEY") ?: ""
+val waBaseUrl = readConfigProperty("WHATSAPP_DETECTOR_BASE_URL") ?: "https://api.contactscleaner.tech"
+val rcApiKey = readConfigProperty("REVENUECAT_API_KEY") ?: ""
+val rcAndroidApiKey = readConfigProperty("REVENUECAT_ANDROID_API_KEY") ?: rcApiKey
+val rcIosApiKey = readConfigProperty("REVENUECAT_IOS_API_KEY") ?: rcApiKey
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -33,10 +33,14 @@ val generateSecrets = tasks.register("generateSecrets") {
     val apiKey = waApiKey
     val baseUrl = waBaseUrl
     val revenueCatKey = rcApiKey
+    val revenueCatAndroidKey = rcAndroidApiKey
+    val revenueCatIosKey = rcIosApiKey
     val outputDir = secretsDir.get().asFile
     inputs.property("apiKey", apiKey)
     inputs.property("baseUrl", baseUrl)
     inputs.property("revenueCatKey", revenueCatKey)
+    inputs.property("revenueCatAndroidKey", revenueCatAndroidKey)
+    inputs.property("revenueCatIosKey", revenueCatIosKey)
     outputs.dir(outputDir)
 
     doLast {
@@ -51,6 +55,8 @@ val generateSecrets = tasks.register("generateSecrets") {
         val escapedApiKey = escapeKotlinStringLiteral(apiKey)
         val escapedBaseUrl = escapeKotlinStringLiteral(baseUrl)
         val escapedRevenueCatKey = escapeKotlinStringLiteral(revenueCatKey)
+        val escapedRevenueCatAndroidKey = escapeKotlinStringLiteral(revenueCatAndroidKey)
+        val escapedRevenueCatIosKey = escapeKotlinStringLiteral(revenueCatIosKey)
         val file = File(outputDir, "com/ogabassey/contactscleaner/platform/Secrets.kt")
         file.parentFile.mkdirs()
         file.writeText(
@@ -61,6 +67,8 @@ val generateSecrets = tasks.register("generateSecrets") {
                 "    const val WHATSAPP_DETECTOR_API_KEY = \"$escapedApiKey\"",
                 "    const val WHATSAPP_DETECTOR_BASE_URL = \"$escapedBaseUrl\"",
                 "    const val REVENUECAT_API_KEY = \"$escapedRevenueCatKey\"",
+                "    const val REVENUECAT_ANDROID_API_KEY = \"$escapedRevenueCatAndroidKey\"",
+                "    const val REVENUECAT_IOS_API_KEY = \"$escapedRevenueCatIosKey\"",
                 "}",
                 ""
             ).joinToString("\n")

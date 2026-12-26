@@ -3,6 +3,7 @@ package com.ogabassey.contactscleaner.data.repository
 import com.ogabassey.contactscleaner.data.api.BusinessProfile
 import com.ogabassey.contactscleaner.data.api.WhatsAppContact
 import com.ogabassey.contactscleaner.data.db.entity.LocalContact
+import com.ogabassey.contactscleaner.util.encodeRawContactList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -101,7 +102,7 @@ class WhatsAppCloudSuitePlannerTest {
                 id = 10L,
                 displayName = "GIG Logistics",
                 rawNumbers = "08123456789",
-                rawEmails = "hello@giglogistics.com"
+                rawEmails = encodeRawContactList(listOf("billing@giglogistics.com", "hello@giglogistics.com"))
             ),
             localContact(
                 id = 11L,
@@ -289,11 +290,17 @@ class WhatsAppCloudSuitePlannerTest {
 
     @Test
     fun `supports newline rawNumbers dial pause suffixes and international regional E164 matching`() {
-        // 1. Dial-pause conference PIN "+1 (202) 555-0146,8887777" must NOT split into a fake dead secondary number
+        // 1. Dial-pause conference PIN "+1 (202) 555-0146,8887777" (and legacy ",102#") must NOT split into a fake dead secondary number
         val dialPauseContact = localContact(
             id = 100L,
             displayName = "Conference Bridge",
-            rawNumbers = "+1 (202) 555-0146,8887777"
+            rawNumbers = encodeRawContactList(listOf("+1 (202) 555-0146,8887777"))
+        ).copy(detectedRegion = "US")
+
+        val legacyPauseContact = localContact(
+            id = 107L,
+            displayName = "Office Extension",
+            rawNumbers = "+1 (202) 555-0146,102#"
         ).copy(detectedRegion = "US")
 
         // 2. Brazil, China, Spain, Singapore, Russia active WhatsApp numbers saved in local format
@@ -348,6 +355,7 @@ class WhatsAppCloudSuitePlannerTest {
             whatsAppContacts = waContacts,
             existingPhoneContacts = listOf(
                 dialPauseContact,
+                legacyPauseContact,
                 brazilContact,
                 chinaContact,
                 spainContact,
@@ -406,5 +414,69 @@ class WhatsAppCloudSuitePlannerTest {
         assertTrue(plan.businessEnrichments.isEmpty())
         assertTrue(plan.categoryLabels.isEmpty())
         assertTrue(plan.deadSecondaryNumbers.isEmpty())
+    }
+
+    @Test
+    fun `falls back to defaultRegion when foreign secondary format issue sets detectedRegion`() {
+        // US device user whose primary number is local US ("202-555-0146") and secondary missing-'+'
+        // UK number ("447700900123") set detectedRegion = "GB"
+        val usPrimaryWithUkSecondary = localContact(
+            id = 301L,
+            displayName = "Client 7",
+            rawNumbers = encodeRawContactList(listOf("202-555-0146", "447700900123"))
+        ).copy(isFormatIssue = true, detectedRegion = "GB")
+
+        // UK device user whose primary number is local UK trunk-0 ("020 7946 0958") and secondary
+        // missing-'+' US number ("12025550199") set detectedRegion = "US"
+        val ukPrimaryWithUsSecondary = localContact(
+            id = 302L,
+            displayName = "Vendor 4",
+            rawNumbers = encodeRawContactList(listOf("020 7946 0958", "12025550199"))
+        ).copy(isFormatIssue = true, detectedRegion = "US")
+
+        val usPlan = WhatsAppCloudSuitePlanner.plan(
+            whatsAppContacts = listOf(
+                WhatsAppContact(
+                    jid = "12025550146@s.whatsapp.net",
+                    phoneNumber = "+12025550146",
+                    pushName = "Jordan Carter"
+                )
+            ),
+            existingPhoneContacts = listOf(usPrimaryWithUkSecondary),
+            cachedWhatsAppResults = mapOf(
+                "12025550146" to true,
+                "447700900123" to false
+            ),
+            defaultRegion = "US"
+        )
+
+        assertEquals(1, usPlan.nicknameUpgrades.size)
+        assertEquals("Jordan Carter", usPlan.nicknameUpgrades.single().whatsAppName)
+        assertEquals(1, usPlan.deadSecondaryNumbers.size)
+        assertEquals(listOf("202-555-0146"), usPlan.deadSecondaryNumbers.single().activeWhatsAppNumbers)
+        assertEquals(listOf("447700900123"), usPlan.deadSecondaryNumbers.single().inactiveNumbersToRemove)
+        assertTrue(usPlan.deadSecondaryNumbers.single().verifiedInactiveByCloudCheck)
+
+        val ukPlan = WhatsAppCloudSuitePlanner.plan(
+            whatsAppContacts = listOf(
+                WhatsAppContact(
+                    jid = "442079460958@s.whatsapp.net",
+                    phoneNumber = "+442079460958",
+                    pushName = "Oliver Smith"
+                )
+            ),
+            existingPhoneContacts = listOf(ukPrimaryWithUsSecondary),
+            cachedWhatsAppResults = mapOf(
+                "442079460958" to true,
+                "12025550199" to false
+            ),
+            defaultRegion = "GB"
+        )
+
+        assertEquals(1, ukPlan.nicknameUpgrades.size)
+        assertEquals("Oliver Smith", ukPlan.nicknameUpgrades.single().whatsAppName)
+        assertEquals(1, ukPlan.deadSecondaryNumbers.size)
+        assertEquals(listOf("020 7946 0958"), ukPlan.deadSecondaryNumbers.single().activeWhatsAppNumbers)
+        assertEquals(listOf("12025550199"), ukPlan.deadSecondaryNumbers.single().inactiveNumbersToRemove)
     }
 }

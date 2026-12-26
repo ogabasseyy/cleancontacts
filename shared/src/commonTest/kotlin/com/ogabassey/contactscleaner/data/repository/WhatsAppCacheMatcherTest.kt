@@ -57,4 +57,44 @@ class WhatsAppCacheMatcherTest {
             )
         )
     }
+
+    @Test
+    fun matchesNewlineEncodedMultiNumberContacts() {
+        val cachedNumbers = setOf("2348031234567")
+
+        assertTrue(
+            WhatsAppCacheMatcher.hasCachedWhatsAppNumber(
+                rawNumbers = "01 234 5678\n+234 803 123 4567",
+                cachedNumbers = cachedNumbers
+            )
+        )
+    }
+
+    @Test
+    fun stripsPostDialPausesAndExtensionsBeforeMatching() {
+        val cachedNumbers = setOf("12025550146")
+
+        assertTrue(
+            WhatsAppCacheMatcher.hasCachedWhatsAppNumber(
+                rawNumbers = "+1 (202) 555-0146 ext. 102",
+                cachedNumbers = cachedNumbers
+            )
+        )
+        assertTrue(
+            WhatsAppCacheMatcher.hasCachedWhatsAppNumber(
+                rawNumbers = "+1 (202) 555-0146,102#\n",
+                cachedNumbers = cachedNumbers
+            )
+        )
+        assertTrue(
+            WhatsAppCacheMatcher.hasCachedWhatsAppNumber(
+                rawNumbers = "(202) 555-0146 ext. 102",
+                cachedNumbers = cachedNumbers,
+                normalizer = { clean ->
+                    val digits = clean.filter { it.isDigit() }
+                    if (digits.length == 10) "+1$digits" else null
+                }
+            )
+        )
+    }
 }

@@ -77,6 +77,56 @@ class IosContactRepository(
     override val logTag: String = "IosContactRepository"
     override val defaultAccountLabel: String = "iOS"
 
+    private data class WriteAheadMutationOutcome(
+        val succeeded: Boolean,
+        val anyCommitted: Boolean
+    )
+
+    private fun applyCachedWhatsAppResult(
+        contact: LocalContact,
+        cachedWhatsAppResults: Map<String, Boolean>
+    ): LocalContact {
+        return WhatsAppAccuracyMatcher.applyResults(
+            contact = contact,
+            results = cachedWhatsAppResults,
+            normalizer = { formatDetector.normalizeToE164(it) },
+            preserveExistingWhatsAppOnUnnormalizedLocal = true
+        )
+    }
+
+    private suspend fun migrateLegacyIgnoredContactIds(contacts: List<Contact>) {
+        if (contacts.isEmpty()) return
+        val existingIgnored = ignoredContactDao.getAll().first()
+        if (existingIgnored.isEmpty()) return
+
+        val ignoredById = existingIgnored.associateBy { it.id }
+        val migratedOldIds = HashSet<String>()
+        for (i in contacts.indices) {
+            val uid = contacts[i].platform_uid ?: continue
+            if (uid.isBlank()) continue
+            val oldId = IosContactsSource.legacyIosContactId(uid).toString()
+            if (!migratedOldIds.add(oldId)) continue
+            val oldRow = ignoredById[oldId] ?: continue
+            val newId = IosContactsSource.stableContactId(uid).toString()
+            if (newId != oldId) {
+                ignoredContactDao.insert(oldRow.copy(id = newId))
+                ignoredContactDao.delete(oldRow.id)
+            }
+        }
+    }
+
+    private suspend fun resolveAccuracyResultsFromValidSnapshot(
+        snapshot: CacheSnapshot.Valid
+    ): Map<String, Boolean> {
+        val rawResults = whatsAppRepository?.getCachedAccuracyResults().orEmpty()
+        val effectiveResults = if (rawResults.isNotEmpty()) {
+            rawResults
+        } else {
+            snapshot.numbers.associateWith { true }
+        }
+        return WhatsAppAccuracyMatcher.normalizeResults(effectiveResults)
+    }
+
     override suspend fun scanContacts(): Flow<ScanStatus> = flow {
         emit(ScanStatus.Progress(0.05f, "Loading contacts from device..."))
         emit(ScanStatus.Progress(0.10f, "Initializing scan..."))
@@ -96,24 +146,29 @@ class IosContactRepository(
         emit(ScanStatus.Progress(0.15f, "Analyzing ${total.formatWithCommas()} contacts..."))
         usageRepository.updateRawScannedCount(total)
 
-        // Load cached WhatsApp numbers using atomic cache snapshot
-        var whatsAppPhoneNumbers = emptySet<String>()
+        // Load cached WhatsApp accuracy results gated on atomic cache snapshot
+        var cachedWhatsAppResults = emptyMap<String, Boolean>()
         val deviceId = settings?.getStringOrNull(KEY_DEVICE_ID)
-        if (deviceId != null && whatsAppRepository != null) {
+        if (whatsAppRepository != null) {
             try {
                 emit(ScanStatus.Progress(0.18f, "Loading WhatsApp cache..."))
                 when (val snapshot = whatsAppRepository.getValidCacheSnapshot()) {
                     is CacheSnapshot.Valid -> {
-                        whatsAppPhoneNumbers = snapshot.numbers
-                        Logger.d("Logger", "📱 Using cached WhatsApp numbers: ${snapshot.numbers.size} (business: ${snapshot.businessCount})")
+                        cachedWhatsAppResults = resolveAccuracyResultsFromValidSnapshot(snapshot)
+                        Logger.d(
+                            "Logger",
+                            "📱 Using cached WhatsApp accuracy results: ${cachedWhatsAppResults.size} (business: ${snapshot.businessCount})"
+                        )
                     }
                     is CacheSnapshot.SyncInProgress -> {
-                        Logger.d("Logger", "⏳ WhatsApp cache sync in progress, using empty set for now")
+                        Logger.d("Logger", "⏳ WhatsApp cache sync in progress, using native flags for now")
                     }
                     is CacheSnapshot.Invalid -> {
-                        val status = whatsAppRepository.getSessionStatus(deviceId)
-                        if (status.connected) {
-                            Logger.e("Logger", "⚠️ WhatsApp cache empty/stale. Please sync WhatsApp contacts.")
+                        if (deviceId != null) {
+                            val status = whatsAppRepository.getSessionStatus(deviceId)
+                            if (status.connected) {
+                                Logger.e("Logger", "⚠️ WhatsApp cache empty/stale. Please sync WhatsApp contacts.")
+                            }
                         }
                     }
                 }
@@ -125,15 +180,18 @@ class IosContactRepository(
         }
         emit(ScanStatus.Progress(0.20f, "Processing contacts..."))
 
+        migrateLegacyIgnoredContactIds(contacts)
         val ignoredIds = loadIgnoredIdsSet()
         val validatedContacts = withContext(Dispatchers.Default) {
             val resultList = ArrayList<LocalContact>(contacts.size)
             for (i in contacts.indices) {
-                val entity = processContactToEntity(
-                    contact = contacts[i],
-                    ignoredIds = ignoredIds,
-                    checkProviderNormalizedDiff = false,
-                    whatsAppPhoneNumbers = whatsAppPhoneNumbers
+                val entity = applyCachedWhatsAppResult(
+                    contact = processContactToEntity(
+                        contact = contacts[i],
+                        ignoredIds = ignoredIds,
+                        checkProviderNormalizedDiff = false
+                    ),
+                    cachedWhatsAppResults = cachedWhatsAppResults
                 )
                 if (!isValidEntity(entity)) {
                     Logger.e("Logger", "⚠️ Filtered invalid contact: id=${entity.id}")
@@ -170,16 +228,35 @@ class IosContactRepository(
         val cards = getContactsSnapshotByIds(contactIds)
         if (cards.size != contactIds.size) return false
         if (cards.mapNotNull { it.platform_uid }.distinct().size != cards.size) return false
-        val live = cards.chunked(200).flatMap { batch ->
-            contactsSource.getContactsByUids(batch.mapNotNull { it.platform_uid })
+        val live = ArrayList<Contact>(cards.size)
+        for (batch in cards.chunked(200)) {
+            val fetched = contactsSource.getContactsByUidsOrNull(batch.mapNotNull { it.platform_uid })
+                ?: return false
+            live.addAll(fetched)
         }
-        val selected = liveTrashCards(cards, live) ?: return false
+        val liveByUid = live.associateBy { it.platform_uid }
+        val idsToDelete = LinkedHashSet<Long>(contactIds)
+        val normalizedCards = cards.map { card ->
+            val uid = card.platform_uid
+            val current = if (uid != null) liveByUid[uid] else null
+            if (uid != null &&
+                current != null &&
+                card.id == IosContactsSource.legacyIosContactId(uid) &&
+                current.id == IosContactsSource.stableContactId(uid)
+            ) {
+                idsToDelete.add(current.id)
+                card.copy(id = current.id)
+            } else {
+                card
+            }
+        }
+        val selected = liveTrashCards(normalizedCards, live) ?: return false
         val existing = trash().map { it.platform_uid }.toSet()
         if (selected.any { it.platform_uid in existing }) return false
         selected.chunked(TRASH_SNAPSHOT_BATCH_SIZE).forEach { batch ->
             backupRepository.performBackup(batch, "TRASH", "Trash • ${batch.size} cards still on device")
         }
-        contactIds.chunked(SQLITE_ID_QUERY_BATCH_SIZE).forEach { contactDao.deleteContacts(it) }
+        idsToDelete.toList().chunked(SQLITE_ID_QUERY_BATCH_SIZE).forEach { contactDao.deleteContacts(it) }
         val ignoredIds = loadIgnoredIdsSet()
         val rebuilt = withContext(Dispatchers.Default) {
             ContactDuplicateMetadataResolver.apply(contactDao.getAllContacts(), duplicateDetector, ignoredIds)
@@ -242,8 +319,21 @@ class IosContactRepository(
 
     override suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean {
         if (updates.isEmpty()) return true
+        val outcome = UndoUseCase.mutationLock.withLock {
+            performUpdateContactDisplayNamesLocked(updates)
+        }
+        if (!outcome.anyCommitted) return false
+        val rebuilt = rebuildLocalCacheFromProvider()
+        return outcome.succeeded && rebuilt
+    }
+
+    private suspend fun performUpdateContactDisplayNamesLocked(
+        updates: Map<Long, String>
+    ): WriteAheadMutationOutcome {
         val entities = getEntitiesByIdsChunked(updates.keys)
-        if (entities.isEmpty()) return false
+        if (entities.isEmpty()) {
+            return WriteAheadMutationOutcome(succeeded = false, anyCommitted = false)
+        }
 
         val uidToName = LinkedHashMap<String, String>()
         val beforeContacts = ArrayList<Contact>()
@@ -253,31 +343,38 @@ class IosContactRepository(
             uidToName[uid] = newName
             beforeContacts.add(entity.toDomainContact())
         }
-        if (uidToName.isEmpty()) return false
+        if (uidToName.isEmpty()) {
+            return WriteAheadMutationOutcome(succeeded = false, anyCommitted = false)
+        }
 
-        recordBackupSafely(
+        val snapshotId = recordWriteAheadBackup(
             contacts = beforeContacts,
             actionType = "WHATSAPP_NAME_SYNC",
             description = "Updated ${uidToName.size} contacts with WhatsApp names"
         )
-        val snapshotId = backupRepository.getLastSnapshot()
-            ?.takeIf { it.actionType == "WHATSAPP_NAME_SYNC" }
-            ?.id
 
+        var committedCount = 0
         val updated = try {
-            contactsSource.updateContactDisplayNames(uidToName)
+            contactsSource.updateContactDisplayNames(uidToName) { count ->
+                committedCount += count
+            }
         } catch (e: CancellationException) {
+            if (committedCount == 0) {
+                rollbackWriteAheadBackup(snapshotId)
+            }
             throw e
         } catch (e: Exception) {
-            rollbackWriteAheadSnapshot("WHATSAPP_NAME_SYNC", snapshotId)
+            if (committedCount == 0) {
+                rollbackWriteAheadBackup(snapshotId)
+            }
             throw e
         }
 
-        if (updated) {
-            return rebuildLocalCacheFromProvider()
+        val anyCommitted = updated || committedCount > 0
+        if (!anyCommitted) {
+            rollbackWriteAheadBackup(snapshotId)
         }
-        rollbackWriteAheadSnapshot("WHATSAPP_NAME_SYNC", snapshotId)
-        return false
+        return WriteAheadMutationOutcome(succeeded = updated, anyCommitted = anyCommitted)
     }
 
     override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
@@ -375,8 +472,21 @@ class IosContactRepository(
         removalsByContactId: Map<Long, List<String>>
     ): Boolean {
         if (removalsByContactId.isEmpty()) return true
+        val outcome = UndoUseCase.mutationLock.withLock {
+            performPruneSecondaryNumbersLocked(removalsByContactId)
+        }
+        if (!outcome.anyCommitted) return false
+        val rebuilt = rebuildLocalCacheFromProvider()
+        return outcome.succeeded && rebuilt
+    }
+
+    private suspend fun performPruneSecondaryNumbersLocked(
+        removalsByContactId: Map<Long, List<String>>
+    ): WriteAheadMutationOutcome {
         val entities = getEntitiesByIdsChunked(removalsByContactId.keys)
-        if (entities.isEmpty()) return false
+        if (entities.isEmpty()) {
+            return WriteAheadMutationOutcome(succeeded = false, anyCommitted = false)
+        }
 
         val removalsByUid = LinkedHashMap<String, List<String>>()
         val beforeContacts = ArrayList<Contact>()
@@ -386,31 +496,38 @@ class IosContactRepository(
             removalsByUid[uid] = removals
             beforeContacts.add(entity.toDomainContact())
         }
-        if (removalsByUid.isEmpty()) return false
+        if (removalsByUid.isEmpty()) {
+            return WriteAheadMutationOutcome(succeeded = false, anyCommitted = false)
+        }
 
-        recordBackupSafely(
+        val snapshotId = recordWriteAheadBackup(
             contacts = beforeContacts,
             actionType = "PRUNE_NUMBERS",
             description = "Pruned inactive secondary numbers on ${removalsByUid.size} contacts"
         )
-        val snapshotId = backupRepository.getLastSnapshot()
-            ?.takeIf { it.actionType == "PRUNE_NUMBERS" }
-            ?.id
 
+        var committedCount = 0
         val pruned = try {
-            contactsSource.pruneSecondaryNumbers(removalsByUid)
+            contactsSource.pruneSecondaryNumbers(removalsByUid) { count ->
+                committedCount += count
+            }
         } catch (e: CancellationException) {
+            if (committedCount == 0) {
+                rollbackWriteAheadBackup(snapshotId)
+            }
             throw e
         } catch (e: Exception) {
-            rollbackWriteAheadSnapshot("PRUNE_NUMBERS", snapshotId)
+            if (committedCount == 0) {
+                rollbackWriteAheadBackup(snapshotId)
+            }
             throw e
         }
 
-        if (pruned) {
-            return rebuildLocalCacheFromProvider()
+        val anyCommitted = pruned || committedCount > 0
+        if (!anyCommitted) {
+            rollbackWriteAheadBackup(snapshotId)
         }
-        rollbackWriteAheadSnapshot("PRUNE_NUMBERS", snapshotId)
-        return false
+        return WriteAheadMutationOutcome(succeeded = pruned, anyCommitted = anyCommitted)
     }
 
     override suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean {
@@ -445,24 +562,6 @@ class IosContactRepository(
         if (numbersByUid.isEmpty()) return false
         val restored = contactsSource.restoreContactNumbers(numbersByUid)
         return if (restored) rebuildLocalCacheFromProvider() else false
-    }
-
-    private suspend fun rollbackWriteAheadSnapshot(expectedActionType: String, snapshotId: Int?) {
-        try {
-            if (snapshotId != null) {
-                backupRepository.clearLastSnapshot(snapshotId)
-            } else {
-                backupRepository.getLastSnapshot()?.let {
-                    if (it.actionType == expectedActionType) {
-                        backupRepository.clearLastSnapshot(it.id)
-                    }
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Logger.w(logTag, "Failed to clear rolled-back $expectedActionType snapshot: ${e.message}")
-        }
     }
 
     override suspend fun mergeDuplicateGroups(type: ContactType): Flow<CleanupStatus> = flow {
@@ -630,14 +729,15 @@ class IosContactRepository(
             }
             if (uids.isEmpty()) return false
 
-            val freshContacts = contactsSource.getContactsByUids(uids, existingAccountInfo)
+            val freshContacts = contactsSource.getContactsByUidsOrNull(uids, existingAccountInfo)
+                ?: return false
 
-            var whatsAppPhoneNumbers = emptySet<String>()
-            if (whatsAppRepository != null && settings != null) {
+            var cachedWhatsAppResults = emptyMap<String, Boolean>()
+            if (whatsAppRepository != null) {
                 try {
                     val snapshot = whatsAppRepository.getValidCacheSnapshot()
                     if (snapshot is CacheSnapshot.Valid) {
-                        whatsAppPhoneNumbers = snapshot.numbers
+                        cachedWhatsAppResults = resolveAccuracyResultsFromValidSnapshot(snapshot)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -646,16 +746,19 @@ class IosContactRepository(
                 }
             }
 
+            migrateLegacyIgnoredContactIds(contacts + freshContacts)
             val ignoredIds = loadIgnoredIdsSet()
             val refreshedIds = HashSet<Long>(freshContacts.size)
             val validatedContacts = withContext(Dispatchers.Default) {
                 val resultList = ArrayList<LocalContact>(freshContacts.size)
                 for (i in freshContacts.indices) {
-                    val entity = processContactToEntity(
-                        contact = freshContacts[i],
-                        ignoredIds = ignoredIds,
-                        checkProviderNormalizedDiff = false,
-                        whatsAppPhoneNumbers = whatsAppPhoneNumbers
+                    val entity = applyCachedWhatsAppResult(
+                        contact = processContactToEntity(
+                            contact = freshContacts[i],
+                            ignoredIds = ignoredIds,
+                            checkProviderNormalizedDiff = false
+                        ),
+                        cachedWhatsAppResults = cachedWhatsAppResults
                     )
                     if (entity.id > 0) {
                         refreshedIds.add(entity.id)
@@ -741,7 +844,16 @@ class IosContactRepository(
         val hidden = groupedIds(savedGroups(exclude), groups)
         val trashed = trash().mapNotNull { it.platform_uid }.toSet()
         return rows.filterNot { it.platformUid in trashed }
-            .map { if (it.platformUid in hidden) it.copy(duplicateType = null) else it }
+            .map {
+                if (it.platformUid in hidden) {
+                    it.copy(
+                        duplicateType = null,
+                        matchingKey = ContactDuplicateMetadataResolver.defaultMatchingKey(it)
+                    )
+                } else {
+                    it
+                }
+            }
     }
 
     override suspend fun undoLink(snapshot: Snapshot): Boolean {
@@ -791,13 +903,19 @@ class IosContactRepository(
         }
 
         try {
-            val cachedNumbers = whatsAppRepository.getCachedNumbers()
-            if (cachedNumbers.isEmpty()) {
+            val snapshot = whatsAppRepository.getValidCacheSnapshot()
+            if (snapshot !is CacheSnapshot.Valid) {
+                Logger.d("Logger", "⚠️ WhatsApp cache snapshot is not valid ($snapshot), skipping recalculation")
+                return@withContext
+            }
+
+            val cachedResults = resolveAccuracyResultsFromValidSnapshot(snapshot)
+            if (cachedResults.isEmpty()) {
                 Logger.e("Logger", "⚠️ WhatsApp cache is empty, cannot recalculate")
                 return@withContext
             }
 
-            Logger.d("Logger", "📱 Recalculating WhatsApp flags using ${cachedNumbers.size} cached numbers...")
+            Logger.d("Logger", "📱 Recalculating WhatsApp flags using ${cachedResults.size} cached accuracy entries...")
 
             val batchSize = 500
             val totalContacts = contactDao.countTotal()
@@ -808,18 +926,12 @@ class IosContactRepository(
                 val batch = contactDao.getContactsBatch(batchSize, offset)
                 if (batch.isEmpty()) break
 
-                val updatedContacts = ArrayList<LocalContact>(batch.size)
+                val updatedContacts = ArrayList<LocalContact>()
                 for (i in batch.indices) {
                     val contact = batch[i]
-                    val isOnWhatsApp = WhatsAppCacheMatcher.hasCachedWhatsAppNumber(
-                        rawNumbers = contact.rawNumbers,
-                        cachedNumbers = cachedNumbers,
-                        normalizedNumber = contact.normalizedNumber,
-                        normalizer = { formatDetector.normalizeToE164(it) }
-                    )
-
-                    if (contact.isWhatsApp != isOnWhatsApp) {
-                        updatedContacts.add(contact.copy(isWhatsApp = isOnWhatsApp))
+                    val updated = applyCachedWhatsAppResult(contact, cachedResults)
+                    if (updated.isWhatsApp != contact.isWhatsApp) {
+                        updatedContacts.add(updated)
                     }
                 }
 

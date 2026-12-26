@@ -8,6 +8,7 @@ import com.ogabassey.contactscleaner.domain.model.DeadSecondaryNumberCandidate
 import com.ogabassey.contactscleaner.domain.model.NicknameUpgradeCandidate
 import com.ogabassey.contactscleaner.domain.model.WhatsAppCloudSuitePlan
 import com.ogabassey.contactscleaner.platform.CommonPhoneNumberEngine
+import com.ogabassey.contactscleaner.util.decodeRawContactList
 import com.ogabassey.contactscleaner.util.extractDigits
 
 /**
@@ -331,7 +332,7 @@ object WhatsAppCloudSuitePlanner {
         val categoryTitle = profile?.category?.trim()?.takeIf { it.isNotEmpty() }
 
         val existingEmailsLower = local.rawEmails
-            .split(',')
+            .decodeRawContactList()
             .mapNotNull { it.trim().takeIf { e -> e.isNotEmpty() }?.lowercase() }
             .toSet()
 
@@ -396,7 +397,7 @@ object WhatsAppCloudSuitePlanner {
             if (digits.length !in 7..15) continue
 
             val numberKeys = LinkedHashSet<String>(3)
-            WhatsAppNameSyncPlanner.addRegionAwareNumberKeys(rawNumber, effectiveRegion, numberKeys)
+            WhatsAppNameSyncPlanner.addRegionAwareNumberKeys(rawNumber, effectiveRegion, defaultRegion, numberKeys)
             if (numberKeys.isEmpty()) continue
 
             // Deduplicate active numbers by canonical key while keeping ALL formatting variants
@@ -461,10 +462,10 @@ object WhatsAppCloudSuitePlanner {
                 WhatsAppNameSyncPlanner.extractNetworkDialablePortion(part).extractDigits().length in 7..15
         }
         if (primaryRaw != null) {
-            WhatsAppNameSyncPlanner.addRegionAwareNumberKeys(primaryRaw, effectiveRegion, keys)
+            WhatsAppNameSyncPlanner.addRegionAwareNumberKeys(primaryRaw, effectiveRegion, defaultRegion, keys)
         }
         if (rawParts.size <= 1 && !local.normalizedNumber.isNullOrBlank()) {
-            WhatsAppNameSyncPlanner.addRegionAwareNumberKeys(local.normalizedNumber, effectiveRegion, keys)
+            WhatsAppNameSyncPlanner.addRegionAwareNumberKeys(local.normalizedNumber, effectiveRegion, defaultRegion, keys)
         }
         return keys
     }

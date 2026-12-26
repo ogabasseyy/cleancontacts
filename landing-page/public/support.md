@@ -10,11 +10,11 @@ Contacts Cleaner uses fuzzy matching across names, phone numbers, and emails. Po
 
 ### Is data safe?
 
-The public site states that contact processing happens locally on the device and that the address book is not uploaded to external servers for processing unless the user explicitly opts into cloud backup.
+Standard contact scanning, duplicate detection, and junk/format cleaning run 100% on-device without uploading your contacts. If you opt in to WhatsApp Cloud linking or user-initiated number verification, linked WhatsApp session metadata and phone numbers (for USync registration checks) are transmitted over encrypted HTTPS to `api.contactscleaner.tech` with no contact-list resale or third-party sharing, and linked sessions and caches are deleted when you unlink.
 
 ### Can changes be undone?
 
-The support page says that every merge or delete action creates a snapshot and that changes can be rolled back from the in-app history.
+Every write uses preview-first confirmation, and destructive or rename actions — Trash, Name Upgrades, Secondary Number Pruning, and Duplicate Linking — create local snapshots that can be undone in 1 tap from the History tab within 30 days.
 
 ## Contact
 

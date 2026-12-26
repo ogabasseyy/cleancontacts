@@ -3,6 +3,7 @@ package com.ogabassey.contactscleaner.platform
 import com.ogabassey.contactscleaner.util.decodeRawContactList
 import com.ogabassey.contactscleaner.util.encodeRawContactList
 import com.ogabassey.contactscleaner.util.hasDialPauseOrExtension
+import com.ogabassey.contactscleaner.util.stripPostDialOrExtension
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -442,5 +443,54 @@ class CommonPhoneNumberEngineTest {
         assertEquals("+2348031234567", CommonPhoneNumberEngine.normalizeToE164("+234 0803 123 4567", "NG"))
         assertEquals("+447700900123", CommonPhoneNumberEngine.normalizeToE164("+44 (0) 7700 900123", "GB"))
         assertEquals("+491701234567", CommonPhoneNumberEngine.normalizeToE164("+49 (0) 170 1234567", "DE"))
+    }
+
+    @Test
+    fun `handles Pass-4 trunkless bare international, multi-char trunk stripping, USSD extensions, and legacy list edge cases`() {
+        // Trunkless countries (LU, AD, SM, BJ, GW) bare international numbers do not double-prefix
+        assertEquals("+35227123456", CommonPhoneNumberEngine.normalizeToE164("352 27 12 34 56", "LU"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("352 27 12 34 56", "LU"))
+        assertEquals("+376812345", CommonPhoneNumberEngine.normalizeToE164("376 812 345", "AD"))
+        assertEquals("+3780549881234", CommonPhoneNumberEngine.normalizeToE164("378 0549 881234", "SM"))
+        assertEquals("+2290197123456", CommonPhoneNumberEngine.normalizeToE164("229 01 97 12 34 56", "BJ"))
+        assertEquals("+2459551234", CommonPhoneNumberEngine.normalizeToE164("245 955 1234", "GW"))
+
+        // Multi-char trunk prefixes (HU "06", BY "80") stripped after '+' and accepted by isValidNumber
+        assertEquals("+36201234567", CommonPhoneNumberEngine.normalizeToE164("+36 06 20 123 4567", "HU"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("+36 06 20 123 4567", "ZZ"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("+44 (0) 7700 900123", "ZZ"))
+        assertEquals("+375291234567", CommonPhoneNumberEngine.normalizeToE164("+375 80 29 123 4567", "BY"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("+375 80 29 123 4567", "ZZ"))
+        assertFalse(CommonPhoneNumberEngine.isValidNumber("+36061234567", "ZZ"))
+        assertFalse(CommonPhoneNumberEngine.isValidNumber("+3758017123456", "ZZ"))
+
+        // Same-country bare international numbers accepted by isValidNumber in their region (never in ZZ)
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("491701234567", "DE"))
+        assertTrue(CommonPhoneNumberEngine.isValidNumber("447700900123", "GB"))
+        assertFalse(CommonPhoneNumberEngine.isValidNumber("491701234567", "ZZ"))
+
+        // StringUtils: USSD/CLIR preservation + hyphen/word extension stripping + newline sanitization
+        assertFalse("#31#08031234567".hasDialPauseOrExtension())
+        assertFalse("*672025550146".hasDialPauseOrExtension())
+        assertEquals("#31#08031234567", "#31#08031234567".stripPostDialOrExtension())
+        assertEquals("*672025550146", "*672025550146".stripPostDialOrExtension())
+        assertTrue("49-170-123456-x99".hasDialPauseOrExtension())
+        assertEquals("49-170-123456", "49-170-123456-x99".stripPostDialOrExtension())
+        assertTrue("(202) 555-0146 extension 102".hasDialPauseOrExtension())
+        assertEquals("(202) 555-0146", "(202) 555-0146 extension 102".stripPostDialOrExtension())
+
+        assertEquals(
+            listOf("+1 202 555 0146", "+1 202 555 0199"),
+            encodeRawContactList(listOf("+1 202\n555\r0146", "+1 202 555 0199")).decodeRawContactList()
+        )
+        assertEquals(listOf("131", "180"), "131, 180".decodeRawContactList())
+        assertEquals(
+            listOf("+2348031234567", "#31#08091234567"),
+            "+2348031234567, #31#08091234567".decodeRawContactList()
+        )
+        assertEquals(
+            listOf("+12025550146", "*672025550199"),
+            "+12025550146, *672025550199".decodeRawContactList()
+        )
     }
 }

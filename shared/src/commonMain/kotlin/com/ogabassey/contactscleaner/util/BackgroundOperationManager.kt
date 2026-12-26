@@ -23,9 +23,17 @@ object BackgroundOperationManager : CleanupOperations()
 open class CleanupOperations {
     private val TAG = "BackgroundOperation"
 
-    private val operationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val operationJob = SupervisorJob()
+    private val operationScope = CoroutineScope(operationJob + Dispatchers.Default)
 
-    fun close() { operationScope.coroutineContext[Job]?.cancel() }
+    fun close() {
+        operationJob.cancel()
+    }
+
+    suspend fun closeAndJoin() {
+        operationJob.cancel()
+        operationJob.join()
+    }
 
     private val _currentOperation = MutableStateFlow<BackgroundOperation?>(null)
     val currentOperation: StateFlow<BackgroundOperation?> = _currentOperation.asStateFlow()

@@ -380,223 +380,181 @@ fun ResultsScreen(
                             )
                         }
 
-                        // No cloud account can be linked in an unconfigured iOS build.
-                        if (guest == null && !isAndroid && !WhatsAppDetectorConfig.isConfigured) {
-                            item { Spacer(modifier = Modifier.height(32.dp)) }
-                            return@LazyColumn
-                        }
+                        val showSocialConnectionsSection = guest != null ||
+                            isAndroid ||
+                            WhatsAppDetectorConfig.isConfigured ||
+                            scanResult.whatsAppCount > 0 ||
+                            scanResult.telegramCount > 0
 
-                        item {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 16.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Text(
-                                    if (guest == null) "SOCIAL CONNECTIONS" else "SOCIAL CONNECTIONS • SIMULATED",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = TextMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.weight(1f)
-                                )
-
-                                if (!isAndroid && guest == null && whatsAppState == WhatsAppLinkState.Connected) {
-                                    WhatsAppDisconnectButton(
-                                        onClick = { whatsAppViewModel?.disconnect() }
-                                    )
-                                }
-                            }
-                        }
-
-                        // Platform-specific WhatsApp display
-                        if (isAndroid) {
-                            // 1. Instant local Social Connection stats on Android
-                            if (scanResult.whatsAppCount > 0) {
-                                item {
-                                    StatCard(
-                                        title = "WhatsApp",
-                                        count = scanResult.whatsAppCount,
-                                        icon = Icons.Default.Email,
-                                        color = PrimaryNeon,
-                                        onClick = { onNavigateToDetail(ContactType.WHATSAPP) }
-                                    )
-                                }
-                            }
-
-                            if (scanResult.nonWhatsAppCount > 0) {
-                                item {
-                                    StatCard(
-                                        title = "Non-WhatsApp Contacts",
-                                        count = scanResult.nonWhatsAppCount,
-                                        icon = Icons.Default.PhoneDisabled,
-                                        color = TextMedium,
-                                        onClick = { onNavigateToDetail(ContactType.NON_WHATSAPP) }
-                                    )
-                                }
-                            }
-
-                            if (scanResult.telegramCount > 0) {
-                                item {
-                                    StatCard(
-                                        title = "Telegram",
-                                        count = scanResult.telegramCount,
-                                        icon = Icons.AutoMirrored.Filled.Send,
-                                        color = SecondaryNeon,
-                                        onClick = { onNavigateToDetail(ContactType.TELEGRAM) }
-                                    )
-                                }
-                            }
-
-                            // 2. Dedicated Cloud-Unlocked WhatsApp Suite Section
-                            if (guest != null) {
-                                item {
+                        if (showSocialConnectionsSection) {
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 16.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
                                     Text(
-                                        "WHATSAPP CLOUD SUITE • SIMULATED",
+                                        if (guest == null) "SOCIAL CONNECTIONS" else "SOCIAL CONNECTIONS • SIMULATED",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = SecondaryNeon,
+                                        color = TextMedium,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
+                                        modifier = Modifier.weight(1f)
                                     )
-                                }
-                                item {
-                                    var checkedResult by remember(guest) { mutableStateOf<ScanResult?>(null) }
-                                    var check by remember(guest) { mutableStateOf<AccuracyState>(AccuracyState.Idle) }
-                                    WhatsAppAccuracyCard(
-                                        state = if (checkedResult == scanResult) check else AccuracyState.Idle,
-                                        onImproveClick = {
-                                            val result = guest.checkSampleNumbers()
-                                            checkedResult = guest.results.scanResult
-                                            check = AccuracyState.Complete(result.checked, result.matches, result.updatedCount)
-                                        },
-                                        enabled = true,
-                                        idleMessage = "Check fictional numbers only. No account or network needed.",
-                                        actionLabel = "Simulate check"
-                                    )
-                                }
-                                item {
-                                    WhatsAppContactsCard(
-                                        onViewContacts = onNavigateToWhatsAppContacts
-                                    )
-                                }
-                            } else if (WhatsAppDetectorConfig.isConfigured) {
-                                val cloudConnected = whatsAppState == WhatsAppLinkState.Connected
 
-                                item {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 18.dp, bottom = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
+                                    if (!isAndroid && guest == null && whatsAppState == WhatsAppLinkState.Connected) {
+                                        WhatsAppDisconnectButton(
+                                            onClick = { whatsAppViewModel?.disconnect() }
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Platform-specific WhatsApp display
+                            if (isAndroid) {
+                                // 1. Instant local Social Connection stats on Android
+                                if (scanResult.whatsAppCount > 0) {
+                                    item {
+                                        StatCard(
+                                            title = "WhatsApp",
+                                            count = scanResult.whatsAppCount,
+                                            icon = Icons.Default.Email,
+                                            color = PrimaryNeon,
+                                            onClick = { onNavigateToDetail(ContactType.WHATSAPP) }
+                                        )
+                                    }
+                                }
+
+                                if (scanResult.nonWhatsAppCount > 0) {
+                                    item {
+                                        StatCard(
+                                            title = "Non-WhatsApp Contacts",
+                                            count = scanResult.nonWhatsAppCount,
+                                            icon = Icons.Default.PhoneDisabled,
+                                            color = TextMedium,
+                                            onClick = { onNavigateToDetail(ContactType.NON_WHATSAPP) }
+                                        )
+                                    }
+                                }
+
+                                if (scanResult.telegramCount > 0) {
+                                    item {
+                                        StatCard(
+                                            title = "Telegram",
+                                            count = scanResult.telegramCount,
+                                            icon = Icons.AutoMirrored.Filled.Send,
+                                            color = SecondaryNeon,
+                                            onClick = { onNavigateToDetail(ContactType.TELEGRAM) }
+                                        )
+                                    }
+                                }
+
+                                // 2. Dedicated Cloud-Unlocked WhatsApp Suite Section
+                                if (guest != null) {
+                                    item {
                                         Text(
-                                            "WHATSAPP CLOUD SUITE",
+                                            "WHATSAPP CLOUD SUITE • SIMULATED",
                                             style = MaterialTheme.typography.labelLarge,
                                             color = SecondaryNeon,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
                                         )
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = SecondaryNeon.copy(alpha = 0.16f),
-                                            border = androidx.compose.foundation.BorderStroke(1.dp, SecondaryNeon.copy(alpha = 0.45f))
+                                    }
+                                    item {
+                                        var checkedResult by remember(guest) { mutableStateOf<ScanResult?>(null) }
+                                        var check by remember(guest) { mutableStateOf<AccuracyState>(AccuracyState.Idle) }
+                                        WhatsAppAccuracyCard(
+                                            state = if (checkedResult == scanResult) check else AccuracyState.Idle,
+                                            onImproveClick = {
+                                                val result = guest.checkSampleNumbers()
+                                                checkedResult = guest.results.scanResult
+                                                check = AccuracyState.Complete(result.checked, result.matches, result.updatedCount)
+                                            },
+                                            enabled = true,
+                                            idleMessage = "Check fictional numbers only. No account or network needed.",
+                                            actionLabel = "Simulate check"
+                                        )
+                                    }
+                                    item {
+                                        WhatsAppContactsCard(
+                                            onViewContacts = onNavigateToWhatsAppContacts
+                                        )
+                                    }
+                                } else if (WhatsAppDetectorConfig.isConfigured) {
+                                    val cloudConnected = whatsAppState == WhatsAppLinkState.Connected
+
+                                    item {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 18.dp, bottom = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             Text(
-                                                "BETA",
-                                                style = MaterialTheme.typography.labelSmall,
+                                                "WHATSAPP CLOUD SUITE",
+                                                style = MaterialTheme.typography.labelLarge,
                                                 color = SecondaryNeon,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                fontWeight = FontWeight.Bold
                                             )
-                                        }
-                                        Spacer(modifier = Modifier.weight(1f))
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = SecondaryNeon.copy(alpha = 0.16f),
+                                                border = androidx.compose.foundation.BorderStroke(1.dp, SecondaryNeon.copy(alpha = 0.45f))
+                                            ) {
+                                                Text(
+                                                    "BETA",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SecondaryNeon,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.weight(1f))
 
-                                        if (cloudConnected) {
-                                            WhatsAppDisconnectButton(
-                                                onClick = { whatsAppViewModel?.disconnect() }
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (!cloudConnected) {
-                                    item {
-                                        WhatsAppCloudSuiteLockedCard(
-                                            onLinkClick = onNavigateToWhatsAppLink
-                                        )
-                                    }
-                                } else {
-                                    // Visible Sync Progress / Error card while syncing WhatsApp Cloud cache
-                                    when (val currentSyncState = syncState) {
-                                        is SyncState.Syncing -> {
-                                            item {
-                                                WhatsAppSyncProgressCard(
-                                                    synced = currentSyncState.synced,
-                                                    total = currentSyncState.total,
-                                                    percent = currentSyncState.percent
+                                            if (cloudConnected) {
+                                                WhatsAppDisconnectButton(
+                                                    onClick = { whatsAppViewModel?.disconnect() }
                                                 )
                                             }
                                         }
-                                        is SyncState.Error -> {
-                                            item {
-                                                WhatsAppSyncErrorCard(
-                                                    message = currentSyncState.message,
-                                                    isRetrying = isRetryingSync,
-                                                    onRetry = {
-                                                        isRetryingSync = true
-                                                        whatsAppViewModel?.startWhatsAppSync()
-                                                    }
-                                                )
-                                            }
+                                    }
+
+                                    if (!cloudConnected) {
+                                        item {
+                                            WhatsAppCloudSuiteLockedCard(
+                                                onLinkClick = onNavigateToWhatsAppLink
+                                            )
                                         }
-                                        else -> Unit
-                                    }
+                                    } else {
+                                        // Visible Sync Progress / Error card while syncing WhatsApp Cloud cache
+                                        when (val currentSyncState = syncState) {
+                                            is SyncState.Syncing -> {
+                                                item {
+                                                    WhatsAppSyncProgressCard(
+                                                        synced = currentSyncState.synced,
+                                                        total = currentSyncState.total,
+                                                        percent = currentSyncState.percent
+                                                    )
+                                                }
+                                            }
+                                            is SyncState.Error -> {
+                                                item {
+                                                    WhatsAppSyncErrorCard(
+                                                        message = currentSyncState.message,
+                                                        isRetrying = isRetryingSync,
+                                                        onRetry = {
+                                                            isRetryingSync = true
+                                                            whatsAppViewModel?.startWhatsAppSync()
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            else -> Unit
+                                        }
 
-                                    val isCloudSyncing = syncState is SyncState.Syncing
-                                    item {
-                                        WhatsAppAccuracyCard(
-                                            state = accuracyState,
-                                            onImproveClick = {
-                                                whatsAppViewModel?.improveAccuracy(
-                                                    com.ogabassey.contactscleaner.ui.whatsapp.AccuracyCheckMode.FAST_DELTA
-                                                )
-                                            },
-                                            onFullAuditClick = {
-                                                whatsAppViewModel?.improveAccuracy(
-                                                    com.ogabassey.contactscleaner.ui.whatsapp.AccuracyCheckMode.FULL_AUDIT
-                                                )
-                                            },
-                                            enabled = !isCloudSyncing,
-                                            idleMessage = if (isCloudSyncing) {
-                                                "Finishing WhatsApp cloud sync before accuracy check"
-                                            } else {
-                                                "Fast-checks Non-WhatsApp, unformatted & multi-number contacts (~5× faster)"
-                                            },
-                                            actionLabel = null
-                                        )
-                                    }
-
-                                    item {
-                                        WhatsAppContactsCard(
-                                            onViewContacts = onNavigateToWhatsAppContacts
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            // iOS: Show link CTA or counts based on WhatsApp connection status
-                            when (whatsAppState) {
-                                is WhatsAppLinkState.Connected -> {
-                                    // Connected: Show WhatsApp contacts card with business detection
-                                    item {
-                                        WhatsAppContactsCard(
-                                            onViewContacts = onNavigateToWhatsAppContacts
-                                        )
-                                    }
-
-                                    if (guest == null) {
-                                        val isIosCloudSyncing = syncState is SyncState.Syncing
+                                        val isCloudSyncing = syncState is SyncState.Syncing
                                         item {
                                             WhatsAppAccuracyCard(
                                                 state = accuracyState,
@@ -610,96 +568,174 @@ fun ResultsScreen(
                                                         com.ogabassey.contactscleaner.ui.whatsapp.AccuracyCheckMode.FULL_AUDIT
                                                     )
                                                 },
-                                                enabled = !isIosCloudSyncing,
-                                                idleMessage = if (isIosCloudSyncing) {
+                                                enabled = !isCloudSyncing,
+                                                idleMessage = if (isCloudSyncing) {
                                                     "Finishing WhatsApp cloud sync before accuracy check"
                                                 } else {
-                                                    "Verify remaining non-WhatsApp & unformatted contacts against WhatsApp Cloud"
+                                                    "Fast-checks Non-WhatsApp, unformatted & multi-number contacts (~5× faster)"
                                                 },
                                                 actionLabel = null
                                             )
                                         }
-                                    }
 
-                                    // Show sync progress or WhatsApp breakdown based on sync state
-                                    when (val currentSyncState = syncState) {
-                                        is SyncState.Syncing -> {
-                                            // Syncing: Show progress card
-                                            item {
-                                                WhatsAppSyncProgressCard(
-                                                    synced = currentSyncState.synced,
-                                                    total = currentSyncState.total,
-                                                    percent = currentSyncState.percent
-                                                )
-                                            }
-                                        }
-                                        is SyncState.Complete -> {
-                                            // Sync complete: Show Personal/Business/Non-WhatsApp breakdown
-                                            item {
-                                                StatCard(
-                                                    title = "Personal WhatsApp",
-                                                    count = currentSyncState.personalCount,
-                                                    icon = Icons.Default.Person,
-                                                    color = PrimaryNeon,
-                                                    onClick = { onNavigateToDetail(ContactType.WHATSAPP) }
-                                                )
-                                            }
-                                            item {
-                                                StatCard(
-                                                    title = "Business WhatsApp",
-                                                    count = currentSyncState.businessCount,
-                                                    icon = Icons.Default.Business,
-                                                    color = SecondaryNeon,
-                                                    onClick = { onNavigateToWhatsAppContacts() }
-                                                )
-                                            }
-                                            // Non-WhatsApp: Only show after sync completes
-                                            if (scanResult.nonWhatsAppCount > 0) {
-                                                item {
-                                                    StatCard(
-                                                        title = "Non-WhatsApp Contacts",
-                                                        count = scanResult.nonWhatsAppCount,
-                                                        icon = Icons.Default.PhoneDisabled,
-                                                        color = TextMedium,
-                                                        onClick = { onNavigateToDetail(ContactType.NON_WHATSAPP) }
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        is SyncState.Error -> {
-                                            // Sync error: Show retry option
-                                            item {
-                                                WhatsAppSyncErrorCard(
-                                                    message = currentSyncState.message,
-                                                    isRetrying = isRetryingSync,
-                                                    onRetry = {
-                                                        isRetryingSync = true
-                                                        whatsAppViewModel?.startWhatsAppSync()
-                                                    }
-                                                )
-                                            }
-                                        }
-                                        is SyncState.Idle -> {
-                                            // Idle (not synced yet): Show basic WhatsApp count
-                                            if (scanResult.whatsAppCount > 0) {
-                                                item {
-                                                    StatCard(
-                                                        title = "WhatsApp",
-                                                        count = scanResult.whatsAppCount,
-                                                        icon = Icons.Default.Email,
-                                                        color = PrimaryNeon,
-                                                        onClick = { onNavigateToDetail(ContactType.WHATSAPP) }
-                                                    )
-                                                }
-                                            }
+                                        item {
+                                            WhatsAppContactsCard(
+                                                onViewContacts = onNavigateToWhatsAppContacts
+                                            )
                                         }
                                     }
                                 }
-                                else -> {
-                                    // Not connected: Show CTA to link WhatsApp
+                            } else {
+                                // iOS: Show native Telegram count whenever detected (both live and Demo mode)
+                                if (scanResult.telegramCount > 0) {
                                     item {
-                                        WhatsAppLinkCard(
-                                            onLinkClick = onNavigateToWhatsAppLink
+                                        StatCard(
+                                            title = "Telegram",
+                                            count = scanResult.telegramCount,
+                                            icon = Icons.AutoMirrored.Filled.Send,
+                                            color = SecondaryNeon,
+                                            onClick = { onNavigateToDetail(ContactType.TELEGRAM) }
+                                        )
+                                    }
+                                }
+
+                                // Show link CTA or counts based on WhatsApp connection status / Demo mode
+                                if (guest != null || WhatsAppDetectorConfig.isConfigured) {
+                                    when (whatsAppState) {
+                                        is WhatsAppLinkState.Connected -> {
+                                            item {
+                                                WhatsAppContactsCard(
+                                                    onViewContacts = onNavigateToWhatsAppContacts
+                                                )
+                                            }
+
+                                            if (guest != null) {
+                                                item {
+                                                    var checkedResult by remember(guest) { mutableStateOf<ScanResult?>(null) }
+                                                    var check by remember(guest) { mutableStateOf<AccuracyState>(AccuracyState.Idle) }
+                                                    WhatsAppAccuracyCard(
+                                                        state = if (checkedResult == scanResult) check else AccuracyState.Idle,
+                                                        onImproveClick = {
+                                                            val result = guest.checkSampleNumbers()
+                                                            checkedResult = guest.results.scanResult
+                                                            check = AccuracyState.Complete(result.checked, result.matches, result.updatedCount)
+                                                        },
+                                                        enabled = true,
+                                                        idleMessage = "Check fictional numbers only. No account or network needed.",
+                                                        actionLabel = "Simulate check"
+                                                    )
+                                                }
+                                            } else {
+                                                val isIosCloudSyncing = syncState is SyncState.Syncing
+                                                item {
+                                                    WhatsAppAccuracyCard(
+                                                        state = accuracyState,
+                                                        onImproveClick = {
+                                                            whatsAppViewModel?.improveAccuracy(
+                                                                com.ogabassey.contactscleaner.ui.whatsapp.AccuracyCheckMode.FAST_DELTA
+                                                            )
+                                                        },
+                                                        onFullAuditClick = {
+                                                            whatsAppViewModel?.improveAccuracy(
+                                                                com.ogabassey.contactscleaner.ui.whatsapp.AccuracyCheckMode.FULL_AUDIT
+                                                            )
+                                                        },
+                                                        enabled = !isIosCloudSyncing,
+                                                        idleMessage = if (isIosCloudSyncing) {
+                                                            "Finishing WhatsApp cloud sync before accuracy check"
+                                                        } else {
+                                                            "Verify remaining non-WhatsApp & unformatted contacts against WhatsApp Cloud"
+                                                        },
+                                                        actionLabel = null
+                                                    )
+                                                }
+                                            }
+
+                                            // Show sync progress or WhatsApp breakdown based on sync state
+                                            when (val currentSyncState = syncState) {
+                                                is SyncState.Syncing -> {
+                                                    item {
+                                                        WhatsAppSyncProgressCard(
+                                                            synced = currentSyncState.synced,
+                                                            total = currentSyncState.total,
+                                                            percent = currentSyncState.percent
+                                                        )
+                                                    }
+                                                }
+                                                is SyncState.Complete -> {
+                                                    item {
+                                                        StatCard(
+                                                            title = "Personal WhatsApp",
+                                                            count = currentSyncState.personalCount,
+                                                            icon = Icons.Default.Person,
+                                                            color = PrimaryNeon,
+                                                            onClick = { onNavigateToDetail(ContactType.WHATSAPP) }
+                                                        )
+                                                    }
+                                                    item {
+                                                        StatCard(
+                                                            title = "Business WhatsApp",
+                                                            count = currentSyncState.businessCount,
+                                                            icon = Icons.Default.Business,
+                                                            color = SecondaryNeon,
+                                                            onClick = { onNavigateToWhatsAppContacts() }
+                                                        )
+                                                    }
+                                                    if (scanResult.nonWhatsAppCount > 0) {
+                                                        item {
+                                                            StatCard(
+                                                                title = "Non-WhatsApp Contacts",
+                                                                count = scanResult.nonWhatsAppCount,
+                                                                icon = Icons.Default.PhoneDisabled,
+                                                                color = TextMedium,
+                                                                onClick = { onNavigateToDetail(ContactType.NON_WHATSAPP) }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                is SyncState.Error -> {
+                                                    item {
+                                                        WhatsAppSyncErrorCard(
+                                                            message = currentSyncState.message,
+                                                            isRetrying = isRetryingSync,
+                                                            onRetry = {
+                                                                isRetryingSync = true
+                                                                whatsAppViewModel?.startWhatsAppSync()
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                                is SyncState.Idle -> {
+                                                    if (scanResult.whatsAppCount > 0) {
+                                                        item {
+                                                            StatCard(
+                                                                title = "WhatsApp",
+                                                                count = scanResult.whatsAppCount,
+                                                                icon = Icons.Default.Email,
+                                                                color = PrimaryNeon,
+                                                                onClick = { onNavigateToDetail(ContactType.WHATSAPP) }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            item {
+                                                WhatsAppLinkCard(
+                                                    onLinkClick = onNavigateToWhatsAppLink
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else if (scanResult.whatsAppCount > 0) {
+                                    item {
+                                        StatCard(
+                                            title = "WhatsApp",
+                                            count = scanResult.whatsAppCount,
+                                            icon = Icons.Default.Email,
+                                            color = PrimaryNeon,
+                                            onClick = { onNavigateToDetail(ContactType.WHATSAPP) }
                                         )
                                     }
                                 }

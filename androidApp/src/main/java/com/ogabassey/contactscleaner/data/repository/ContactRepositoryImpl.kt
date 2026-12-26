@@ -550,6 +550,11 @@ class ContactRepositoryImpl constructor(
         if (ids.isEmpty()) return true
         val result = standardizeFormatBatch(ids)
         if (result.updatedIds.isNotEmpty()) {
+            recordBackupSafely(
+                contacts = formatHistoryEntries(result.updatedIds),
+                actionType = "FORMAT",
+                description = "Standardized ${result.updatedIds.size} ${if (result.updatedIds.size == 1) "number" else "numbers"}"
+            )
             return rebuildLocalCacheFromProvider() && result.updatedIds.size == result.attemptedCount
         }
         return result.attemptedCount == 0
@@ -622,20 +627,11 @@ class ContactRepositoryImpl constructor(
         }
 
         if (updatedContactIds.isNotEmpty()) {
-            val updatedContacts = ArrayList<Contact>(updatedContactIds.size)
-            for (i in contactEntities.indices) {
-                val entity = contactEntities[i]
-                if (updatedContactIds.contains(entity.id)) {
-                    updatedContacts.add(entity.toDomainContact())
-                }
-            }
-            if (updatedContacts.isNotEmpty()) {
-                recordBackupSafely(
-                    contacts = updatedContacts,
-                    actionType = "FORMAT",
-                    description = "Standardized ${updatedContacts.size} numbers"
-                )
-            }
+            recordBackupSafely(
+                contacts = formatHistoryEntries(updatedContactIds.toList()),
+                actionType = "FORMAT",
+                description = "Standardized ${updatedContactIds.size} numbers"
+            )
         }
 
         if (successCount > 0) {

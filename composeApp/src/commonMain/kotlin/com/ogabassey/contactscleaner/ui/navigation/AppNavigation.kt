@@ -75,7 +75,8 @@ import org.koin.compose.viewmodel.koinViewModel
  */
 @Composable
 fun AppNavigation(
-    navController: NavHostController = rememberNavController()
+    navController: NavHostController = rememberNavController(),
+    onOpenFeedback: () -> Unit = {}
 ) {
     val guest = LocalGuest.current
     val rootOperations = if (guest != null) {
@@ -99,6 +100,7 @@ fun AppNavigation(
                     DashboardScreen(
                         onPreview = { navController.navigate(DemoModeRoute) },
                         onBilling = navigateToPaywall,
+                        onOpenFeedback = onOpenFeedback,
                         onNavigateToResults = { navController.navigate(ResultsRoute()) },
                         onNavigateToRecentActions = { navController.navigate(RecentActionsRoute) },
                         onNavigateToSafeList = { navController.navigate(SafeListRoute) },
@@ -291,7 +293,12 @@ fun AppNavigation(
                 }
 
                 composable<DemoModeRoute> {
-                    if (guest == null) GuestSessionScreen { navController.popBackStack() }
+                    if (guest == null) {
+                        GuestSessionScreen(
+                            exit = { navController.popBackStack() },
+                            onOpenFeedback = onOpenFeedback
+                        )
+                    }
                 }
             }
 

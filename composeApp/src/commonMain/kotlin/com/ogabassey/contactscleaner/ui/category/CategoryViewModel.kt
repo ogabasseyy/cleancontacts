@@ -380,10 +380,16 @@ class CategoryViewModel(
             "starting background operation contactType=$type operationType=$operationType itemCount=$itemCount chargeFreeActionOnSuccess=$chargeFreeActionOnSuccess"
         )
 
+        val operationTitle = if (operationType == OperationType.MERGE_DUPLICATES && com.ogabassey.contactscleaner.util.isIOS) {
+            "Grouping Duplicates"
+        } else {
+            operationType.displayName
+        }
+
         val operationJob = operations.launchOperation(
             type = operationType,
             totalItems = itemCount,
-            title = operationType.displayName
+            title = operationTitle
         ) {
             runCleanupOperation(type, operationType, chargeFreeActionOnSuccess)
         }

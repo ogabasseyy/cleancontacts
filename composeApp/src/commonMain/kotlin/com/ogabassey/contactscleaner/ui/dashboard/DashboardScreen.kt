@@ -64,6 +64,7 @@ fun DashboardScreen(
     onPreview: () -> Unit,
     onBilling: () -> Unit,
     viewModel: DashboardViewModel = koinViewModel(),
+    onOpenFeedback: () -> Unit = {},
     onNavigateToResults: () -> Unit = {},
     onNavigateToRecentActions: () -> Unit = {},
     onNavigateToSafeList: () -> Unit = {},
@@ -166,12 +167,24 @@ fun DashboardScreen(
                     Spacer(modifier = Modifier.width(1.dp))
                 }
 
-                IconButton(onClick = { showSettingsSheet = true }) {
-                    Icon(
-                        imageVector = Icons.Default.Info,
-                        contentDescription = "About",
-                        tint = Color.White.copy(alpha = 0.6f)
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(onClick = onOpenFeedback) {
+                        Icon(
+                            imageVector = Icons.Default.ChatBubbleOutline,
+                            contentDescription = "Send feedback",
+                            tint = SecondaryNeon
+                        )
+                    }
+                    IconButton(onClick = { showSettingsSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = "About",
+                            tint = Color.White.copy(alpha = 0.6f)
+                        )
+                    }
                 }
             }
         }
@@ -413,6 +426,10 @@ fun DashboardScreen(
                     showSettingsSheet = false
                     onBilling()
                 },
+                onOpenFeedback = {
+                    showSettingsSheet = false
+                    onOpenFeedback()
+                },
                 onDismiss = { showSettingsSheet = false },
                 onNavigateToSafeList = {
                     showSettingsSheet = false
@@ -562,6 +579,7 @@ fun SettingsContent(
     versionName: String,
     onBilling: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenFeedback: () -> Unit = {},
     onNavigateToSafeList: () -> Unit = {},
     onNavigateToFeaturesDirectory: () -> Unit = {}
 ) {
@@ -643,6 +661,13 @@ fun SettingsContent(
                 title = "Safe List",
                 subtitle = "Managed protected contacts",
                 onClick = onNavigateToSafeList
+            )
+
+            SettingsItem(
+                icon = Icons.Default.ChatBubbleOutline,
+                title = "Send Feedback",
+                subtitle = "Report a bug or request a feature",
+                onClick = onOpenFeedback
             )
 
             HorizontalDivider(

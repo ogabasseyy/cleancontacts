@@ -394,19 +394,32 @@ class IosContactRepository(
         return WriteAheadMutationOutcome(succeeded = updated, anyCommitted = anyCommitted)
     }
 
-    override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
-        if (contacts.isEmpty()) return false
+    private suspend fun hasTrashedContacts(contacts: List<Contact>): Boolean {
         val trashed = trash()
-        val trashedIds = trashed.mapTo(HashSet()) { it.id }
-        val trashedUids = trashed.mapNotNullTo(HashSet()) { it.platform_uid }
-        val activeContacts = contacts.filterNot { card ->
-            card.id in trashedIds || (!card.platform_uid.isNullOrBlank() && card.platform_uid in trashedUids)
+        if (trashed.isEmpty()) return false
+        val trashedIds = HashSet<Long>(trashed.size * 2)
+        val trashedUids = HashSet<String>(trashed.size)
+        for (card in trashed) {
+            trashedIds.add(card.id)
+            val uid = card.platform_uid?.takeIf { it.isNotBlank() }
+            if (uid != null) {
+                trashedUids.add(uid)
+                trashedIds.add(IosContactsSource.stableContactId(uid))
+                trashedIds.add(IosContactsSource.legacyIosContactId(uid))
+            }
         }
-        if (activeContacts.isEmpty()) return true
+        return contacts.any { card ->
+            card.id in trashedIds ||
+                (!card.platform_uid.isNullOrBlank() && card.platform_uid in trashedUids)
+        }
+    }
+
+    override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty() || hasTrashedContacts(contacts)) return false
 
         val uidToName = LinkedHashMap<String, String?>()
         val fallbackIds = ArrayList<Long>()
-        for (contact in activeContacts) {
+        for (contact in contacts) {
             val name = contact.name?.trim()?.takeIf { it.isNotEmpty() }
             val uid = contact.platform_uid
             if (!uid.isNullOrBlank()) {
@@ -416,11 +429,11 @@ class IosContactRepository(
             }
         }
         if (fallbackIds.isNotEmpty()) {
-            val byId = activeContacts.associateBy { it.id }
+            val byId = contacts.associateBy { it.id }
             val resolvedFallbackIds = HashSet<Long>()
             for (entity in getEntitiesByIdsChunked(fallbackIds)) {
                 val uid = entity.platformUid ?: continue
-                if (uid in trashedUids || !byId.containsKey(entity.id)) continue
+                if (!byId.containsKey(entity.id)) continue
                 val name = byId[entity.id]?.name?.trim()?.takeIf { it.isNotEmpty() }
                 uidToName[uid] = name
                 resolvedFallbackIds.add(entity.id)
@@ -649,18 +662,11 @@ class IosContactRepository(
     }
 
     override suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean {
-        if (contacts.isEmpty()) return false
-        val trashed = trash()
-        val trashedIds = trashed.mapTo(HashSet()) { it.id }
-        val trashedUids = trashed.mapNotNullTo(HashSet()) { it.platform_uid }
-        val activeContacts = contacts.filterNot { card ->
-            card.id in trashedIds || (!card.platform_uid.isNullOrBlank() && card.platform_uid in trashedUids)
-        }
-        if (activeContacts.isEmpty()) return true
+        if (contacts.isEmpty() || hasTrashedContacts(contacts)) return false
 
         val numbersByUid = LinkedHashMap<String, List<String>>()
         val fallbackIds = ArrayList<Long>()
-        for (contact in activeContacts) {
+        for (contact in contacts) {
             val uid = contact.platform_uid
             if (!uid.isNullOrBlank()) {
                 numbersByUid[uid] = contact.numbers
@@ -669,11 +675,10 @@ class IosContactRepository(
             }
         }
         if (fallbackIds.isNotEmpty()) {
-            val byId = activeContacts.associateBy { it.id }
+            val byId = contacts.associateBy { it.id }
             val resolvedFallbackIds = HashSet<Long>()
             for (entity in getEntitiesByIdsChunked(fallbackIds)) {
                 val uid = entity.platformUid ?: continue
-                if (uid in trashedUids) continue
                 val nums = byId[entity.id]?.numbers ?: continue
                 numbersByUid[uid] = nums
                 resolvedFallbackIds.add(entity.id)

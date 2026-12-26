@@ -186,7 +186,7 @@ object WhatsAppNameSyncPlanner {
         return TargetContactAccount(null, null)
     }
 
-    internal fun isReadOnlySyncedAccount(accountType: String?): Boolean {
+    fun isReadOnlySyncedAccount(accountType: String?): Boolean {
         if (accountType.isNullOrBlank()) return false
         return accountType.contains("whatsapp", ignoreCase = true) ||
             accountType.contains("telegram", ignoreCase = true)

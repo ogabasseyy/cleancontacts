@@ -435,13 +435,40 @@ class WhatsAppDetectorRepositoryImplTest {
         )
         assertEquals(setOf("2348011111111", "2348022222222"), repository.getVerifiedAccuracyNumbers())
 
-        // 3. Subsequent /contacts sync preserves USync verification provenance for both active and deactivated numbers
+        // 3. Subsequent /contacts sync preserves USync verification provenance AND original usyncVerifiedAt timestamp
+        val verifiedTimestampsBeforeResync = dao.getAllEntries().associate { it.normalizedNumber to it.usyncVerifiedAt }
+        assertTrue((verifiedTimestampsBeforeResync["2348011111111"] ?: 0L) > 0L)
+        assertTrue((verifiedTimestampsBeforeResync["2348022222222"] ?: 0L) > 0L)
+
+        // Simulate aging the USync verification to 23 hours ago while running a fresh /contacts sync now
+        val twentyThreeHoursAgo = Clock.System.now().toEpochMilliseconds() - (23L * 60L * 60L * 1000L)
+        dao.insertAll(
+            dao.getAllEntries().map { entry ->
+                entry.copy(lastSynced = twentyThreeHoursAgo, usyncVerifiedAt = twentyThreeHoursAgo)
+            }
+        )
+
         repository.syncAllContactsToCache("user_1").collect()
-        assertEquals(setOf("2348011111111", "2348022222222"), repository.getVerifiedAccuracyNumbers())
+        val afterResyncByDigits = dao.getAllEntries().associateBy { it.normalizedNumber }
+        // /contacts refreshed lastSynced on the positive entry, but did NOT renew usyncVerifiedAt!
+        assertTrue((afterResyncByDigits.getValue("2348011111111").lastSynced) > twentyThreeHoursAgo)
+        assertEquals(twentyThreeHoursAgo, afterResyncByDigits.getValue("2348011111111").usyncVerifiedAt)
+        assertEquals(twentyThreeHoursAgo, afterResyncByDigits.getValue("2348022222222").usyncVerifiedAt)
+
+        // 4. Once USync timestamp exceeds 24h, /contacts sync resets usyncVerifiedAt to 0L so Fast Verify re-audits it,
+        // while keeping the freshly synced /contacts entry in getCachedAccuracyResults()!
+        val twentyFiveHoursAgo = Clock.System.now().toEpochMilliseconds() - (25L * 60L * 60L * 1000L)
+        dao.insertAll(
+            dao.getAllEntries().map { entry ->
+                entry.copy(usyncVerifiedAt = twentyFiveHoursAgo)
+            }
+        )
+        repository.syncAllContactsToCache("user_1").collect()
+        assertEquals(emptySet(), repository.getVerifiedAccuracyNumbers())
         assertEquals(
             mapOf(
                 "2348011111111" to true,
-                "2348022222222" to false
+                "2348022222222" to true
             ),
             repository.getCachedAccuracyResults()
         )

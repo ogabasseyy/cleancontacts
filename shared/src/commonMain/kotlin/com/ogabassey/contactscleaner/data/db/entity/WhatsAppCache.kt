@@ -19,11 +19,11 @@ data class WhatsAppCacheEntry(
     val hasWhatsApp: Boolean = true,
     val isBusiness: Boolean = false,
     val lastSynced: Long = 0L,
-    val isUsyncVerified: Boolean = false
+    val usyncVerifiedAt: Long = 0L
 ) {
     // 2026 Security Fix: Override toString to prevent accidental logging of PII (CWE-532)
     override fun toString(): String {
-        return "WhatsAppCacheEntry(hasWhatsApp=$hasWhatsApp, isBusiness=$isBusiness, isUsyncVerified=$isUsyncVerified, lastSynced=$lastSynced, normalizedNumber=***REDACTED***)"
+        return "WhatsAppCacheEntry(hasWhatsApp=$hasWhatsApp, isBusiness=$isBusiness, usyncVerifiedAt=$usyncVerifiedAt, lastSynced=$lastSynced, normalizedNumber=***REDACTED***)"
     }
 }
 

@@ -114,8 +114,8 @@ interface WhatsAppDetectorRepository {
 
     /**
      * Get normalized phone digit keys explicitly verified by a fresh USync accuracy check
-     * (`isUsyncVerified == true` or `hasWhatsApp == false`), excluding historical `/contacts`
-     * entries that have not yet been audited through USync.
+     * (`usyncVerifiedAt` within 24 hours), excluding historical `/contacts` entries that have
+     * not yet been audited through USync or whose USync verification has expired.
      */
     suspend fun getVerifiedAccuracyNumbers(): Set<String> = emptySet()
 

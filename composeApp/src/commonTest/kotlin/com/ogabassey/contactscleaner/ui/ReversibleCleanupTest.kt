@@ -215,5 +215,25 @@ class ReversibleCleanupTest {
         // First standardize/enrich or check safety invariant: pruning single-number contact returns false!
         assertFalse(guest.pruneSecondaryNumbers(mapOf(1L to listOf("+1 202 555 0146"))))
         assertEquals(listOf("+1 202 555 0146"), guest.getContactsSnapshotByIds(listOf(1L)).single().numbers)
+
+        // 3. Trashing an upgraded contact rejects out-of-order name-upgrade Undo so the snapshot is preserved
+        // until the contact is restored from Trash first!
+        assertTrue(guest.updateContactDisplayNames(mapOf(2L to "Adaeze Okafor")))
+        val nameUpgradeSnapshot = assertNotNull(guest.getLastSnapshot())
+        assertEquals("WHATSAPP_NAME_SYNC", nameUpgradeSnapshot.actionType)
+
+        assertTrue(guest.deleteContactsByIds(listOf(2L)))
+        val trashSnapshot = assertNotNull(guest.getLastSnapshot())
+        assertEquals("TRASH", trashSnapshot.actionType)
+
+        // Attempting to undo the name upgrade while contact 2L is in Trash fails and keeps nameUpgradeSnapshot intact
+        assertTrue(undo.undo(nameUpgradeSnapshot).isFailure)
+        assertEquals(nameUpgradeSnapshot, guest.getSnapshotById(nameUpgradeSnapshot.id))
+
+        // Restoring contact 2L from Trash first, THEN undoing the name upgrade recovers original "Ada"
+        assertTrue(undo.undo(trashSnapshot).isSuccess)
+        assertEquals("Adaeze Okafor", guest.getContactsSnapshotByIds(listOf(2L)).single().name)
+        assertTrue(undo.undo(nameUpgradeSnapshot).isSuccess)
+        assertEquals("Ada", guest.getContactsSnapshotByIds(listOf(2L)).single().name)
     }
 }

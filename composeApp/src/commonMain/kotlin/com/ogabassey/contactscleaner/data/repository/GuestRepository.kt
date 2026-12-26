@@ -461,8 +461,8 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
         if (contacts.isEmpty()) return false
         val trashedIds = activeTrashedIds()
-        val byId = contacts.filterNot { it.id in trashedIds }.associateBy { it.id }
-        if (byId.isEmpty()) return true
+        if (contacts.any { it.id in trashedIds }) return false
+        val byId = contacts.associateBy { it.id }
         originals.value = originals.value.map { card ->
             val prev = byId[card.id] ?: return@map card
             card.copy(
@@ -542,8 +542,8 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     override suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean {
         if (contacts.isEmpty()) return false
         val trashedIds = activeTrashedIds()
-        val byId = contacts.filterNot { it.id in trashedIds }.associateBy { it.id }
-        if (byId.isEmpty()) return true
+        if (contacts.any { it.id in trashedIds }) return false
+        val byId = contacts.associateBy { it.id }
         originals.value = originals.value.map { card ->
             val prev = byId[card.id] ?: return@map card
             val merged = ArrayList<String>(card.numbers.size + prev.numbers.size)

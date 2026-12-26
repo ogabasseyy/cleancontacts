@@ -254,24 +254,36 @@ class WhatsAppDetectorRepositoryImpl(
 
                 // Merge non-expired USync accuracy entries:
                 // 1. Preserve fresh entries not present in Baileys /contacts.
-                // 2. Preserve fresh USync-verified entries (both active and deactivated) over
-                //    historical Baileys /contacts entries while combining business metadata.
+                // 2. Preserve fresh USync deactivation entries (hasWhatsApp == false) over historical /contacts rows.
+                // 3. Preserve original USync verification timestamps (usyncVerifiedAt) without letting /contacts
+                //    syncs renew USync freshness beyond 24h from the actual USync check.
                 for (existing in cacheDao.getAllEntries()) {
                     val digits = existing.normalizedNumber
-                    val isFresh = existing.lastSynced > 0L &&
-                        now - existing.lastSynced < CACHE_VALIDITY_MILLIS
-                    if (digits.isEmpty() || !isFresh) continue
+                    if (digits.isEmpty()) continue
 
+                    val isEntryFresh = isFreshTimestamp(existing.lastSynced, now)
+                    val verifiedAt = effectiveUsyncVerifiedAt(existing)
+                    val isUsyncFresh = isFreshTimestamp(verifiedAt, now)
                     val syncedFromContacts = freshEntriesByDigits[digits]
+
                     if (!existing.hasWhatsApp) {
-                        freshEntriesByDigits[digits] = existing.copy(isUsyncVerified = true)
-                    } else if (existing.isUsyncVerified && syncedFromContacts != null) {
-                        freshEntriesByDigits[digits] = syncedFromContacts.copy(
-                            isBusiness = syncedFromContacts.isBusiness || existing.isBusiness,
-                            isUsyncVerified = true
+                        if (isUsyncFresh) {
+                            freshEntriesByDigits[digits] = existing.copy(
+                                lastSynced = verifiedAt,
+                                usyncVerifiedAt = verifiedAt
+                            )
+                        }
+                    } else if (syncedFromContacts != null) {
+                        if (isEntryFresh || isUsyncFresh) {
+                            freshEntriesByDigits[digits] = syncedFromContacts.copy(
+                                isBusiness = syncedFromContacts.isBusiness || (isEntryFresh && existing.isBusiness),
+                                usyncVerifiedAt = if (isUsyncFresh) verifiedAt else 0L
+                            )
+                        }
+                    } else if (isEntryFresh) {
+                        freshEntriesByDigits[digits] = existing.copy(
+                            usyncVerifiedAt = if (isUsyncFresh) verifiedAt else 0L
                         )
-                    } else if (syncedFromContacts == null) {
-                        freshEntriesByDigits[digits] = existing
                     }
                 }
 
@@ -313,12 +325,26 @@ class WhatsAppDetectorRepositoryImpl(
         return cacheDao?.getAllNumbers()?.toSet() ?: emptySet()
     }
 
+    private fun effectiveUsyncVerifiedAt(entry: WhatsAppCacheEntry): Long = when {
+        entry.usyncVerifiedAt > 0L -> entry.usyncVerifiedAt
+        !entry.hasWhatsApp && entry.lastSynced > 0L -> entry.lastSynced
+        else -> 0L
+    }
+
+    private fun isFreshTimestamp(timestamp: Long, now: Long): Boolean =
+        timestamp > 0L && now - timestamp < CACHE_VALIDITY_MILLIS
+
     override suspend fun getCachedAccuracyResults(): Map<String, Boolean> {
         val entries = cacheDao?.getAllEntries() ?: return emptyMap()
         val now = Clock.System.now().toEpochMilliseconds()
         val freshResults = LinkedHashMap<String, Boolean>(entries.size)
         for (entry in entries) {
-            if (entry.lastSynced > 0L && now - entry.lastSynced < CACHE_VALIDITY_MILLIS) {
+            val freshnessTimestamp = if (entry.hasWhatsApp) {
+                entry.lastSynced
+            } else {
+                effectiveUsyncVerifiedAt(entry)
+            }
+            if (isFreshTimestamp(freshnessTimestamp, now)) {
                 freshResults[entry.normalizedNumber] = entry.hasWhatsApp
             }
         }
@@ -330,8 +356,7 @@ class WhatsAppDetectorRepositoryImpl(
         val now = Clock.System.now().toEpochMilliseconds()
         val verified = LinkedHashSet<String>()
         for (entry in entries) {
-            val isFresh = entry.lastSynced > 0L && now - entry.lastSynced < CACHE_VALIDITY_MILLIS
-            if (isFresh && (entry.isUsyncVerified || !entry.hasWhatsApp)) {
+            if (isFreshTimestamp(effectiveUsyncVerifiedAt(entry), now)) {
                 verified.add(entry.normalizedNumber)
             }
         }
@@ -426,12 +451,19 @@ class WhatsAppDetectorRepositoryImpl(
             )
             for (existing in existingEntries) {
                 val digits = existing.normalizedNumber
+                val freshnessTimestamp = if (existing.hasWhatsApp) {
+                    existing.lastSynced
+                } else {
+                    effectiveUsyncVerifiedAt(existing)
+                }
                 if (digits.isNotEmpty() &&
                     digits !in normalizedResults &&
-                    existing.lastSynced > 0L &&
-                    now - existing.lastSynced < CACHE_VALIDITY_MILLIS
+                    isFreshTimestamp(freshnessTimestamp, now)
                 ) {
-                    mergedByDigits[digits] = existing
+                    val verifiedAt = effectiveUsyncVerifiedAt(existing)
+                    mergedByDigits[digits] = existing.copy(
+                        usyncVerifiedAt = if (isFreshTimestamp(verifiedAt, now)) verifiedAt else 0L
+                    )
                 }
             }
 
@@ -442,7 +474,7 @@ class WhatsAppDetectorRepositoryImpl(
                     hasWhatsApp = hasWhatsApp,
                     isBusiness = hasWhatsApp && (existing?.isBusiness == true || number in existingBusinessNumbers),
                     lastSynced = now,
-                    isUsyncVerified = true
+                    usyncVerifiedAt = now
                 )
             }
 
@@ -471,8 +503,16 @@ class WhatsAppDetectorRepositoryImpl(
 
             val mergedByDigits = LinkedHashMap<String, WhatsAppCacheEntry>()
             for (existing in dao.getAllEntries()) {
-                if (existing.lastSynced > 0L && now - existing.lastSynced < CACHE_VALIDITY_MILLIS) {
-                    mergedByDigits[existing.normalizedNumber] = existing
+                val freshnessTimestamp = if (existing.hasWhatsApp) {
+                    existing.lastSynced
+                } else {
+                    effectiveUsyncVerifiedAt(existing)
+                }
+                if (isFreshTimestamp(freshnessTimestamp, now)) {
+                    val verifiedAt = effectiveUsyncVerifiedAt(existing)
+                    mergedByDigits[existing.normalizedNumber] = existing.copy(
+                        usyncVerifiedAt = if (isFreshTimestamp(verifiedAt, now)) verifiedAt else 0L
+                    )
                 }
             }
 
@@ -485,7 +525,7 @@ class WhatsAppDetectorRepositoryImpl(
                         hasWhatsApp = hasWhatsApp,
                         isBusiness = hasWhatsApp && (existing?.isBusiness == true || normalizedNumber in existingBusinessNumbers),
                         lastSynced = now,
-                        isUsyncVerified = true
+                        usyncVerifiedAt = now
                     )
                 }
             }

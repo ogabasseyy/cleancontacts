@@ -21,7 +21,7 @@ val MIGRATION_9_10 = object : Migration(9, 10) {
             "CREATE INDEX IF NOT EXISTS index_contacts_duplicate_type_matching_key ON contacts (`duplicate_type`, `matching_key`)"
         )
         connection.execSQL(
-            "ALTER TABLE whatsapp_cache ADD COLUMN isUsyncVerified INTEGER NOT NULL DEFAULT 0"
+            "ALTER TABLE whatsapp_cache ADD COLUMN usyncVerifiedAt INTEGER NOT NULL DEFAULT 0"
         )
     }
 }

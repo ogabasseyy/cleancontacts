@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 10,
-    "identityHash": "de6313a2b5c8ddd1982c6166dd7b28e9",
+    "identityHash": "66450e9fa3c4e6d032dff5df84e6dda7",
     "entities": [
       {
         "tableName": "contacts",
@@ -248,7 +248,7 @@
       },
       {
         "tableName": "whatsapp_cache",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`normalizedNumber` TEXT NOT NULL, `hasWhatsApp` INTEGER NOT NULL, `isBusiness` INTEGER NOT NULL, `lastSynced` INTEGER NOT NULL, `isUsyncVerified` INTEGER NOT NULL, PRIMARY KEY(`normalizedNumber`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`normalizedNumber` TEXT NOT NULL, `hasWhatsApp` INTEGER NOT NULL, `isBusiness` INTEGER NOT NULL, `lastSynced` INTEGER NOT NULL, `usyncVerifiedAt` INTEGER NOT NULL, PRIMARY KEY(`normalizedNumber`))",
         "fields": [
           {
             "fieldPath": "normalizedNumber",
@@ -275,8 +275,8 @@
             "notNull": true
           },
           {
-            "fieldPath": "isUsyncVerified",
-            "columnName": "isUsyncVerified",
+            "fieldPath": "usyncVerifiedAt",
+            "columnName": "usyncVerifiedAt",
             "affinity": "INTEGER",
             "notNull": true
           }
@@ -339,7 +339,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'de6313a2b5c8ddd1982c6166dd7b28e9')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '66450e9fa3c4e6d032dff5df84e6dda7')"
     ]
   }
 }

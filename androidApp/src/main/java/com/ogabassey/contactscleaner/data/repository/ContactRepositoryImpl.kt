@@ -74,12 +74,21 @@ class ContactRepositoryImpl constructor(
         val meta = dao.getMeta() ?: return emptyMap()
         if (meta.syncInProgress || meta.lastFullSync <= 0L) return emptyMap()
 
-        val cacheAgeMillis = System.currentTimeMillis() - meta.lastFullSync
-        if (cacheAgeMillis >= WHATSAPP_CACHE_VALIDITY_MILLIS) return emptyMap()
+        val now = System.currentTimeMillis()
+        if (now - meta.lastFullSync >= WHATSAPP_CACHE_VALIDITY_MILLIS) return emptyMap()
 
-        return dao.getAllEntries().associate { entry ->
-            entry.normalizedNumber to entry.hasWhatsApp
+        val freshResults = LinkedHashMap<String, Boolean>()
+        for (entry in dao.getAllEntries()) {
+            val freshnessTimestamp = if (entry.hasWhatsApp) {
+                entry.lastSynced
+            } else {
+                entry.usyncVerifiedAt.takeIf { it > 0L } ?: entry.lastSynced
+            }
+            if (freshnessTimestamp > 0L && now - freshnessTimestamp < WHATSAPP_CACHE_VALIDITY_MILLIS) {
+                freshResults[entry.normalizedNumber] = entry.hasWhatsApp
+            }
         }
+        return freshResults
     }
 
     private fun applyCachedWhatsAppResult(
@@ -296,9 +305,11 @@ class ContactRepositoryImpl constructor(
         }
 
         val beforeSnapshot = getContactsSnapshotByIds(nonBlankUpdates.keys.toList())
+            .filterNot { WhatsAppNameSyncPlanner.isReadOnlySyncedAccount(it.accountType) }
         if (beforeSnapshot.isEmpty()) {
             return WriteAheadMutationOutcome(succeeded = false, anyCommitted = false)
         }
+        val editableUpdates = nonBlankUpdates.filterKeys { id -> beforeSnapshot.any { it.id == id } }
 
         val snapshotId = recordWriteAheadBackup(
             contacts = beforeSnapshot,
@@ -308,7 +319,7 @@ class ContactRepositoryImpl constructor(
 
         var committedCount = 0
         val updated = try {
-            contactsProviderSource.updateContactDisplayNames(nonBlankUpdates) { count ->
+            contactsProviderSource.updateContactDisplayNames(editableUpdates) { count ->
                 committedCount += count
             }
         } catch (e: CancellationException) {
@@ -331,11 +342,9 @@ class ContactRepositoryImpl constructor(
     }
 
     override suspend fun restoreContactNames(contacts: List<Contact>): Boolean {
-        if (contacts.isEmpty()) return false
-        val activeContacts = excludeTrashedContactsForRestore(contacts)
-        if (activeContacts.isEmpty()) return true
+        if (contacts.isEmpty() || hasTrashedContacts(contacts)) return false
 
-        val updates = activeContacts.associate { contact ->
+        val updates = contacts.associate { contact ->
             contact.id to contact.name?.trim()?.takeIf { it.isNotEmpty() }
         }
         val updated = contactsProviderSource.restoreContactDisplayNames(updates)
@@ -426,9 +435,11 @@ class ContactRepositoryImpl constructor(
         removalsByContactId: Map<Long, List<String>>
     ): WriteAheadMutationOutcome {
         val beforeSnapshot = getContactsSnapshotByIds(removalsByContactId.keys.toList())
+            .filterNot { WhatsAppNameSyncPlanner.isReadOnlySyncedAccount(it.accountType) }
         if (beforeSnapshot.isEmpty()) {
             return WriteAheadMutationOutcome(succeeded = false, anyCommitted = false)
         }
+        val editableRemovals = removalsByContactId.filterKeys { id -> beforeSnapshot.any { it.id == id } }
 
         val snapshotId = recordWriteAheadBackup(
             contacts = beforeSnapshot,
@@ -438,7 +449,7 @@ class ContactRepositoryImpl constructor(
 
         var committedCount = 0
         val pruned = try {
-            contactsProviderSource.pruneSecondaryNumbers(removalsByContactId) { count ->
+            contactsProviderSource.pruneSecondaryNumbers(editableRemovals) { count ->
                 committedCount += count
             }
         } catch (e: CancellationException) {
@@ -461,22 +472,20 @@ class ContactRepositoryImpl constructor(
     }
 
     override suspend fun restoreContactNumbers(contacts: List<Contact>): Boolean {
-        if (contacts.isEmpty()) return false
-        val activeContacts = excludeTrashedContactsForRestore(contacts)
-        if (activeContacts.isEmpty()) return true
+        if (contacts.isEmpty() || hasTrashedContacts(contacts)) return false
 
-        val restored = contactsProviderSource.restoreContactNumbers(activeContacts)
+        val restored = contactsProviderSource.restoreContactNumbers(contacts)
         return if (restored) rebuildLocalCacheFromProvider() else false
     }
 
-    private suspend fun excludeTrashedContactsForRestore(contacts: List<Contact>): List<Contact> {
+    private suspend fun hasTrashedContacts(contacts: List<Contact>): Boolean {
         val trashed = trash()
-        if (trashed.isEmpty()) return contacts
+        if (trashed.isEmpty()) return false
         val trashedIds = trashed.mapTo(HashSet()) { it.id }
         val trashedRawIds = trashed.mapNotNullTo(HashSet()) { card ->
             card.platform_uid?.substringBefore(':')?.takeIf { it.isNotBlank() }
         }
-        return contacts.filterNot { card ->
+        return contacts.any { card ->
             card.id in trashedIds ||
                 (card.platform_uid?.substringBefore(':')?.let { it in trashedRawIds } == true)
         }

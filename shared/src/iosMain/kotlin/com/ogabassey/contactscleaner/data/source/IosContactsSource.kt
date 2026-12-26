@@ -962,6 +962,24 @@ class IosContactsSource {
                     cnContact.middleName.isNotBlank() ||
                     cnContact.familyName.isNotBlank()
 
+                if (requireAllSaved) {
+                    val currentDisplayName = buildDisplayName(
+                        namePrefix = cnContact.namePrefix,
+                        givenName = cnContact.givenName,
+                        middleName = cnContact.middleName,
+                        familyName = cnContact.familyName,
+                        nameSuffix = cnContact.nameSuffix,
+                        organizationName = cnContact.organizationName,
+                        nickname = cnContact.nickname
+                    )
+                    val isAlreadyRestored = if (newName == null) {
+                        !hadPersonalName
+                    } else {
+                        currentDisplayName == newName
+                    }
+                    if (isAlreadyRestored) continue
+                }
+
                 mutations.add(
                     PendingContactMutation(cnContact) { mutable ->
                         // Preserve namePrefix, nameSuffix, and organizationName; only update personal name fields.
@@ -1000,10 +1018,10 @@ class IosContactsSource {
                 )
             }
 
-            if (mutations.isEmpty()) return@withContext false
+            if (mutations.isEmpty()) return@withContext requireAllSaved
             val savedCount = executeBatchedMutations(mutations, onBatchCommitted)
             if (requireAllSaved) {
-                mutations.size == uidToName.size && savedCount == uidToName.size
+                savedCount == mutations.size
             } else {
                 savedCount > 0
             }

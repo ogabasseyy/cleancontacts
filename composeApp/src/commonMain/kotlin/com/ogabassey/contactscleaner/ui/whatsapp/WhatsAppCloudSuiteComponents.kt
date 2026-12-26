@@ -173,9 +173,9 @@ fun WhatsAppCloudSuiteToolbox(
 
         if (plan.nicknameUpgrades.isNotEmpty()) {
             val placeholderHint = if (plan.genericPlaceholderCount > 0) {
-                "${plan.genericPlaceholderCount.formatWithCommas()} placeholder nicknames (e.g. \"${plan.nicknameUpgrades.first().currentName}\" → \"${plan.nicknameUpgrades.first().whatsAppName}\")"
+                "${plan.genericPlaceholderCount.formatWithCommas()} placeholder ${if (plan.genericPlaceholderCount == 1) "nickname" else "nicknames"} (e.g. \"${plan.nicknameUpgrades.first().currentName}\" → \"${plan.nicknameUpgrades.first().whatsAppName}\")"
             } else {
-                "${plan.nicknameUpgrades.size.formatWithCommas()} contacts have fuller official WhatsApp names"
+                "${plan.nicknameUpgrades.size.formatWithCommas()} ${if (plan.nicknameUpgrades.size == 1) "contact has a fuller official WhatsApp name" else "contacts have fuller official WhatsApp names"}"
             }
             CloudSuiteToolRow(
                 icon = Icons.Default.AutoFixHigh,
@@ -205,7 +205,7 @@ fun WhatsAppCloudSuiteToolbox(
                 icon = Icons.AutoMirrored.Filled.Label,
                 accentColor = SecondaryNeon,
                 title = "Smart Business Category Labels",
-                subtitle = "${plan.categoryCounts.size} searchable groups ($topCategories)",
+                subtitle = "${plan.categoryCounts.size} searchable ${if (plan.categoryCounts.size == 1) "group" else "groups"} ($topCategories)",
                 badgeCount = plan.categoryLabels.size,
                 onClick = onOpenCategoryLabels
             )
@@ -213,7 +213,7 @@ fun WhatsAppCloudSuiteToolbox(
 
         if (plan.deadSecondaryNumbers.isNotEmpty()) {
             val subtitle = if (plan.verifiedDeadSecondaryCount > 0) {
-                "${plan.verifiedDeadSecondaryCount.formatWithCommas()} secondary numbers not registered on WhatsApp (keep office landlines & voice-only SIMs)"
+                "${plan.verifiedDeadSecondaryCount.formatWithCommas()} secondary ${if (plan.verifiedDeadSecondaryCount == 1) "number" else "numbers"} not registered on WhatsApp (keep office landlines & voice-only SIMs)"
             } else {
                 "Review secondary numbers not registered on WhatsApp (keep office landlines & voice-only SIMs)"
             }

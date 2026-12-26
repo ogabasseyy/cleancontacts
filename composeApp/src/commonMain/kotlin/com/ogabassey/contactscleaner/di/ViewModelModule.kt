@@ -112,11 +112,11 @@ internal fun screenModule(guest: com.ogabassey.contactscleaner.data.repository.G
                         add(
                             com.ogabassey.contactscleaner.data.api.WhatsAppContact(
                                 jid = "sample-${card.id}",
-                                phoneNumber = card.numbers.firstOrNull().orEmpty(),
-                                name = if (card.id == 6L) null else card.name,
+                                phoneNumber = card.normalizedNumber?.takeIf { it.startsWith("+") }
+                                    ?: card.numbers.firstOrNull().orEmpty(),
+                                name = card.name,
                                 pushName = when (card.id) {
                                     2L -> "Ada Okafor"
-                                    6L -> "Jordan Mensah"
                                     else -> card.name
                                 },
                                 verifiedName = if (isBiz) "Lagos Artisan Bakery" else null,
@@ -151,16 +151,30 @@ internal fun screenModule(guest: com.ogabassey.contactscleaner.data.repository.G
                     existingPhoneContacts = localEntities,
                     accountGroups = accountGroups
                 )
+                val simulatedAccuracyResults = mapOf(
+                    "+12025550147" to true,
+                    "+12025550190" to false
+                )
                 val suitePlan = com.ogabassey.contactscleaner.data.repository.WhatsAppCloudSuitePlanner.plan(
                     whatsAppContacts = samples,
-                    existingPhoneContacts = localEntities
-                )
+                    existingPhoneContacts = localEntities,
+                    cachedWhatsAppResults = simulatedAccuracyResults
+                ).let { planned ->
+                    planned.copy(
+                        businessEnrichments = planned.businessEnrichments.filterNot {
+                            guest.isBusinessProfileEnriched(it.contactId)
+                        }
+                    )
+                }
+                val eligibleNonWhatsAppCount = guest.getContactsSnapshotByType(
+                    com.ogabassey.contactscleaner.domain.model.ContactType.NON_WHATSAPP
+                ).size
                 com.ogabassey.contactscleaner.ui.whatsapp.WhatsAppContactsState.Loaded(
                     contacts = samples,
                     businessCount = samples.count { it.isBusiness },
                     personalCount = samples.count { !it.isBusiness },
                     totalCount = samples.size,
-                    nonWhatsAppCount = (cards.size - cards.count { it.isWhatsApp }).coerceAtLeast(0),
+                    nonWhatsAppCount = eligibleNonWhatsAppCount,
                     hasMore = false,
                     nameSyncPlan = namePlan,
                     cloudSuitePlan = suitePlan

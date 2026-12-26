@@ -65,6 +65,13 @@ class IosContactsSource {
 
         internal fun legacyIosContactId(identifier: String): Long =
             com.ogabassey.contactscleaner.data.source.legacyIosContactId(identifier)
+
+        /**
+         * Null-safe bridge for Objective-C NSString properties annotated `nonnull` in Apple headers
+         * (such as `CNContainer.name`, `CNGroup.name`, `CNInstantMessageAddress.service`, or `CNContact`
+         * fields) that can still return `nil` at runtime on unnamed local containers or sparse records.
+         */
+        internal fun objcStringOrEmpty(raw: Any?): String = (raw as? String) ?: ""
     }
 
     private data class PendingContactMutation(
@@ -179,25 +186,36 @@ class IosContactsSource {
 
             // Iterate each container and fetch its raw non-unified contacts
             for (container in containers) {
-                // Determine Account Name & Type from Container (handle nulls)
-                val safeAccountName = container.name
+                val containerId = objcStringOrEmpty(container.identifier)
+                if (containerId.isEmpty()) continue
+                // Determine Account Name & Type from Container (CNContainer.name can be nil at runtime!)
+                val rawContainerName = objcStringOrEmpty(container.name).trim()
                 val accountType = when (container.type) {
                     CNContainerTypeExchange -> "Exchange"
                     CNContainerTypeCardDAV -> "CardDAV" // Likely Gmail/Yahoo
                     CNContainerTypeLocal -> "Local"
                     else -> "iCloud" // Default assumption for unclassified remote
                 }
+                val safeAccountName = rawContainerName.ifEmpty {
+                    when (container.type) {
+                        CNContainerTypeLocal -> "On My iPhone"
+                        CNContainerTypeExchange -> "Exchange"
+                        CNContainerTypeCardDAV -> "CardDAV"
+                        else -> "iCloud"
+                    }
+                }
 
                 // Refine CardDAV/Exchange names if possible (e.g. from container name)
+                val lowerAccountName = safeAccountName.lowercase()
                 val refinedAccountType = when {
-                    safeAccountName.lowercase().contains("gmail") -> "com.google"
-                    safeAccountName.lowercase().contains("icloud") -> "com.apple.icloud"
-                    safeAccountName.lowercase().contains("whatsapp") -> "com.whatsapp"
-                    safeAccountName.lowercase().contains("telegram") -> "org.telegram"
+                    lowerAccountName.contains("gmail") -> "com.google"
+                    lowerAccountName.contains("icloud") -> "com.apple.icloud"
+                    lowerAccountName.contains("whatsapp") -> "com.whatsapp"
+                    lowerAccountName.contains("telegram") -> "org.telegram"
                     else -> accountType
                 }
 
-                val predicate = CNContact.predicateForContactsInContainerWithIdentifier(container.identifier)
+                val predicate = CNContact.predicateForContactsInContainerWithIdentifier(containerId)
                 val request = CNContactFetchRequest(keysToFetch = contactKeysToFetch)
                 request.predicate = predicate
                 request.unifyResults = false
@@ -209,7 +227,8 @@ class IosContactsSource {
                         error = errorPtr.ptr
                     ) { cnContact, _ ->
                         cnContact?.let {
-                            if (seenIdentifiers.add(it.identifier)) {
+                            val uid = objcStringOrEmpty(it.identifier)
+                            if (uid.isNotEmpty() && seenIdentifiers.add(uid)) {
                                 val contact = cnContactToContact(it, refinedAccountType, safeAccountName)
                                 contacts.add(contact)
                             }
@@ -241,14 +260,14 @@ class IosContactsSource {
         accountType: String,
         accountName: String
     ): Contact {
-        val identifier = cnContact.identifier
-        val namePrefix = cnContact.namePrefix
-        val givenName = cnContact.givenName
-        val middleName = cnContact.middleName
-        val familyName = cnContact.familyName
-        val nameSuffix = cnContact.nameSuffix
-        val organizationName = cnContact.organizationName
-        val nickname = cnContact.nickname
+        val identifier = objcStringOrEmpty(cnContact.identifier)
+        val namePrefix = objcStringOrEmpty(cnContact.namePrefix)
+        val givenName = objcStringOrEmpty(cnContact.givenName)
+        val middleName = objcStringOrEmpty(cnContact.middleName)
+        val familyName = objcStringOrEmpty(cnContact.familyName)
+        val nameSuffix = objcStringOrEmpty(cnContact.nameSuffix)
+        val organizationName = objcStringOrEmpty(cnContact.organizationName)
+        val nickname = objcStringOrEmpty(cnContact.nickname)
         val displayName = buildDisplayName(
             namePrefix = namePrefix,
             givenName = givenName,
@@ -279,10 +298,10 @@ class IosContactsSource {
         val cnPhoneNumbers = cnContact.phoneNumbers as? List<CNLabeledValue> ?: emptyList()
         for (labeledValue in cnPhoneNumbers) {
             val phoneNumber = labeledValue.value as? CNPhoneNumber
-            phoneNumber?.stringValue?.takeIf { it.isNotBlank() }?.let { phoneNumbers.add(it) }
+            objcStringOrEmpty(phoneNumber?.stringValue).takeIf { it.isNotBlank() }?.let { phoneNumbers.add(it) }
 
             // 2. Check phone number labels for WhatsApp/Telegram
-            val label = labeledValue.label?.lowercase() ?: ""
+            val label = objcStringOrEmpty(labeledValue.label).lowercase()
             if (label.contains("whatsapp")) isWhatsApp = true
             if (label.contains("telegram")) isTelegram = true
         }
@@ -301,8 +320,8 @@ class IosContactsSource {
         val imAddresses = cnContact.instantMessageAddresses as? List<CNLabeledValue> ?: emptyList()
         for (im in imAddresses) {
             val value = im.value as? CNInstantMessageAddress ?: continue
-            val service = value.service.lowercase()
-            val imLabel = im.label?.lowercase() ?: ""
+            val service = objcStringOrEmpty(value.service).lowercase()
+            val imLabel = objcStringOrEmpty(im.label).lowercase()
             if (service.contains("whatsapp") || imLabel.contains("whatsapp")) isWhatsApp = true
             if (service.contains("telegram") || imLabel.contains("telegram")) isTelegram = true
         }
@@ -953,24 +972,32 @@ class IosContactsSource {
 
             val mutations = ArrayList<PendingContactMutation>(fetched.size)
             for (cnContact in fetched) {
-                if (!uidToName.containsKey(cnContact.identifier)) continue
-                val newName = uidToName[cnContact.identifier]?.trim()?.takeIf { it.isNotEmpty() }
-                val existingPrefix = cnContact.namePrefix.trim()
-                val existingSuffix = cnContact.nameSuffix.trim()
-                val existingOrg = cnContact.organizationName.trim()
-                val hadPersonalName = cnContact.givenName.isNotBlank() ||
-                    cnContact.middleName.isNotBlank() ||
-                    cnContact.familyName.isNotBlank()
+                val uid = objcStringOrEmpty(cnContact.identifier)
+                if (uid.isEmpty() || !uidToName.containsKey(uid)) continue
+                val newName = uidToName[uid]?.trim()?.takeIf { it.isNotEmpty() }
+                val rawPrefix = objcStringOrEmpty(cnContact.namePrefix)
+                val rawGiven = objcStringOrEmpty(cnContact.givenName)
+                val rawMiddle = objcStringOrEmpty(cnContact.middleName)
+                val rawFamily = objcStringOrEmpty(cnContact.familyName)
+                val rawSuffix = objcStringOrEmpty(cnContact.nameSuffix)
+                val rawNickname = objcStringOrEmpty(cnContact.nickname)
+                val rawOrg = objcStringOrEmpty(cnContact.organizationName)
+                val existingPrefix = rawPrefix.trim()
+                val existingSuffix = rawSuffix.trim()
+                val existingOrg = rawOrg.trim()
+                val hadPersonalName = rawGiven.isNotBlank() ||
+                    rawMiddle.isNotBlank() ||
+                    rawFamily.isNotBlank()
 
                 if (requireAllSaved) {
                     val currentDisplayName = buildDisplayName(
-                        namePrefix = cnContact.namePrefix,
-                        givenName = cnContact.givenName,
-                        middleName = cnContact.middleName,
-                        familyName = cnContact.familyName,
-                        nameSuffix = cnContact.nameSuffix,
-                        organizationName = cnContact.organizationName,
-                        nickname = cnContact.nickname
+                        namePrefix = rawPrefix,
+                        givenName = rawGiven,
+                        middleName = rawMiddle,
+                        familyName = rawFamily,
+                        nameSuffix = rawSuffix,
+                        organizationName = rawOrg,
+                        nickname = rawNickname
                     )
                     val isAlreadyRestored = if (newName == null) {
                         !hadPersonalName
@@ -1098,13 +1125,14 @@ class IosContactsSource {
             val mutations = ArrayList<PendingContactMutation>()
             val alreadySatisfiedUids = LinkedHashSet<String>()
             for (cnContact in fetched) {
-                val enrichment = enrichmentsByUid[cnContact.identifier] ?: continue
+                val uid = objcStringOrEmpty(cnContact.identifier)
+                val enrichment = enrichmentsByUid[uid] ?: continue
 
-                val newOrg = if (cnContact.organizationName.isBlank() && !enrichment.organization.isNullOrBlank()) {
+                val newOrg = if (objcStringOrEmpty(cnContact.organizationName).isBlank() && !enrichment.organization.isNullOrBlank()) {
                     enrichment.organization
                 } else null
 
-                val newJobTitle = if (cnContact.jobTitle.isBlank() && !enrichment.categoryTitle.isNullOrBlank()) {
+                val newJobTitle = if (objcStringOrEmpty(cnContact.jobTitle).isBlank() && !enrichment.categoryTitle.isNullOrBlank()) {
                     enrichment.categoryTitle
                 } else null
 
@@ -1286,7 +1314,7 @@ class IosContactsSource {
                     val groupsByLowerName = HashMap<String, CNGroup>()
                     contactStore.groupsMatchingPredicate(groupPred, error = groupErrPtr.ptr)?.forEach { obj ->
                         val group = obj as? CNGroup ?: return@forEach
-                        val name = group.name.trim()
+                        val name = objcStringOrEmpty(group.name).trim()
                         if (name.isNotEmpty()) {
                             groupsByLowerName[name.lowercase()] = group
                         }
@@ -1294,7 +1322,7 @@ class IosContactsSource {
                     if (groupErrPtr.value != null) continue
 
                     val neededLabels = containerContacts
-                        .flatMap { labelsByUid[it.identifier].orEmpty() }
+                        .flatMap { labelsByUid[objcStringOrEmpty(it.identifier)].orEmpty() }
                         .map { it.trim() }
                         .filter { it.isNotEmpty() }
                         .distinctBy { it.lowercase() }
@@ -1312,7 +1340,7 @@ class IosContactsSource {
                             val refreshErrPtr = alloc<ObjCObjectVar<NSError?>>()
                             contactStore.groupsMatchingPredicate(groupPred, error = refreshErrPtr.ptr)?.forEach { obj ->
                                 val group = obj as? CNGroup ?: return@forEach
-                                val name = group.name.trim()
+                                val name = objcStringOrEmpty(group.name).trim()
                                 if (name.isNotEmpty()) {
                                     groupsByLowerName[name.lowercase()] = group
                                 }

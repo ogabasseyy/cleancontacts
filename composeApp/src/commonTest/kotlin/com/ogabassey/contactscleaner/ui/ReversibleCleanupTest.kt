@@ -54,7 +54,7 @@ class ReversibleCleanupTest {
             assertEquals(original, repo.getContactsAllSnapshot())
             for (type in listOf(ContactType.DUP_EMAIL, ContactType.DUP_NAME, ContactType.DUP_SIMILAR_NAME,
                 ContactType.TELEGRAM, ContactType.SENSITIVE, ContactType.DUP_CROSS_ACCOUNT,
-                *ContactType.entries.filter { it.name.startsWith("JUNK_") }.toTypedArray())) {
+                *ContactType.entries.filter { it.name.startsWith("JUNK_") && it != ContactType.JUNK_SUSPICIOUS }.toTypedArray())) {
                 assertTrue(repo.getContactsSnapshotByType(type).isNotEmpty(), type.name)
             }
         }

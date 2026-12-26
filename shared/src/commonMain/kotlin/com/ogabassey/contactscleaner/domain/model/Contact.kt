@@ -79,7 +79,7 @@ data class ScanResult(
     val crossAccountDuplicateCount: Int = 0
 ) {
     val totalIssues: Int
-        get() = junkCount + duplicateCount + formatIssueCount + sensitiveCount
+        get() = junkCount + maxOf(duplicateCount, crossAccountDuplicateCount) + formatIssueCount + sensitiveCount
 }
 
 enum class ContactType {

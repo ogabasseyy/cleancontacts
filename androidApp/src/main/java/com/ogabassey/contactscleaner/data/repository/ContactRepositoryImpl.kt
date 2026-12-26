@@ -548,8 +548,20 @@ class ContactRepositoryImpl constructor(
 
     override suspend fun standardizeFormat(ids: List<Long>): Boolean {
         if (ids.isEmpty()) return true
+        val beforeContacts = ids.distinct()
+            .chunked(SQLITE_ID_QUERY_BATCH_SIZE)
+            .flatMap { contactDao.getFormatIssueContactsByIds(it) }
+            .associateBy { it.id }
         val result = standardizeFormatBatch(ids)
         if (result.updatedIds.isNotEmpty()) {
+            val updatedDomainContacts = result.updatedIds.mapNotNull { beforeContacts[it]?.toDomainContact() }
+            if (updatedDomainContacts.isNotEmpty()) {
+                recordBackupSafely(
+                    contacts = updatedDomainContacts,
+                    actionType = "FORMAT",
+                    description = "Standardized ${updatedDomainContacts.size} ${if (updatedDomainContacts.size == 1) "number" else "numbers"}"
+                )
+            }
             return rebuildLocalCacheFromProvider() && result.updatedIds.size == result.attemptedCount
         }
         return result.attemptedCount == 0

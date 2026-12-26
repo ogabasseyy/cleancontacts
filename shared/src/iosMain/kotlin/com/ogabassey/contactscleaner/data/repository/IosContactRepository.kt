@@ -718,7 +718,7 @@ class IosContactRepository(
         }
 
         if (merged == 0) emit(CleanupStatus.Error("No complete groups available. Scan again."))
-        else emit(CleanupStatus.Success("Grouped $merged matches in Cleaner"))
+        else emit(CleanupStatus.Success("Grouped $merged ${if (merged == 1) "match" else "matches"} in Cleaner"))
     }
 
     override suspend fun standardizeFormat(ids: List<Long>): Boolean {
@@ -748,6 +748,11 @@ class IosContactRepository(
         }
 
         if (successfulEntities.isNotEmpty()) {
+            recordBackupSafely(
+                contacts = successfulEntities.map { it.toDomainContact() },
+                actionType = "FORMAT",
+                description = "Standardized ${successfulEntities.size} ${if (successfulEntities.size == 1) "number" else "numbers"}"
+            )
             val refreshed = refreshContacts(successfulEntities.map { it.toDomainContact() })
             if (!refreshed) {
                 rebuildLocalCacheFromProvider()
@@ -973,7 +978,7 @@ class IosContactRepository(
                 if (it.platformUid in hidden) {
                     it.copy(
                         duplicateType = null,
-                        matchingKey = ContactDuplicateMetadataResolver.defaultMatchingKey(it)
+                        matchingKey = null
                     )
                 } else {
                     it

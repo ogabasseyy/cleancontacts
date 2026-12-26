@@ -291,9 +291,11 @@ fun WhatsAppContactsCard(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Feature badges
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Feature badges (wrap cleanly on narrower iPhone widths without vertical character crushing)
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FeatureBadge(
                     icon = Icons.Default.Contacts,
@@ -634,7 +636,9 @@ private fun FeatureBadge(
         Text(
             text,
             style = MaterialTheme.typography.labelSmall,
-            color = color
+            color = color,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

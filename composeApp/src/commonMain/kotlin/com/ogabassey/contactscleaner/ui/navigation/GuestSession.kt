@@ -67,7 +67,10 @@ private object GuestAccess : UsageRepository, BillingRepository {
 }
 
 @Composable
-internal fun GuestSessionScreen(exit: () -> Unit) {
+internal fun GuestSessionScreen(
+    exit: () -> Unit,
+    onOpenFeedback: () -> Unit = {}
+) {
     val session = viewModel { GuestSession() }
     KoinIsolatedContext(context = session.container) {
         CompositionLocalProvider(LocalGuest provides session.repository) {
@@ -77,7 +80,9 @@ internal fun GuestSessionScreen(exit: () -> Unit) {
                         style = MaterialTheme.typography.labelLarge)
                     TextButton(onClick = exit) { Text("Exit demo", color = PrimaryNeon) }
                 }
-                Box(Modifier.weight(1f)) { AppNavigation() }
+                Box(Modifier.weight(1f)) {
+                    AppNavigation(onOpenFeedback = onOpenFeedback)
+                }
             }
         }
     }

@@ -20,13 +20,13 @@ private fun sampleJunk(id: Long, name: String, number: String, type: JunkType) =
     Contact(id, name, listOf(number), normalizedNumber = number.takeIf { it.startsWith("+") },
         isJunk = true, junkType = type)
 
-internal fun guestCards() = listOf(
+internal fun guestCards(groupOnly: Boolean = false) = listOf(
     Contact(1, "Ada Okafor", listOf("+1 202 555 0146"), normalizedNumber = "+12025550146", isWhatsApp = true),
     Contact(2, "Ada", listOf("+1 202 555 0146"), listOf("ada@example.com"), "+12025550146", isWhatsApp = true),
     Contact(3, "Sam Taylor", listOf("(202) 555-0118"), normalizedNumber = "+12025550118",
         formatIssue = FormatIssue("+12025550118", 1, "US", "United States")),
     Contact(4, "Old listing", emptyList(), normalizedNumber = null, isJunk = true, junkType = JunkType.NO_NUMBER),
-    Contact(5, "Lagos Bakery", listOf("+1 202 555 0147"), normalizedNumber = "+12025550147", isWhatsApp = true),
+    Contact(5, "Lagos Bakery", listOf("+1 202 555 0147", "+1 202 555 0190"), normalizedNumber = "+12025550147", isWhatsApp = true),
     Contact(6, null, listOf("+1 202 555 0148"), normalizedNumber = "+12025550148", isJunk = true, junkType = JunkType.NO_NAME),
     Contact(7, "Maya Chen", listOf("+1 202 555 0150"), listOf("maya@example.com"), "+12025550150", isTelegram = true),
     Contact(8, "M. Chen", listOf("+1 202 555 0151"), listOf("maya@example.com"), "+12025550151"),
@@ -36,7 +36,6 @@ internal fun guestCards() = listOf(
     Contact(12, "Robyn Parker", listOf("+1 202 555 0155"), normalizedNumber = "+12025550155"),
     Contact(13, "Sample PIN 0000", listOf("+1 202 555 0156"), normalizedNumber = "+12025550156",
         isSensitive = true, sensitiveDescription = "Sample PIN in contact name"),
-    sampleJunk(14, "Test line", "000000", JunkType.SUSPICIOUS_NUMBER),
     sampleJunk(15, "Directory", "555?0170", JunkType.INVALID_CHAR),
     sampleJunk(16, "Extra digits", "12025550171123456789", JunkType.LONG_NUMBER),
     sampleJunk(17, "Extension", "42", JunkType.SHORT_NUMBER),
@@ -47,13 +46,19 @@ internal fun guestCards() = listOf(
     sampleJunk(22, "𝓛𝓾𝓷𝓪", "+12025550178", JunkType.FANCY_FONT_NAME),
 ).map {
     val work = it.id == 2L || it.id == 8L
-    it.copy(accountType = if (work) "com.google" else "local",
-        accountName = if (work) "work@example.com" else "Personal", platform_uid = "sample-${it.id}")
+    val primaryType = if (groupOnly) "com.apple.icloud" else "com.google"
+    val primaryName = if (groupOnly) "iCloud" else "work@example.com"
+    val localName = if (groupOnly) "On My iPhone" else "Personal"
+    it.copy(
+        accountType = if (work) primaryType else "local",
+        accountName = if (work) primaryName else localName,
+        platform_uid = "sample-${it.id}"
+    )
 }
 
 // No native provider, persistent storage, app account or network dependency.
 // Keep original cards intact and derive the visible address book from the journal.
-internal class GuestRepository(private val groupOnly: Boolean) : ContactRepository, BackupRepository {
+internal class GuestRepository(internal val groupOnly: Boolean) : ContactRepository, BackupRepository {
     val results = ScanResultProvider()
     private val phoneHandler = PhoneNumberHandler()
     private val regionProvider = object : RegionProvider {
@@ -66,7 +71,9 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     private val sensitiveDetector = SensitiveDataDetector(phoneHandler)
     private val history = MutableStateFlow(emptyList<Snapshot>())
     private val ignored = MutableStateFlow(emptyList<IgnoredContact>())
-    private val originals = MutableStateFlow(guestCards())
+    private val originals = MutableStateFlow(guestCards(groupOnly))
+    private val enrichedMetadataById = LinkedHashMap<Long, ContactBusinessEnrichment>()
+    private val assignedLabelsByKey = LinkedHashSet<String>()
     private var nextId = 1
     private var nextSampleContactId = 1000L
 
@@ -320,6 +327,7 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     }
 
     override suspend fun mergeContacts(contactIds: List<Long>, customName: String?): Boolean {
+        if (!customName.isNullOrBlank()) return false
         val cards = getContactsSnapshotByIds(contactIds)
         if (cards.size != contactIds.size || groups(ContactType.DUPLICATE).none {
             it.contacts.map(Contact::id).toSet() == contactIds.toSet()
@@ -355,8 +363,10 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         else Result.failure(IllegalStateException("Contacts changed"))
 
     override suspend fun standardizeFormat(ids: List<Long>): Boolean {
+        val trashedIds = activeTrashedIds()
+        val standardizedBefore = ArrayList<Contact>()
         val next = originals.value.map { card ->
-            if (card.id !in ids || card.formatIssue == null) return@map card
+            if (card.id !in ids || card.id in trashedIds || card.formatIssue == null) return@map card
             var updatedAny = false
             val standardizedNumbers = card.numbers.map { rawNum ->
                 val trimmed = rawNum.trim()
@@ -375,11 +385,13 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
             if (!updatedAny && card.normalizedNumber != null && card.numbers.size == 1 &&
                 BaseContactRepository.isNormalizable(card.numbers[0])
             ) {
+                standardizedBefore.add(card)
                 card.copy(
                     numbers = listOf(card.normalizedNumber!!),
                     formatIssue = null
                 )
             } else if (updatedAny) {
+                standardizedBefore.add(card)
                 card.copy(
                     numbers = standardizedNumbers,
                     normalizedNumber = card.normalizedNumber ?: standardizedNumbers.firstOrNull { it.startsWith("+") },
@@ -389,9 +401,13 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
                 card
             }
         }
-        if (next == originals.value) return false
+        if (next == originals.value || standardizedBefore.isEmpty()) return false
         originals.value = next
-        publish()
+        performBackup(
+            standardizedBefore,
+            "FORMAT",
+            "Standardized ${standardizedBefore.size} ${if (standardizedBefore.size == 1) "number" else "numbers"}"
+        )
         return true
     }
 
@@ -428,13 +444,15 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
     override suspend fun restoreContacts(contacts: List<Contact>) = false
     override suspend fun saveContacts(contacts: List<Contact>): Boolean {
         if (contacts.isEmpty()) return true
+        val defaultType = if (groupOnly) "com.apple.icloud" else "com.google"
+        val defaultName = if (groupOnly) "iCloud" else "work@example.com"
         val created = contacts.map { incoming ->
             val assignedId = nextSampleContactId++
             incoming.copy(
                 id = assignedId,
                 isWhatsApp = true,
-                accountType = incoming.accountType ?: "com.google",
-                accountName = incoming.accountName ?: "work@example.com",
+                accountType = incoming.accountType ?: defaultType,
+                accountName = incoming.accountName ?: defaultName,
                 platform_uid = "sample-$assignedId"
             )
         }
@@ -476,11 +494,25 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         publish()
         return true
     }
-    override suspend fun enrichContactsWithBusinessProfiles(enrichments: List<ContactBusinessEnrichment>): Boolean {
-        if (enrichments.isEmpty()) return true
+    internal fun isBusinessProfileEnriched(contactId: Long): Boolean =
+        enrichedMetadataById.containsKey(contactId)
+
+    override suspend fun enrichContactsWithBusinessProfilesDetailed(
+        enrichments: List<ContactBusinessEnrichment>
+    ): BusinessProfileEnrichmentOutcome {
+        if (enrichments.isEmpty()) {
+            return BusinessProfileEnrichmentOutcome(emptySet(), emptySet())
+        }
+        val visibleIds = visible().mapTo(HashSet()) { it.id }
+        val appliedIds = LinkedHashSet<Long>()
+        val alreadySatisfiedIds = LinkedHashSet<Long>()
+        val modifiedBefore = ArrayList<Contact>()
         val byId = enrichments.associateBy { it.contactId }
+
         originals.value = originals.value.map { card ->
             val enrichment = byId[card.id] ?: return@map card
+            if (card.id !in visibleIds) return@map card
+            val previousMeta = enrichedMetadataById[card.id]
             val updatedEmails = if (!enrichment.emailToAdd.isNullOrBlank() &&
                 card.emails.none { it.equals(enrichment.emailToAdd, ignoreCase = true) }
             ) {
@@ -488,13 +520,91 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
             } else {
                 card.emails
             }
-            card.copy(emails = updatedEmails)
+            val metaChanged = previousMeta != enrichment
+            val emailChanged = updatedEmails != card.emails
+            if (metaChanged || emailChanged) {
+                modifiedBefore.add(card)
+                enrichedMetadataById[card.id] = enrichment
+                appliedIds.add(card.id)
+                card.copy(emails = updatedEmails)
+            } else {
+                alreadySatisfiedIds.add(card.id)
+                card
+            }
         }
-        publish()
-        return true
+
+        if (modifiedBefore.isNotEmpty()) {
+            performBackup(
+                modifiedBefore,
+                "BUSINESS_ENRICH",
+                "Enriched ${modifiedBefore.size} business ${if (modifiedBefore.size == 1) "profile" else "profiles"}"
+            )
+        } else {
+            publish()
+        }
+
+        val failedCount = enrichments.count { it.contactId !in appliedIds && it.contactId !in alreadySatisfiedIds }
+        return BusinessProfileEnrichmentOutcome(
+            appliedContactIds = appliedIds,
+            alreadySatisfiedContactIds = alreadySatisfiedIds,
+            errorMessage = if (failedCount > 0) "Could not enrich $failedCount of ${enrichments.size} contacts" else null
+        )
     }
+
+    override suspend fun enrichContactsWithBusinessProfiles(enrichments: List<ContactBusinessEnrichment>): Boolean {
+        if (enrichments.isEmpty()) return true
+        val outcome = enrichContactsWithBusinessProfilesDetailed(enrichments)
+        if (outcome.errorMessage != null) throw IllegalStateException(outcome.errorMessage)
+        return outcome.appliedContactIds.isNotEmpty()
+    }
+
+    override suspend fun assignBusinessCategoryLabelsDetailed(
+        assignments: List<BusinessCategoryLabelAssignment>
+    ): BusinessCategoryAssignmentOutcome {
+        if (assignments.isEmpty()) {
+            return BusinessCategoryAssignmentOutcome(emptySet(), emptySet(), 0, failed = false)
+        }
+        val visibleById = visible().associateBy { it.id }
+        val newlyAssignedKeys = LinkedHashSet<String>()
+        val alreadyAssignedKeys = LinkedHashSet<String>()
+        val newlyAssignedContacts = ArrayList<Contact>()
+
+        for (assignment in assignments) {
+            val card = visibleById[assignment.contactId] ?: continue
+            val label = assignment.categoryLabel.trim()
+            if (label.isEmpty()) continue
+            val key = "${assignment.contactId}|$label"
+            if (assignedLabelsByKey.add(key)) {
+                newlyAssignedKeys.add(key)
+                if (newlyAssignedContacts.none { it.id == card.id }) {
+                    newlyAssignedContacts.add(card)
+                }
+            } else {
+                alreadyAssignedKeys.add(key)
+            }
+        }
+
+        if (newlyAssignedContacts.isNotEmpty()) {
+            performBackup(
+                newlyAssignedContacts,
+                "BUSINESS_LABELS",
+                "Organized ${newlyAssignedContacts.size} business ${if (newlyAssignedContacts.size == 1) "contact" else "contacts"} into labels"
+            )
+        }
+
+        val anyConfirmed = newlyAssignedKeys.isNotEmpty() || alreadyAssignedKeys.isNotEmpty()
+        return BusinessCategoryAssignmentOutcome(
+            newlyAssignedKeys = newlyAssignedKeys,
+            alreadyAssignedKeys = alreadyAssignedKeys,
+            newlyAssignedContactCount = newlyAssignedContacts.size,
+            failed = !anyConfirmed
+        )
+    }
+
     override suspend fun assignBusinessCategoryLabels(assignments: List<BusinessCategoryLabelAssignment>): Int {
-        return assignments.map { it.contactId }.distinct().size
+        if (assignments.isEmpty()) return 0
+        val outcome = assignBusinessCategoryLabelsDetailed(assignments)
+        return if (outcome.failed) -1 else outcome.newlyAssignedContactCount
     }
     override suspend fun pruneSecondaryNumbers(removalsByContactId: Map<Long, List<String>>): Boolean {
         if (removalsByContactId.isEmpty()) return true
@@ -558,7 +668,12 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
                     merged.add(num)
                 }
             }
-            card.copy(numbers = merged)
+            card.copy(
+                numbers = merged,
+                normalizedNumber = prev.normalizedNumber ?: merged.firstOrNull()?.let { first ->
+                    formatDetector.normalizeToE164(first, "US").takeIf { it.startsWith("+") }
+                } ?: card.normalizedNumber
+            )
         }
         publish()
         return true
@@ -571,8 +686,12 @@ internal class GuestRepository(private val groupOnly: Boolean) : ContactReposito
         val first = group.contacts.first()
         CrossAccountContact(first.name, group.matchingKey, first.numbers.firstOrNull(),
             first.emails.firstOrNull(), group.contacts.map {
-                AccountInstance(it.id, it.accountType, it.accountName,
-                    if (it.accountType == "local") "Device" else "Google")
+                val label = when {
+                    it.accountType == "local" -> if (groupOnly) "On My iPhone" else "Device"
+                    it.accountType?.contains("icloud", ignoreCase = true) == true -> "iCloud"
+                    else -> "Google"
+                }
+                AccountInstance(it.id, it.accountType, it.accountName, label)
             })
     }
 

@@ -154,8 +154,8 @@ fun FeaturesDirectoryScreen(
             // Core Cleanup & Deduplication
             AppFeatureDirectoryItem(
                 id = "core_junk_detection",
-                title = "12-Category Junk Contact Detection",
-                summary = "Instant on-device detection for missing names, missing numbers, repetitive digits, symbol-only, numerical names, emoji-only, and fancy Unicode fonts.",
+                title = "10-Category Junk Contact Detection",
+                summary = "Instant on-device detection for missing names, missing numbers, invalid characters, long/short/repetitive numbers, symbol-only, numerical names, emoji-only, and fancy Unicode fonts.",
                 badge = "On-Device",
                 category = FeatureDirectoryCategory.CORE_CLEANUP,
                 icon = Icons.Default.CleaningServices,

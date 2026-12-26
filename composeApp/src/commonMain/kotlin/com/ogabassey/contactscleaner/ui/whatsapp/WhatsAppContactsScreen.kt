@@ -236,16 +236,16 @@ fun WhatsAppContactsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Save ${currentPlan.totalActionableCount.formatWithCommas()} contacts using their WhatsApp profile or business name:",
+                        "Save ${currentPlan.totalActionableCount.formatWithCommas()} ${if (currentPlan.totalActionableCount == 1) "contact" else "contacts"} using their WhatsApp profile or business name:",
                         color = TextMedium
                     )
                     Text(
-                        "• ${currentPlan.newCount.formatWithCommas()} unsaved WhatsApp numbers will be added to ${currentPlan.targetAccount.displayLabel}",
+                        "• ${currentPlan.newCount.formatWithCommas()} unsaved WhatsApp ${if (currentPlan.newCount == 1) "number" else "numbers"} will be added to ${currentPlan.targetAccount.displayLabel}",
                         color = Color.White,
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
-                        "• ${currentPlan.renameCount.formatWithCommas()} contacts saved only as a phone number will be updated with their WhatsApp name",
+                        "• ${currentPlan.renameCount.formatWithCommas()} ${if (currentPlan.renameCount == 1) "contact" else "contacts"} saved only as a phone number will be updated with their WhatsApp name",
                         color = Color.White,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -702,7 +702,7 @@ private fun AnimatedCategoryCards(
                 modifier = Modifier.weight(1f),
                 count = nonWhatsAppCount,
                 label = "Phone",
-                subtitle = "Non-WhatsApp",
+                subtitle = "No WhatsApp",
                 icon = Icons.Default.PhoneDisabled,
                 color = TextMedium,
                 isSelected = false,
@@ -961,13 +961,19 @@ private fun AnimatedCountingCard(
                     Text(
                         text = label,
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextMedium
+                        color = TextMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = color,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1190,7 +1196,7 @@ private fun WhatsAppNameSyncBanner(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "${plan.totalActionableCount.formatWithCommas()} WhatsApp Names Ready to Save",
+                                text = "${plan.totalActionableCount.formatWithCommas()} WhatsApp ${if (plan.totalActionableCount == 1) "Name" else "Names"} Ready to Save",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold
@@ -1198,7 +1204,7 @@ private fun WhatsAppNameSyncBanner(
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "${plan.newCount.formatWithCommas()} unsaved numbers + ${plan.renameCount.formatWithCommas()} number-only contacts have WhatsApp profile names.",
+                            text = "${plan.newCount.formatWithCommas()} unsaved ${if (plan.newCount == 1) "number" else "numbers"} + ${plan.renameCount.formatWithCommas()} number-only ${if (plan.renameCount == 1) "contact has a WhatsApp profile name" else "contacts have WhatsApp profile names"}.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextMedium
                         )

@@ -32,15 +32,18 @@ import com.ogabassey.contactscleaner.platform.TextAnalyzer
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -51,6 +54,13 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class WhatsAppContactsViewModelPartialOutcomeTest {
     private val activeViewModels = mutableListOf<WhatsAppContactsViewModel>()
+    private lateinit var mainDispatcher: kotlinx.coroutines.test.TestDispatcher
+
+    @BeforeTest
+    fun setUp() {
+        mainDispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(mainDispatcher)
+    }
 
     private fun track(vm: WhatsAppContactsViewModel): WhatsAppContactsViewModel {
         activeViewModels.add(vm)
@@ -59,15 +69,21 @@ class WhatsAppContactsViewModelPartialOutcomeTest {
 
     @AfterTest
     fun tearDown() {
-        activeViewModels.forEach { it.viewModelScope.cancel() }
-        activeViewModels.clear()
+        runBlocking {
+            activeViewModels.forEach { vm ->
+                val vmJob = vm.viewModelScope.coroutineContext[Job]
+                vm.viewModelScope.cancel()
+                mainDispatcher.scheduler.advanceUntilIdle()
+                vmJob?.join()
+            }
+            activeViewModels.clear()
+            mainDispatcher.scheduler.advanceUntilIdle()
+        }
         Dispatchers.resetMain()
     }
 
     @Test
-    fun applyBusinessCategoryLabelsPersistsOnlyConfirmedAssignmentsSoFailedContactsRemainRetryable() = runTest {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-
+    fun applyBusinessCategoryLabelsPersistsOnlyConfirmedAssignmentsSoFailedContactsRemainRetryable() = runTest(mainDispatcher) {
         val assignment1 = BusinessCategoryLabelAssignment(
             contactId = 10L,
             displayName = "Lagos Bakery",
@@ -123,9 +139,7 @@ class WhatsAppContactsViewModelPartialOutcomeTest {
     }
 
     @Test
-    fun applyBusinessProfileEnrichmentsPersistsOnlyConfirmedContactsAndLeavesFailedRetryable() = runTest {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-
+    fun applyBusinessProfileEnrichmentsPersistsOnlyConfirmedContactsAndLeavesFailedRetryable() = runTest(mainDispatcher) {
         val enrich1 = ContactBusinessEnrichment(
             contactId = 101L,
             displayName = "Alpha Studio",
@@ -173,9 +187,7 @@ class WhatsAppContactsViewModelPartialOutcomeTest {
     }
 
     @Test
-    fun saveWhatsAppNamesReconcilesPlanAfterPartialBatchInsertBeforeRetry() = runTest {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-
+    fun saveWhatsAppNamesReconcilesPlanAfterPartialBatchInsertBeforeRetry() = runTest(mainDispatcher) {
         val contactA = Contact(
             id = 0L,
             name = "Ada Okafor",
@@ -241,7 +253,7 @@ class WhatsAppContactsViewModelPartialOutcomeTest {
     }
 
     @Test
-    fun recordWriteAheadBackupAbortsDestructiveMutationWhenBackupThrowsOrReturnsInvalidId() = runTest {
+    fun recordWriteAheadBackupAbortsDestructiveMutationWhenBackupThrowsOrReturnsInvalidId() = runTest(mainDispatcher) {
         val sampleContact = Contact(
             id = 55L,
             name = "Before Name",

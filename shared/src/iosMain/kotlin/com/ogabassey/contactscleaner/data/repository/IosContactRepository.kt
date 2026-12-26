@@ -417,12 +417,15 @@ class IosContactRepository(
         }
         if (fallbackIds.isNotEmpty()) {
             val byId = activeContacts.associateBy { it.id }
+            val resolvedFallbackIds = HashSet<Long>()
             for (entity in getEntitiesByIdsChunked(fallbackIds)) {
                 val uid = entity.platformUid ?: continue
                 if (uid in trashedUids || !byId.containsKey(entity.id)) continue
                 val name = byId[entity.id]?.name?.trim()?.takeIf { it.isNotEmpty() }
                 uidToName[uid] = name
+                resolvedFallbackIds.add(entity.id)
             }
+            if (fallbackIds.any { it !in resolvedFallbackIds }) return false
         }
         if (uidToName.isEmpty()) return false
         val updated = contactsSource.restoreContactDisplayNames(uidToName)
@@ -667,12 +670,15 @@ class IosContactRepository(
         }
         if (fallbackIds.isNotEmpty()) {
             val byId = activeContacts.associateBy { it.id }
+            val resolvedFallbackIds = HashSet<Long>()
             for (entity in getEntitiesByIdsChunked(fallbackIds)) {
                 val uid = entity.platformUid ?: continue
                 if (uid in trashedUids) continue
                 val nums = byId[entity.id]?.numbers ?: continue
                 numbersByUid[uid] = nums
+                resolvedFallbackIds.add(entity.id)
             }
+            if (fallbackIds.any { it !in resolvedFallbackIds }) return false
         }
         if (numbersByUid.isEmpty()) return false
         val restored = contactsSource.restoreContactNumbers(numbersByUid)

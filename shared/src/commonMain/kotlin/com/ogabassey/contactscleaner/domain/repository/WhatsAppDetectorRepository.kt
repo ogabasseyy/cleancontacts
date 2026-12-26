@@ -113,6 +113,13 @@ interface WhatsAppDetectorRepository {
     suspend fun getCachedAccuracyResults(): Map<String, Boolean> = emptyMap()
 
     /**
+     * Get normalized phone digit keys explicitly verified by a fresh USync accuracy check
+     * (`isUsyncVerified == true` or `hasWhatsApp == false`), excluding historical `/contacts`
+     * entries that have not yet been audited through USync.
+     */
+    suspend fun getVerifiedAccuracyNumbers(): Set<String> = emptySet()
+
+    /**
      * Get business phone numbers from cache.
      *
      * @return Set of normalized business phone numbers

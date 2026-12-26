@@ -526,7 +526,7 @@ class WhatsAppLinkViewModel(
                 }
 
                 val alreadyVerifiedDigits = if (mode == AccuracyCheckMode.FAST_DELTA && whatsAppRepository.isCacheValid()) {
-                    whatsAppRepository.getCachedAccuracyResults().keys
+                    whatsAppRepository.getVerifiedAccuracyNumbers()
                 } else {
                     emptySet()
                 }

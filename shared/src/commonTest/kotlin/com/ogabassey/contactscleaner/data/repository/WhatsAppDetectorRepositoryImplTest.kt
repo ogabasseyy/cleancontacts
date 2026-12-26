@@ -396,6 +396,57 @@ class WhatsAppDetectorRepositoryImplTest {
         assertFalse(profile.toString().contains("secret-merchant.example"))
     }
 
+    @Test
+    fun getVerifiedAccuracyNumbersExcludesHistoricalContactsSyncAndPreservesUsyncVerifiedProvenance() = runBlocking {
+        val dao = FakeWhatsAppCacheDao()
+        val api = object : WhatsAppDetectorApi("https://api.example.test", "test") {
+            override suspend fun getContacts(userId: String, limit: Int, offset: Int): WhatsAppContactsResponse {
+                return WhatsAppContactsResponse(
+                    success = true,
+                    total = 2,
+                    contacts = listOf(
+                        WhatsAppContact(
+                            jid = "2348011111111@s.whatsapp.net",
+                            phoneNumber = "+2348011111111",
+                            isBusiness = true
+                        ),
+                        WhatsAppContact(
+                            jid = "2348022222222@s.whatsapp.net",
+                            phoneNumber = "+2348022222222",
+                            isBusiness = false
+                        )
+                    )
+                )
+            }
+        }
+        val repository = WhatsAppDetectorRepositoryImpl(api = api, cacheDao = dao)
+
+        // 1. After /contacts sync only: numbers are cached for matching, NOT marked USync-verified
+        repository.syncAllContactsToCache("user_1").collect()
+        assertEquals(setOf("2348011111111", "2348022222222"), repository.getCachedAccuracyResults().keys)
+        assertEquals(emptySet(), repository.getVerifiedAccuracyNumbers())
+
+        // 2. USync check verifies 2348011111111 active and 2348022222222 deactivated
+        repository.mergeCacheWithAccuracyResults(
+            mapOf(
+                "+234 801 111 1111" to true,
+                "+234 802 222 2222" to false
+            )
+        )
+        assertEquals(setOf("2348011111111", "2348022222222"), repository.getVerifiedAccuracyNumbers())
+
+        // 3. Subsequent /contacts sync preserves USync verification provenance for both active and deactivated numbers
+        repository.syncAllContactsToCache("user_1").collect()
+        assertEquals(setOf("2348011111111", "2348022222222"), repository.getVerifiedAccuracyNumbers())
+        assertEquals(
+            mapOf(
+                "2348011111111" to true,
+                "2348022222222" to false
+            ),
+            repository.getCachedAccuracyResults()
+        )
+    }
+
     private class FakeWhatsAppCacheDao(
         entries: List<WhatsAppCacheEntry> = emptyList(),
         var meta: WhatsAppCacheMeta = WhatsAppCacheMeta()

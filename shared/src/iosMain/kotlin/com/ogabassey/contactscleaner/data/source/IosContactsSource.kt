@@ -940,6 +940,16 @@ class IosContactsSource {
 
             val fetched = fetchContactsForWriteChunked(uidToName.keys, keysToFetch)
                 ?: return@withContext false
+            if (requireAllSaved) {
+                val fetchedUids = fetched.mapTo(HashSet()) { it.identifier }
+                if (!fetchedUids.containsAll(uidToName.keys)) {
+                    Logger.w(
+                        "IosContactsSource",
+                        "Aborting restoreContactDisplayNames: only ${fetchedUids.size} of ${uidToName.size} contacts accessible"
+                    )
+                    return@withContext false
+                }
+            }
 
             val mutations = ArrayList<PendingContactMutation>(fetched.size)
             for (cnContact in fetched) {
@@ -992,7 +1002,11 @@ class IosContactsSource {
 
             if (mutations.isEmpty()) return@withContext false
             val savedCount = executeBatchedMutations(mutations, onBatchCommitted)
-            if (requireAllSaved) savedCount == mutations.size else savedCount > 0
+            if (requireAllSaved) {
+                mutations.size == uidToName.size && savedCount == uidToName.size
+            } else {
+                savedCount > 0
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1424,6 +1438,14 @@ class IosContactsSource {
             val fetched = fetchContactsForWriteChunked(numbersByUid.keys, keysToFetch)
                 ?: return@withContext false
             if (fetched.isEmpty()) return@withContext false
+            val fetchedUids = fetched.mapTo(HashSet()) { it.identifier }
+            if (!fetchedUids.containsAll(numbersByUid.keys)) {
+                Logger.w(
+                    "IosContactsSource",
+                    "Aborting restoreContactNumbers: only ${fetchedUids.size} of ${numbersByUid.size} contacts accessible"
+                )
+                return@withContext false
+            }
 
             val mutations = ArrayList<PendingContactMutation>()
             for (cnContact in fetched) {

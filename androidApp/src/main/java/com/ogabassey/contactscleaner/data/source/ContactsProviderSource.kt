@@ -1541,7 +1541,11 @@ class ContactsProviderSource(
         val nonBlank = updates.mapValues { (_, v) -> v.trim().takeIf { it.isNotEmpty() } }
             .filterValues { it != null }
         if (nonBlank.isEmpty()) return updates.isEmpty()
-        return restoreContactDisplayNames(nonBlank, onBatchCommitted)
+        return applyContactDisplayNames(
+            updates = nonBlank,
+            requireAllSaved = false,
+            onBatchCommitted = onBatchCommitted
+        )
     }
 
     /**
@@ -1551,12 +1555,23 @@ class ContactsProviderSource(
     suspend fun restoreContactDisplayNames(
         updates: Map<Long, String?>,
         onBatchCommitted: (Int) -> Unit = {}
+    ): Boolean = applyContactDisplayNames(
+        updates = updates,
+        requireAllSaved = true,
+        onBatchCommitted = onBatchCommitted
+    )
+
+    private suspend fun applyContactDisplayNames(
+        updates: Map<Long, String?>,
+        requireAllSaved: Boolean,
+        onBatchCommitted: (Int) -> Unit = {}
     ): Boolean = withContext(Dispatchers.IO) {
         if (updates.isEmpty()) return@withContext true
         if (!hasReadWritePermissions("restoreContactDisplayNames")) return@withContext false
 
         try {
             val rawContactToNewName = LinkedHashMap<Long, String?>()
+            val resolvedContactIds = HashSet<Long>()
 
             for (idChunk in updates.keys.chunked(MAX_PROVIDER_BATCH)) {
                 currentCoroutineContext().ensureActive()
@@ -1588,11 +1603,19 @@ class ContactsProviderSource(
 
                         val targetName = updates[contactId]?.trim()?.takeIf { it.isNotEmpty() }
                         rawContactToNewName[rawId] = targetName
+                        resolvedContactIds.add(contactId)
                     }
                 }
             }
 
             if (rawContactToNewName.isEmpty()) return@withContext false
+            if (requireAllSaved && !resolvedContactIds.containsAll(updates.keys)) {
+                Logger.w(
+                    "ContactsProviderSource",
+                    "Aborting restoreContactDisplayNames: only ${resolvedContactIds.size} of ${updates.size} contacts had editable raw rows"
+                )
+                return@withContext false
+            }
 
             val existingNameDataIdsByRawId = HashMap<Long, MutableList<Long>>()
             for (rawChunk in rawContactToNewName.keys.chunked(MAX_PROVIDER_BATCH)) {
@@ -1807,7 +1830,14 @@ class ContactsProviderSource(
                 )
             }
 
-            val hasOrg = HashSet<Long>()
+            data class ExistingOrgState(
+                val primaryDataId: Long,
+                var hasCompany: Boolean,
+                var hasTitle: Boolean
+            )
+            val orgStateByRaw = HashMap<Long, ExistingOrgState>()
+            val hasCompany = HashSet<Long>()
+            val hasTitle = HashSet<Long>()
             val hasPostal = HashSet<Long>()
             val hasNote = HashSet<Long>()
             val existingEmailsByRaw = HashMap<Long, MutableSet<String>>()
@@ -1833,6 +1863,7 @@ class ContactsProviderSource(
                 contentResolver.query(
                     ContactsContract.Data.CONTENT_URI,
                     arrayOf(
+                        ContactsContract.Data._ID,
                         ContactsContract.Data.RAW_CONTACT_ID,
                         ContactsContract.Data.MIMETYPE,
                         ContactsContract.Data.DATA1,
@@ -1845,28 +1876,38 @@ class ContactsProviderSource(
                     args,
                     null
                 )?.use { cursor ->
+                    val dataIdIdx = cursor.getColumnIndex(ContactsContract.Data._ID)
                     val rawIdx = cursor.getColumnIndex(ContactsContract.Data.RAW_CONTACT_ID)
                     val mimeIdx = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
                     val data1Idx = cursor.getColumnIndex(ContactsContract.Data.DATA1)
                     val data4Idx = cursor.getColumnIndex(ContactsContract.Data.DATA4)
-                    val data5Idx = cursor.getColumnIndex(ContactsContract.Data.DATA5)
                     val data7Idx = cursor.getColumnIndex(ContactsContract.Data.DATA7)
                     val data10Idx = cursor.getColumnIndex(ContactsContract.Data.DATA10)
                     if (rawIdx < 0 || mimeIdx < 0) return@use
 
                     while (cursor.moveToNext()) {
+                        val dataId = if (dataIdIdx >= 0) cursor.getLong(dataIdIdx) else 0L
                         val rawId = cursor.getLong(rawIdx)
                         val mime = cursor.getString(mimeIdx) ?: continue
                         val data1 = if (data1Idx >= 0) cursor.getString(data1Idx)?.trim() else null
                         val data4 = if (data4Idx >= 0) cursor.getString(data4Idx)?.trim() else null
-                        val data5 = if (data5Idx >= 0) cursor.getString(data5Idx)?.trim() else null
                         val data7 = if (data7Idx >= 0) cursor.getString(data7Idx)?.trim() else null
                         val data10 = if (data10Idx >= 0) cursor.getString(data10Idx)?.trim() else null
 
                         when (mime) {
                             ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE -> {
-                                if (!data1.isNullOrEmpty() || !data4.isNullOrEmpty() || !data5.isNullOrEmpty()) {
-                                    hasOrg.add(rawId)
+                                val rowHasCompany = !data1.isNullOrEmpty()
+                                val rowHasTitle = !data4.isNullOrEmpty()
+                                if (rowHasCompany) hasCompany.add(rawId)
+                                if (rowHasTitle) hasTitle.add(rawId)
+                                if (dataId > 0L) {
+                                    val prev = orgStateByRaw[rawId]
+                                    if (prev == null) {
+                                        orgStateByRaw[rawId] = ExistingOrgState(dataId, rowHasCompany, rowHasTitle)
+                                    } else {
+                                        prev.hasCompany = prev.hasCompany || rowHasCompany
+                                        prev.hasTitle = prev.hasTitle || rowHasTitle
+                                    }
                                 }
                             }
                             ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE -> {
@@ -1927,23 +1968,45 @@ class ContactsProviderSource(
 
                 val contactOps = ArrayList<ContentProviderOperation>()
 
-                if (rawId !in hasOrg && (!enrichment.organization.isNullOrBlank() || !enrichment.categoryTitle.isNullOrBlank())) {
-                    contactOps.add(
-                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                val companyToAdd = enrichment.organization?.trim()?.takeIf { it.isNotEmpty() && rawId !in hasCompany }
+                val titleToAdd = enrichment.categoryTitle?.trim()?.takeIf { it.isNotEmpty() && rawId !in hasTitle }
+                if (companyToAdd != null || titleToAdd != null) {
+                    val existingOrg = orgStateByRaw[rawId]
+                    if (existingOrg != null && existingOrg.primaryDataId > 0L) {
+                        val updateBuilder = ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
+                            .withSelection("${ContactsContract.Data._ID} = ?", arrayOf(existingOrg.primaryDataId.toString()))
+                        if (companyToAdd != null) {
+                            updateBuilder.withValue(ContactsContract.CommonDataKinds.Organization.COMPANY, companyToAdd)
+                            hasCompany.add(rawId)
+                            existingOrg.hasCompany = true
+                        }
+                        if (titleToAdd != null) {
+                            updateBuilder.withValue(ContactsContract.CommonDataKinds.Organization.TITLE, titleToAdd)
+                            hasTitle.add(rawId)
+                            existingOrg.hasTitle = true
+                        }
+                        contactOps.add(updateBuilder.build())
+                    } else {
+                        val insertBuilder = ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                             .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                             .withValue(
                                 ContactsContract.Data.MIMETYPE,
                                 ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE
                             )
-                            .withValue(ContactsContract.CommonDataKinds.Organization.COMPANY, enrichment.organization)
-                            .withValue(ContactsContract.CommonDataKinds.Organization.TITLE, enrichment.categoryTitle)
                             .withValue(
                                 ContactsContract.CommonDataKinds.Organization.TYPE,
                                 ContactsContract.CommonDataKinds.Organization.TYPE_WORK
                             )
-                            .build()
-                    )
-                    hasOrg.add(rawId)
+                        if (companyToAdd != null) {
+                            insertBuilder.withValue(ContactsContract.CommonDataKinds.Organization.COMPANY, companyToAdd)
+                            hasCompany.add(rawId)
+                        }
+                        if (titleToAdd != null) {
+                            insertBuilder.withValue(ContactsContract.CommonDataKinds.Organization.TITLE, titleToAdd)
+                            hasTitle.add(rawId)
+                        }
+                        contactOps.add(insertBuilder.build())
+                    }
                 }
 
                 val email = enrichment.emailToAdd?.trim()?.takeIf { it.isNotEmpty() }
@@ -2396,8 +2459,15 @@ class ContactsProviderSource(
         if (!hasReadWritePermissions("restoreContactNumbers")) return@withContext false
 
         try {
-            val rawByContactId = resolveEditableRawContacts(contacts.map { it.id })
-            if (rawByContactId.isEmpty()) return@withContext false
+            val requestedContactIds = contacts.mapTo(HashSet()) { it.id }
+            val rawByContactId = resolveEditableRawContacts(requestedContactIds)
+            if (rawByContactId.isEmpty() || !rawByContactId.keys.containsAll(requestedContactIds)) {
+                Logger.w(
+                    "ContactsProviderSource",
+                    "Aborting restoreContactNumbers: only ${rawByContactId.size} of ${requestedContactIds.size} contacts had editable raw rows"
+                )
+                return@withContext false
+            }
 
             val rawIdToContactId = HashMap<Long, Long>()
             for ((contactId, raws) in rawByContactId) {

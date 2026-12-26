@@ -479,4 +479,43 @@ class WhatsAppCloudSuitePlannerTest {
         assertEquals(listOf("020 7946 0958"), ukPlan.deadSecondaryNumbers.single().activeWhatsAppNumbers)
         assertEquals(listOf("12025550199"), ukPlan.deadSecondaryNumbers.single().inactiveNumbersToRemove)
     }
+
+    @Test
+    fun `honors verified negative USync cache results over historical WhatsApp contacts entries`() {
+        val multiLineContact = localContact(
+            id = 401L,
+            displayName = "Chinedu Okeke",
+            rawNumbers = encodeRawContactList(listOf("+2348031112222", "08029998888"))
+        ).copy(detectedRegion = "NG")
+
+        val plan = WhatsAppCloudSuitePlanner.plan(
+            whatsAppContacts = listOf(
+                WhatsAppContact(
+                    jid = "2348031112222@s.whatsapp.net",
+                    phoneNumber = "+2348031112222",
+                    pushName = "Chinedu"
+                ),
+                // Stale historical chat entry still present in Baileys /contacts
+                WhatsAppContact(
+                    jid = "2348029998888@s.whatsapp.net",
+                    phoneNumber = "+2348029998888",
+                    pushName = "Chinedu Old Line"
+                )
+            ),
+            existingPhoneContacts = listOf(multiLineContact),
+            cachedWhatsAppResults = mapOf(
+                "2348031112222" to true,
+                // Verified deactivated by fresh USync accuracy check
+                "2348029998888" to false
+            ),
+            defaultRegion = "NG"
+        )
+
+        assertEquals(1, plan.deadSecondaryNumbers.size)
+        val candidate = plan.deadSecondaryNumbers.single()
+        assertEquals(401L, candidate.contactId)
+        assertEquals(listOf("+2348031112222"), candidate.activeWhatsAppNumbers)
+        assertEquals(listOf("08029998888"), candidate.inactiveNumbersToRemove)
+        assertTrue(candidate.verifiedInactiveByCloudCheck)
+    }
 }

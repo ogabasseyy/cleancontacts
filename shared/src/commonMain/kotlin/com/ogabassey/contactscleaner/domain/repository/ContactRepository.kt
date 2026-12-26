@@ -3,10 +3,13 @@ package com.ogabassey.contactscleaner.domain.repository
 import androidx.paging.PagingData
 import com.ogabassey.contactscleaner.data.db.entity.IgnoredContact
 import com.ogabassey.contactscleaner.domain.model.AccountGroupSummary
+import com.ogabassey.contactscleaner.domain.model.BusinessCategoryAssignmentOutcome
 import com.ogabassey.contactscleaner.domain.model.BusinessCategoryLabelAssignment
+import com.ogabassey.contactscleaner.domain.model.BusinessProfileEnrichmentOutcome
 import com.ogabassey.contactscleaner.domain.model.CleanupStatus
 import com.ogabassey.contactscleaner.domain.model.Contact
 import com.ogabassey.contactscleaner.domain.model.ContactBusinessEnrichment
+import com.ogabassey.contactscleaner.domain.model.ContactSaveOutcome
 import com.ogabassey.contactscleaner.domain.model.ContactType
 import com.ogabassey.contactscleaner.domain.model.DuplicateGroupSummary
 import com.ogabassey.contactscleaner.domain.model.ScanStatus
@@ -55,6 +58,19 @@ interface ContactRepository {
     suspend fun saveContacts(contacts: List<Contact>): Boolean
 
     /**
+     * Insert new contacts and return exact committed vs requested counts so partial commits
+     * still reconcile local caches and pending plans before any retry.
+     */
+    suspend fun saveContactsDetailed(contacts: List<Contact>): ContactSaveOutcome {
+        if (contacts.isEmpty()) return ContactSaveOutcome(savedCount = 0, requestedCount = 0)
+        val saved = saveContacts(contacts)
+        return ContactSaveOutcome(
+            savedCount = if (saved) contacts.size else 0,
+            requestedCount = contacts.size
+        )
+    }
+
+    /**
      * Update display names in-place for existing contacts (e.g. contacts saved only as raw numbers).
      */
     suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean = false
@@ -71,12 +87,66 @@ interface ContactRepository {
     suspend fun enrichContactsWithBusinessProfiles(enrichments: List<ContactBusinessEnrichment>): Boolean = false
 
     /**
+     * Populate missing WhatsApp Business profile metadata and return per-contact outcomes so
+     * only contacts actually modified or confirmed up-to-date are persisted as completed.
+     */
+    suspend fun enrichContactsWithBusinessProfilesDetailed(
+        enrichments: List<ContactBusinessEnrichment>
+    ): BusinessProfileEnrichmentOutcome {
+        if (enrichments.isEmpty()) {
+            return BusinessProfileEnrichmentOutcome(appliedContactIds = emptySet())
+        }
+        val enriched = enrichContactsWithBusinessProfiles(enrichments)
+        val ids = enrichments.mapTo(LinkedHashSet()) { it.contactId }
+        return if (enriched) {
+            BusinessProfileEnrichmentOutcome(appliedContactIds = ids)
+        } else {
+            BusinessProfileEnrichmentOutcome(
+                appliedContactIds = emptySet(),
+                alreadySatisfiedContactIds = ids
+            )
+        }
+    }
+
+    /**
      * Create or reuse native device / Google Contact Groups for WhatsApp Business categories
      * and assign contacts to those groups.
      *
      * @return Number of contacts assigned to category labels.
      */
     suspend fun assignBusinessCategoryLabels(assignments: List<BusinessCategoryLabelAssignment>): Int = 0
+
+    /**
+     * Create or reuse native contact group labels and return exact per-assignment keys
+     * (`"$contactId|$categoryLabel"`) confirmed as newly assigned or already assigned.
+     */
+    suspend fun assignBusinessCategoryLabelsDetailed(
+        assignments: List<BusinessCategoryLabelAssignment>
+    ): BusinessCategoryAssignmentOutcome {
+        if (assignments.isEmpty()) {
+            return BusinessCategoryAssignmentOutcome(newlyAssignedKeys = emptySet())
+        }
+        val count = assignBusinessCategoryLabels(assignments)
+        if (count < 0) {
+            return BusinessCategoryAssignmentOutcome(
+                newlyAssignedKeys = emptySet(),
+                failed = true
+            )
+        }
+        val allKeys = assignments.mapTo(LinkedHashSet()) { "${it.contactId}|${it.categoryLabel}" }
+        return if (count > 0) {
+            BusinessCategoryAssignmentOutcome(
+                newlyAssignedKeys = allKeys,
+                newlyAssignedContactCount = count
+            )
+        } else {
+            BusinessCategoryAssignmentOutcome(
+                newlyAssignedKeys = emptySet(),
+                alreadyAssignedKeys = allKeys,
+                newlyAssignedContactCount = 0
+            )
+        }
+    }
 
     /**
      * Remove specified inactive secondary phone numbers from multi-number contacts,

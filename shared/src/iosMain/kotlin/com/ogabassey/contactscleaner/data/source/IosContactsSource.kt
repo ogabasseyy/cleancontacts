@@ -429,6 +429,19 @@ class IosContactsSource {
         var savedCount = 0
 
         for (chunk in mutations.chunked(MAX_IOS_BATCH_SIZE)) {
+            savedCount += executeBatchedMutationsDetailed(chunk, onBatchCommitted).size
+        }
+        return savedCount
+    }
+
+    private fun executeBatchedMutationsDetailed(
+        mutations: List<PendingContactMutation>,
+        onBatchCommitted: (Int) -> Unit = {}
+    ): Set<String> {
+        if (mutations.isEmpty()) return emptySet()
+        val savedUids = LinkedHashSet<String>()
+
+        for (chunk in mutations.chunked(MAX_IOS_BATCH_SIZE)) {
             val batchSaved = memScoped {
                 val saveRequest = CNSaveRequest()
                 var addedInChunk = 0
@@ -445,7 +458,9 @@ class IosContactsSource {
             }
 
             if (batchSaved) {
-                savedCount += chunk.size
+                for (mutation in chunk) {
+                    savedUids.add(mutation.original.identifier)
+                }
                 onBatchCommitted(chunk.size)
             } else {
                 // Per-contact fallback so a single read-only container contact does not abort the batch
@@ -468,13 +483,13 @@ class IosContactsSource {
                         }
                     }
                     if (singleSaved) {
-                        savedCount++
+                        savedUids.add(mutation.original.identifier)
                         onBatchCommitted(1)
                     }
                 }
             }
         }
-        return savedCount
+        return savedUids
     }
 
     /**
@@ -564,10 +579,19 @@ class IosContactsSource {
     /**
      * Restore contacts (add new contacts).
      */
-    suspend fun restoreContacts(contacts: List<Contact>): Boolean = withContext(Dispatchers.IO) {
-        if (contacts.isEmpty()) return@withContext true
+    suspend fun restoreContacts(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty()) return true
+        return insertContactsDetailed(contacts) == contacts.size
+    }
+
+    /**
+     * Insert contacts in batches with per-contact fallback and return the exact number of
+     * contacts committed to CNContactStore (or 0 if none were committed).
+     */
+    suspend fun insertContactsDetailed(contacts: List<Contact>): Int = withContext(Dispatchers.IO) {
+        if (contacts.isEmpty()) return@withContext 0
         // 2026 Best Practice: Check permission before write operations
-        if (!ensureWritePermission()) return@withContext false
+        if (!ensureWritePermission()) return@withContext 0
 
         fun buildNewMutableContact(contact: Contact): CNMutableContact {
             return CNMutableContact().apply {
@@ -598,8 +622,8 @@ class IosContactsSource {
             }
         }
 
+        var savedCount = 0
         try {
-            var savedCount = 0
             for (chunk in contacts.chunked(MAX_IOS_BATCH_SIZE)) {
                 val batchSaved = memScoped {
                     val saveRequest = CNSaveRequest()
@@ -630,12 +654,12 @@ class IosContactsSource {
                     }
                 }
             }
-            savedCount == contacts.size
+            savedCount
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Logger.e("Logger", "Error restoring contacts: ${e.message}")
-            false
+            savedCount
         }
     }
 
@@ -977,6 +1001,12 @@ class IosContactsSource {
         }
     }
 
+    internal data class IosBusinessEnrichmentSourceResult(
+        val appliedUids: Set<String>,
+        val alreadySatisfiedUids: Set<String>,
+        val errorMessage: String? = null
+    )
+
     /**
      * Enrich iOS contacts with verified WhatsApp Business profile metadata
      * (Organization, JobTitle/Category, Email, URLs, Street Address).
@@ -984,10 +1014,29 @@ class IosContactsSource {
      */
     suspend fun enrichContactsWithBusinessProfiles(
         enrichmentsByUid: Map<String, ContactBusinessEnrichment>
-    ): Boolean = withContext(Dispatchers.IO) {
-        if (enrichmentsByUid.isEmpty()) return@withContext false
+    ): Boolean {
+        val outcome = enrichContactsWithBusinessProfilesDetailed(enrichmentsByUid)
+        if (outcome.errorMessage != null && outcome.appliedUids.isEmpty() && outcome.alreadySatisfiedUids.isEmpty()) {
+            throw IllegalStateException(outcome.errorMessage)
+        }
+        if (outcome.errorMessage != null) {
+            throw IllegalStateException(outcome.errorMessage)
+        }
+        return outcome.appliedUids.isNotEmpty()
+    }
+
+    internal suspend fun enrichContactsWithBusinessProfilesDetailed(
+        enrichmentsByUid: Map<String, ContactBusinessEnrichment>
+    ): IosBusinessEnrichmentSourceResult = withContext(Dispatchers.IO) {
+        if (enrichmentsByUid.isEmpty()) {
+            return@withContext IosBusinessEnrichmentSourceResult(emptySet(), emptySet())
+        }
         if (!ensureWritePermission()) {
-            throw IllegalStateException("Contacts write permission denied")
+            return@withContext IosBusinessEnrichmentSourceResult(
+                appliedUids = emptySet(),
+                alreadySatisfiedUids = emptySet(),
+                errorMessage = "Contacts write permission denied"
+            )
         }
 
         try {
@@ -1001,12 +1050,21 @@ class IosContactsSource {
             )
 
             val fetched = fetchContactsForWriteChunked(enrichmentsByUid.keys, keysToFetch)
-                ?: throw IllegalStateException("Failed to fetch contacts for business profile enrichment")
+                ?: return@withContext IosBusinessEnrichmentSourceResult(
+                    appliedUids = emptySet(),
+                    alreadySatisfiedUids = emptySet(),
+                    errorMessage = "Failed to fetch contacts for business profile enrichment"
+                )
             if (fetched.isEmpty()) {
-                throw IllegalStateException("Selected contacts could not be found on device")
+                return@withContext IosBusinessEnrichmentSourceResult(
+                    appliedUids = emptySet(),
+                    alreadySatisfiedUids = emptySet(),
+                    errorMessage = "Selected contacts could not be found on device"
+                )
             }
 
             val mutations = ArrayList<PendingContactMutation>()
+            val alreadySatisfiedUids = LinkedHashSet<String>()
             for (cnContact in fetched) {
                 val enrichment = enrichmentsByUid[cnContact.identifier] ?: continue
 
@@ -1051,7 +1109,10 @@ class IosContactsSource {
                     urlsToAdd.isNotEmpty() ||
                     addressToAdd != null
 
-                if (!hasAnyModification) continue
+                if (!hasAnyModification) {
+                    alreadySatisfiedUids.add(cnContact.identifier)
+                    continue
+                }
 
                 mutations.add(
                     PendingContactMutation(cnContact) { mutable ->
@@ -1094,23 +1155,43 @@ class IosContactsSource {
                 )
             }
 
-            if (mutations.isEmpty()) return@withContext false
-            val saved = executeBatchedMutations(mutations)
-            if (saved < mutations.size) {
-                throw IllegalStateException(
-                    "Could not enrich ${mutations.size - saved} of ${mutations.size} contacts (read-only container or Contacts store error)"
+            if (mutations.isEmpty()) {
+                val missingCount = enrichmentsByUid.size - alreadySatisfiedUids.size
+                return@withContext IosBusinessEnrichmentSourceResult(
+                    appliedUids = emptySet(),
+                    alreadySatisfiedUids = alreadySatisfiedUids,
+                    errorMessage = if (missingCount > 0 && alreadySatisfiedUids.isEmpty()) {
+                        "Selected contacts could not be found on device"
+                    } else null
                 )
             }
-            true
+            val savedUids = executeBatchedMutationsDetailed(mutations)
+            val failedCount = (enrichmentsByUid.size - alreadySatisfiedUids.size) - savedUids.size
+            val errorMsg = if (failedCount > 0) {
+                "Could not enrich $failedCount of ${enrichmentsByUid.size} contacts (read-only container or Contacts store error)"
+            } else null
+            IosBusinessEnrichmentSourceResult(
+                appliedUids = savedUids,
+                alreadySatisfiedUids = alreadySatisfiedUids,
+                errorMessage = errorMsg
+            )
         } catch (e: CancellationException) {
-            throw e
-        } catch (e: IllegalStateException) {
             throw e
         } catch (e: Exception) {
             Logger.e("Logger", "Error enriching iOS contacts: ${e.message}")
-            throw IllegalStateException("Failed to enrich contacts: ${e.message ?: "Contacts store error"}", e)
+            IosBusinessEnrichmentSourceResult(
+                appliedUids = emptySet(),
+                alreadySatisfiedUids = emptySet(),
+                errorMessage = "Failed to enrich contacts: ${e.message ?: "Contacts store error"}"
+            )
         }
     }
+
+    internal data class IosCategoryLabelSourceResult(
+        val newlyAssignedUidsToLabels: Map<String, Set<String>>,
+        val alreadyAssignedUidsToLabels: Map<String, Set<String>>,
+        val failed: Boolean = false
+    )
 
     /**
      * Create or reuse native iOS CNGroup labels per container and assign contacts safely.
@@ -1118,9 +1199,25 @@ class IosContactsSource {
      */
     suspend fun assignBusinessCategoryLabels(
         labelsByUid: Map<String, Set<String>>
-    ): Int = withContext(Dispatchers.IO) {
-        if (labelsByUid.isEmpty()) return@withContext 0
-        if (!ensureWritePermission()) return@withContext -1
+    ): Int {
+        if (labelsByUid.isEmpty()) return 0
+        val outcome = assignBusinessCategoryLabelsDetailed(labelsByUid)
+        return when {
+            outcome.newlyAssignedUidsToLabels.isNotEmpty() -> outcome.newlyAssignedUidsToLabels.size
+            outcome.alreadyAssignedUidsToLabels.isNotEmpty() -> 0
+            else -> -1
+        }
+    }
+
+    internal suspend fun assignBusinessCategoryLabelsDetailed(
+        labelsByUid: Map<String, Set<String>>
+    ): IosCategoryLabelSourceResult = withContext(Dispatchers.IO) {
+        if (labelsByUid.isEmpty()) {
+            return@withContext IosCategoryLabelSourceResult(emptyMap(), emptyMap())
+        }
+        if (!ensureWritePermission()) {
+            return@withContext IosCategoryLabelSourceResult(emptyMap(), emptyMap(), failed = true)
+        }
 
         try {
             memScoped {
@@ -1129,11 +1226,11 @@ class IosContactsSource {
                     ?.mapNotNull { it as? CNContainer }
                     .orEmpty()
                 if (containerErrPtr.value != null || containers.isEmpty()) {
-                    return@withContext -1
+                    return@withContext IosCategoryLabelSourceResult(emptyMap(), emptyMap(), failed = true)
                 }
 
-                val newlyAssignedUids = HashSet<String>()
-                var eligibleContactsCount = 0
+                val newlyAssigned = LinkedHashMap<String, MutableSet<String>>()
+                val alreadyAssigned = LinkedHashMap<String, MutableSet<String>>()
 
                 for (container in containers) {
                     if (container.type == CNContainerTypeExchange) continue
@@ -1207,35 +1304,39 @@ class IosContactsSource {
                                 memberUids.add(member.identifier)
                             }
                         }
-                        existingMemberUidsByGroupId[group.identifier] = memberUids
+                        if (memberErrPtr.value == null) {
+                            existingMemberUidsByGroupId[group.identifier] = memberUids
+                        }
                     }
 
                     for (cnContact in containerContacts) {
-                        val labels = labelsByUid[cnContact.identifier] ?: continue
-                        val targetGroups = labels
-                            .mapNotNull { label -> groupsByLowerName[label.trim().lowercase()] }
-                            .distinctBy { it.identifier }
-                        if (targetGroups.isEmpty()) continue
-
-                        val groupsToAdd = targetGroups.filter { group ->
-                            cnContact.identifier !in existingMemberUidsByGroupId[group.identifier].orEmpty()
+                        val requestedLabels = labelsByUid[cnContact.identifier] ?: continue
+                        val labelsToAdd = ArrayList<Pair<String, CNGroup>>()
+                        for (rawLabel in requestedLabels) {
+                            val trimmedLabel = rawLabel.trim()
+                            if (trimmedLabel.isEmpty()) continue
+                            val group = groupsByLowerName[trimmedLabel.lowercase()] ?: continue
+                            val existingMembers = existingMemberUidsByGroupId[group.identifier]
+                            if (existingMembers != null && cnContact.identifier in existingMembers) {
+                                alreadyAssigned.getOrPut(cnContact.identifier) { LinkedHashSet() }.add(rawLabel)
+                            } else {
+                                labelsToAdd.add(rawLabel to group)
+                            }
                         }
 
-                        if (groupsToAdd.isEmpty()) {
-                            eligibleContactsCount++
-                            continue
-                        }
+                        if (labelsToAdd.isEmpty()) continue
 
+                        val distinctGroups = labelsToAdd.map { it.second }.distinctBy { it.identifier }
                         val memberReq = CNSaveRequest()
-                        for (group in groupsToAdd) {
+                        for (group in distinctGroups) {
                             memberReq.addMember(cnContact, toGroup = group)
                         }
                         val memberErrPtr = alloc<ObjCObjectVar<NSError?>>()
                         val saved = contactStore.executeSaveRequest(memberReq, error = memberErrPtr.ptr)
                         if (saved && memberErrPtr.value == null) {
-                            eligibleContactsCount++
-                            newlyAssignedUids.add(cnContact.identifier)
-                            for (group in groupsToAdd) {
+                            val confirmedSet = newlyAssigned.getOrPut(cnContact.identifier) { LinkedHashSet() }
+                            for ((originalLabel, group) in labelsToAdd) {
+                                confirmedSet.add(originalLabel)
                                 existingMemberUidsByGroupId.getOrPut(group.identifier) { HashSet() }
                                     .add(cnContact.identifier)
                             }
@@ -1243,19 +1344,18 @@ class IosContactsSource {
                     }
                 }
 
-                if (newlyAssignedUids.isNotEmpty()) {
-                    newlyAssignedUids.size
-                } else if (eligibleContactsCount > 0) {
-                    0
-                } else {
-                    -1
-                }
+                val anyConfirmed = newlyAssigned.isNotEmpty() || alreadyAssigned.isNotEmpty()
+                IosCategoryLabelSourceResult(
+                    newlyAssignedUidsToLabels = newlyAssigned,
+                    alreadyAssignedUidsToLabels = alreadyAssigned,
+                    failed = !anyConfirmed
+                )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Logger.e("Logger", "Error assigning iOS category labels: ${e.message}")
-            -1
+            IosCategoryLabelSourceResult(emptyMap(), emptyMap(), failed = true)
         }
     }
 

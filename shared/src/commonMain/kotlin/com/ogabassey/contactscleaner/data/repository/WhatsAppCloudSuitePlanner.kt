@@ -103,7 +103,11 @@ object WhatsAppCloudSuitePlanner {
         for (waContact in whatsAppContacts) {
             val waDigits = waContact.phoneNumber.extractDigits()
             if (waDigits.length !in 7..15) continue
-            addLookupKeysForVerifiedDigits(waDigits, defaultRegion, activeWhatsAppKeys)
+            val candidateWaKeys = LinkedHashSet<String>(4)
+            addLookupKeysForVerifiedDigits(waDigits, defaultRegion, candidateWaKeys)
+            if (candidateWaKeys.none { it in explicitInactiveKeys }) {
+                activeWhatsAppKeys.addAll(candidateWaKeys)
+            }
 
             if (!processedWaDigits.add(waDigits)) continue
 

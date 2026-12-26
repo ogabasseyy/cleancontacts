@@ -151,10 +151,10 @@ abstract class BaseContactRepository(
         contacts: List<Contact>,
         actionType: String,
         description: String
-    ): Int? {
-        if (contacts.isEmpty()) return null
+    ): Int {
+        require(contacts.isNotEmpty()) { "Write-ahead backup requires at least one contact" }
 
-        return try {
+        val snapshotId = try {
             backupRepository.performBackupReturningId(
                 contacts = contacts,
                 actionType = actionType,
@@ -163,9 +163,15 @@ abstract class BaseContactRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Logger.w(logTag, "Write-ahead backup failed before $actionType operation: ${e.message}")
-            null
+            Logger.e(logTag, "Write-ahead backup failed before $actionType operation: ${e.message}")
+            throw IllegalStateException("Could not create undo backup before $actionType", e)
         }
+
+        if (snapshotId == null || snapshotId <= 0) {
+            Logger.e(logTag, "Write-ahead backup returned invalid snapshot ID ($snapshotId) before $actionType")
+            throw IllegalStateException("Could not persist undo backup before $actionType")
+        }
+        return snapshotId
     }
 
     protected suspend fun rollbackWriteAheadBackup(snapshotId: Int?) {

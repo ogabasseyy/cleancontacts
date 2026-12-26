@@ -124,3 +124,43 @@ data class WhatsAppCloudSuitePlan(
         return "WhatsAppCloudSuitePlan(nicknameUpgrades=${nicknameUpgrades.size}, businessEnrichments=${businessEnrichments.size}, categoryLabels=${categoryLabels.size}, deadSecondaryNumbers=${deadSecondaryNumbers.size})"
     }
 }
+
+/**
+ * Outcome of inserting new contacts into the native contact store.
+ * Distinguishes total failure from partial commits so callers can reconcile caches and retry plans.
+ */
+data class ContactSaveOutcome(
+    val savedCount: Int,
+    val requestedCount: Int
+) {
+    val allSaved: Boolean
+        get() = savedCount >= requestedCount
+    val anySaved: Boolean
+        get() = savedCount > 0
+}
+
+/**
+ * Per-contact outcome of populating missing WhatsApp Business profile metadata.
+ */
+data class BusinessProfileEnrichmentOutcome(
+    val appliedContactIds: Set<Long>,
+    val alreadySatisfiedContactIds: Set<Long> = emptySet(),
+    val errorMessage: String? = null
+) {
+    val completedContactIds: Set<Long>
+        get() = appliedContactIds + alreadySatisfiedContactIds
+}
+
+/**
+ * Per-assignment outcome of creating and assigning native contact group labels.
+ * Assignment keys use the format `"$contactId|$categoryLabel"`.
+ */
+data class BusinessCategoryAssignmentOutcome(
+    val newlyAssignedKeys: Set<String>,
+    val alreadyAssignedKeys: Set<String> = emptySet(),
+    val newlyAssignedContactCount: Int = 0,
+    val failed: Boolean = false
+) {
+    val confirmedAssignmentKeys: Set<String>
+        get() = newlyAssignedKeys + alreadyAssignedKeys
+}

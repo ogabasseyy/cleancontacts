@@ -144,7 +144,10 @@ fun String.decodeRawContactList(): List<String> {
             trimmed.any { it.isDigit() || it == '*' || it == '#' }
 
         val isShortPauseOrExtension = digitCount in 0..6 ||
-            (digitCount <= 8 && !rawSeg.contains(' ') && !startsWithStarOrHash)
+            (digitCount in 7..8 &&
+                !rawSeg.contains(' ') &&
+                !startsWithStarOrHash &&
+                (pendingCommas > 0 || trimmedEnd.endsWith('#') || trimmed.any { it.isLetter() }))
 
         if (canAttachToPreviousPhone && isShortPauseOrExtension) {
             val commas = if (pendingCommas <= 0) "," else ",".repeat(pendingCommas + 1)

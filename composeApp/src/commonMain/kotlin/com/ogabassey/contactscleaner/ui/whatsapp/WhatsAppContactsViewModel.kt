@@ -522,14 +522,22 @@ class WhatsAppContactsViewModel private constructor(
                         _saveNamesState.value = SaveWhatsAppNamesState.Saving(
                             "Adding ${plan.newCount} unsaved WhatsApp contacts..."
                         )
-                        val inserted = repository.saveContacts(plan.newContactsToSave)
-                        if (!inserted) {
+                        val saveOutcome = repository.saveContactsDetailed(plan.newContactsToSave)
+                        savedNew = saveOutcome.savedCount
+                        if (!saveOutcome.allSaved) {
+                            if (savedNew > 0) {
+                                refreshPlansAfterMutation(loaded.contacts)
+                                val remainingCount = (plan.newCount - savedNew).coerceAtLeast(1)
+                                _saveNamesState.value = SaveWhatsAppNamesState.Error(
+                                    "Saved $savedNew of ${plan.newCount} new contacts. Retry to save the remaining $remainingCount."
+                                )
+                                return@runWithPremiumGate true
+                            }
                             _saveNamesState.value = SaveWhatsAppNamesState.Error(
                                 "Could not save new contacts. Please ensure Contacts write permission is granted."
                             )
                             return@runWithPremiumGate false
                         }
-                        savedNew = plan.newCount
                     }
 
                     if (plan.existingContactsToRename.isNotEmpty()) {
@@ -652,23 +660,38 @@ class WhatsAppContactsViewModel private constructor(
                     "Enriching ${enrichments.size} business contacts..."
                 )
                 try {
-                    val enriched = repository.enrichContactsWithBusinessProfiles(enrichments)
-                    // Only mark/persist enrichments AFTER repository write completes without throwing
-                    appliedEnrichmentContactIds.addAll(enrichments.map { it.contactId })
-                    persistAppliedEnrichments()
-                    refreshPlansAfterMutation(loaded.contacts)
+                    val outcome = repository.enrichContactsWithBusinessProfilesDetailed(enrichments)
+                    val confirmedIds = outcome.completedContactIds
+                    if (confirmedIds.isNotEmpty()) {
+                        appliedEnrichmentContactIds.addAll(confirmedIds)
+                        persistAppliedEnrichments()
+                        refreshPlansAfterMutation(loaded.contacts)
+                    }
 
-                    if (!enriched) {
-                        _cloudSuiteActionState.value = CloudSuiteActionState.Success(
-                            title = "Business Details Up to Date",
-                            summary = "Selected contacts already have these business details"
-                        )
+                    if (outcome.appliedContactIds.isEmpty()) {
+                        if (outcome.errorMessage != null) {
+                            _cloudSuiteActionState.value = CloudSuiteActionState.Error(outcome.errorMessage!!)
+                        } else {
+                            _cloudSuiteActionState.value = CloudSuiteActionState.Success(
+                                title = "Business Details Up to Date",
+                                summary = "Selected contacts already have these business details"
+                            )
+                        }
                         return@runWithPremiumGate false
+                    }
+
+                    if (outcome.errorMessage != null) {
+                        val remaining = (enrichments.size - confirmedIds.size).coerceAtLeast(1)
+                        _cloudSuiteActionState.value = CloudSuiteActionState.Success(
+                            title = "Partially Enriched Business Profiles",
+                            summary = "Populated business details on ${outcome.appliedContactIds.size} contacts ($remaining skipped or read-only — still available to retry)."
+                        )
+                        return@runWithPremiumGate true
                     }
 
                     _cloudSuiteActionState.value = CloudSuiteActionState.Success(
                         title = "Business Profiles Enriched!",
-                        summary = "Populated missing business details (company, category, email, website, or address) on ${enrichments.size} contacts."
+                        summary = "Populated missing business details (company, category, email, website, or address) on ${outcome.appliedContactIds.size} contacts."
                     )
                     true
                 } catch (e: CancellationException) {
@@ -706,26 +729,43 @@ class WhatsAppContactsViewModel private constructor(
                     "Creating ${selectedLabels.size} business category labels..."
                 )
                 try {
-                    val assignedCount = repository.assignBusinessCategoryLabels(assignments)
-                    if (assignedCount < 0) {
-                        _cloudSuiteActionState.value = CloudSuiteActionState.Error(
-                            "Could not create category labels. Check Contacts permissions or account support."
-                        )
+                    val outcome = repository.assignBusinessCategoryLabelsDetailed(assignments)
+                    val confirmedKeys = outcome.confirmedAssignmentKeys
+                    if (confirmedKeys.isNotEmpty()) {
+                        appliedCategoryLabels.addAll(confirmedKeys)
+                        persistAppliedLabels()
+                        refreshPlansAfterMutation(loaded.contacts)
+                    }
+
+                    if (outcome.newlyAssignedKeys.isEmpty()) {
+                        if (outcome.alreadyAssignedKeys.isNotEmpty() && confirmedKeys.size >= assignments.size) {
+                            _cloudSuiteActionState.value = CloudSuiteActionState.Success(
+                                title = "Labels Already Applied",
+                                summary = "Selected business contacts are already assigned to their category groups."
+                            )
+                        } else {
+                            _cloudSuiteActionState.value = CloudSuiteActionState.Error(
+                                "Could not create category labels for ${assignments.size - confirmedKeys.size} contacts. Check Contacts permissions or account support."
+                            )
+                        }
                         return@runWithPremiumGate false
                     }
-                    appliedCategoryLabels.addAll(assignments.map(::categoryAssignmentKey))
-                    persistAppliedLabels()
-                    refreshPlansAfterMutation(loaded.contacts)
-                    if (assignedCount == 0) {
-                        _cloudSuiteActionState.value = CloudSuiteActionState.Success(
-                            title = "Labels Already Applied",
-                            summary = "Selected business contacts are already assigned to their category groups."
-                        )
-                        return@runWithPremiumGate false
+
+                    val skippedCount = assignments.size - confirmedKeys.size
+                    val appliedGroupCount = assignments
+                        .filter { categoryAssignmentKey(it) in outcome.newlyAssignedKeys }
+                        .map { it.categoryLabel }
+                        .distinct()
+                        .size
+                        .coerceAtLeast(1)
+                    val summary = if (skippedCount > 0) {
+                        "Assigned ${outcome.newlyAssignedContactCount} business contacts across $appliedGroupCount contact groups ($skippedCount unsupported/read-only left for retry)."
+                    } else {
+                        "Assigned ${outcome.newlyAssignedContactCount} business contacts across $appliedGroupCount searchable contact groups."
                     }
                     _cloudSuiteActionState.value = CloudSuiteActionState.Success(
                         title = "Smart Business Labels Applied!",
-                        summary = "Assigned $assignedCount business contacts across ${selectedLabels.size} searchable contact groups."
+                        summary = summary
                     )
                     true
                 } catch (e: CancellationException) {

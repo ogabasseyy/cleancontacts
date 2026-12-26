@@ -16,7 +16,9 @@ import android.content.pm.PackageManager
 import android.os.RemoteException
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
+import com.ogabassey.contactscleaner.domain.model.BusinessCategoryAssignmentOutcome
 import com.ogabassey.contactscleaner.domain.model.BusinessCategoryLabelAssignment
+import com.ogabassey.contactscleaner.domain.model.BusinessProfileEnrichmentOutcome
 import com.ogabassey.contactscleaner.domain.model.Contact
 import com.ogabassey.contactscleaner.domain.model.ContactBusinessEnrichment
 import com.ogabassey.contactscleaner.util.extractDigits
@@ -1394,99 +1396,138 @@ class ContactsProviderSource(
      * Batch-insert new contacts efficiently using chunked ContentProviderOperation batches.
      * Avoids per-contact IPC overhead when saving hundreds or thousands of WhatsApp contacts.
      */
-    suspend fun insertContactsBatch(contacts: List<Contact>): Boolean = withContext(Dispatchers.IO) {
-        if (contacts.isEmpty()) return@withContext true
+    suspend fun insertContactsBatch(contacts: List<Contact>): Boolean {
+        if (contacts.isEmpty()) return true
+        return insertContactsBatchDetailed(contacts) == contacts.size
+    }
+
+    /**
+     * Batch-insert contacts with per-contact fallback if a batch fails, returning the exact
+     * number of contacts committed to ContactsContract so partial commits can be reconciled.
+     */
+    suspend fun insertContactsBatchDetailed(contacts: List<Contact>): Int = withContext(Dispatchers.IO) {
+        if (contacts.isEmpty()) return@withContext 0
         if (!hasWritePermission()) {
             Logger.w("ContactsProviderSource", "WRITE_CONTACTS permission not granted for insertContactsBatch")
-            return@withContext false
+            return@withContext 0
+        }
+
+        var committedContacts = 0
+        val pendingChunkContacts = ArrayList<Contact>()
+        val operations = ArrayList<android.content.ContentProviderOperation>()
+
+        fun appendContactOperations(
+            targetOps: ArrayList<android.content.ContentProviderOperation>,
+            contact: Contact
+        ) {
+            val rawInsertIndex = targetOps.size
+            targetOps.add(
+                android.content.ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
+                    .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, contact.accountType)
+                    .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, contact.accountName)
+                    .build()
+            )
+
+            if (!contact.name.isNullOrBlank()) {
+                targetOps.add(
+                    android.content.ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawInsertIndex)
+                        .withValue(
+                            ContactsContract.Data.MIMETYPE,
+                            ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE
+                        )
+                        .withValue(
+                            ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME,
+                            contact.name
+                        )
+                        .build()
+                )
+            }
+
+            for (number in contact.numbers) {
+                if (number.isBlank()) continue
+                targetOps.add(
+                    android.content.ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawInsertIndex)
+                        .withValue(
+                            ContactsContract.Data.MIMETYPE,
+                            ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE
+                        )
+                        .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, number)
+                        .withValue(
+                            ContactsContract.CommonDataKinds.Phone.TYPE,
+                            ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
+                        )
+                        .build()
+                )
+            }
+
+            for (email in contact.emails) {
+                if (email.isBlank()) continue
+                targetOps.add(
+                    android.content.ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawInsertIndex)
+                        .withValue(
+                            ContactsContract.Data.MIMETYPE,
+                            ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE
+                        )
+                        .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, email)
+                        .withValue(
+                            ContactsContract.CommonDataKinds.Email.TYPE,
+                            ContactsContract.CommonDataKinds.Email.TYPE_OTHER
+                        )
+                        .build()
+                )
+            }
+        }
+
+        fun flushPendingChunk() {
+            if (operations.isEmpty()) return
+            val chunkSnapshot = pendingChunkContacts.toList()
+            val opsSnapshot = ArrayList(operations)
+            operations.clear()
+            pendingChunkContacts.clear()
+
+            try {
+                contentResolver.applyBatch(ContactsContract.AUTHORITY, opsSnapshot)
+                committedContacts += chunkSnapshot.size
+            } catch (batchErr: Exception) {
+                if (batchErr is CancellationException) throw batchErr
+                Logger.w("ContactsProviderSource", "Batch insert failed (${batchErr.message}); retrying per contact")
+                for (single in chunkSnapshot) {
+                    try {
+                        val singleOps = ArrayList<android.content.ContentProviderOperation>()
+                        appendContactOperations(singleOps, single)
+                        contentResolver.applyBatch(ContactsContract.AUTHORITY, singleOps)
+                        committedContacts++
+                    } catch (singleErr: Exception) {
+                        if (singleErr is CancellationException) throw singleErr
+                        Logger.e("ContactsProviderSource", "Failed to insert single contact", singleErr)
+                    }
+                }
+            }
         }
 
         try {
-            val operations = ArrayList<android.content.ContentProviderOperation>()
             for (contact in contacts) {
                 currentCoroutineContext().ensureActive()
                 val contactOpsCount = 2 + contact.numbers.size + contact.emails.size
                 if (operations.isNotEmpty() && operations.size + contactOpsCount > MAX_PROVIDER_BATCH) {
-                    contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
-                    operations.clear()
+                    flushPendingChunk()
                 }
-
-                val rawInsertIndex = operations.size
-                operations.add(
-                    android.content.ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
-                        .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, contact.accountType)
-                        .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, contact.accountName)
-                        .build()
-                )
-
-                if (!contact.name.isNullOrBlank()) {
-                    operations.add(
-                        android.content.ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawInsertIndex)
-                            .withValue(
-                                ContactsContract.Data.MIMETYPE,
-                                ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE
-                            )
-                            .withValue(
-                                ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME,
-                                contact.name
-                            )
-                            .build()
-                    )
-                }
-
-                for (number in contact.numbers) {
-                    if (number.isBlank()) continue
-                    operations.add(
-                        android.content.ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawInsertIndex)
-                            .withValue(
-                                ContactsContract.Data.MIMETYPE,
-                                ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE
-                            )
-                            .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, number)
-                            .withValue(
-                                ContactsContract.CommonDataKinds.Phone.TYPE,
-                                ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
-                            )
-                            .build()
-                    )
-                }
-
-                for (email in contact.emails) {
-                    if (email.isBlank()) continue
-                    operations.add(
-                        android.content.ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawInsertIndex)
-                            .withValue(
-                                ContactsContract.Data.MIMETYPE,
-                                ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE
-                            )
-                            .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, email)
-                            .withValue(
-                                ContactsContract.CommonDataKinds.Email.TYPE,
-                                ContactsContract.CommonDataKinds.Email.TYPE_OTHER
-                            )
-                            .build()
-                    )
-                }
+                appendContactOperations(operations, contact)
+                pendingChunkContacts.add(contact)
             }
 
             if (operations.isNotEmpty()) {
-                contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
+                flushPendingChunk()
             }
-            true
+            committedContacts
         } catch (e: CancellationException) {
             throw e
-        } catch (e: RemoteException) {
-            Logger.e("ContactsProviderSource", "Remote error batch inserting contacts", e)
-            false
-        } catch (e: OperationApplicationException) {
-            Logger.e("ContactsProviderSource", "Operation error batch inserting contacts", e)
-            false
         } catch (e: SecurityException) {
             Logger.e("ContactsProviderSource", "Permission error batch inserting contacts", e)
-            false
+            committedContacts
         }
     }
 
@@ -1718,22 +1759,52 @@ class ContactsProviderSource(
      */
     suspend fun enrichContactsWithBusinessProfiles(
         enrichments: List<ContactBusinessEnrichment>
-    ): Boolean = withContext(Dispatchers.IO) {
-        val actionable = enrichments.filter { it.hasEnrichment }
-        if (actionable.isEmpty()) return@withContext false
-        if (!hasReadWritePermissions("enrichContactsWithBusinessProfiles")) {
-            throw IllegalStateException("Contacts permission denied")
+    ): Boolean {
+        val outcome = enrichContactsWithBusinessProfilesDetailed(enrichments)
+        if (outcome.errorMessage != null) {
+            throw IllegalStateException(outcome.errorMessage)
         }
+        return outcome.appliedContactIds.isNotEmpty()
+    }
+
+    suspend fun enrichContactsWithBusinessProfilesDetailed(
+        enrichments: List<ContactBusinessEnrichment>
+    ): BusinessProfileEnrichmentOutcome = withContext(Dispatchers.IO) {
+        val actionable = enrichments.filter { it.hasEnrichment }
+        val nonActionableIds = enrichments
+            .filterNot { it.hasEnrichment }
+            .mapTo(LinkedHashSet()) { it.contactId }
+        if (actionable.isEmpty()) {
+            return@withContext BusinessProfileEnrichmentOutcome(
+                appliedContactIds = emptySet(),
+                alreadySatisfiedContactIds = nonActionableIds
+            )
+        }
+        if (!hasReadWritePermissions("enrichContactsWithBusinessProfiles")) {
+            return@withContext BusinessProfileEnrichmentOutcome(
+                appliedContactIds = emptySet(),
+                errorMessage = "Contacts permission denied"
+            )
+        }
+
+        val committedContactIds = LinkedHashSet<Long>()
+        val alreadySatisfiedIds = LinkedHashSet<Long>(nonActionableIds)
 
         try {
             val rawByContactId = resolveEditableRawContacts(actionable.map { it.contactId })
             if (rawByContactId.isEmpty()) {
-                throw IllegalStateException("No editable contacts available for business profile enrichment")
+                return@withContext BusinessProfileEnrichmentOutcome(
+                    appliedContactIds = emptySet(),
+                    errorMessage = "No editable contacts available for business profile enrichment"
+                )
             }
 
             val targetRawIds = rawByContactId.values.mapNotNull { it.firstOrNull()?.rawId }
             if (targetRawIds.isEmpty()) {
-                throw IllegalStateException("No editable contacts available for business profile enrichment")
+                return@withContext BusinessProfileEnrichmentOutcome(
+                    appliedContactIds = emptySet(),
+                    errorMessage = "No editable contacts available for business profile enrichment"
+                )
             }
 
             val hasOrg = HashSet<Long>()
@@ -1826,22 +1897,38 @@ class ContactsProviderSource(
             }
 
             val operations = ArrayList<ContentProviderOperation>()
-            var totalOperations = 0
-            fun enqueueOperation(op: ContentProviderOperation) {
-                if (operations.size + 1 > MAX_PROVIDER_BATCH && operations.isNotEmpty()) {
-                    contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
-                    operations.clear()
+            val pendingChunkContactIds = LinkedHashSet<Long>()
+            var skippedNonEditableCount = 0
+            var failedBatchCount = 0
+
+            fun flushEnrichmentBatch() {
+                if (operations.isEmpty()) return
+                val opsToApply = ArrayList(operations)
+                val idsInChunk = LinkedHashSet(pendingChunkContactIds)
+                operations.clear()
+                pendingChunkContactIds.clear()
+                try {
+                    contentResolver.applyBatch(ContactsContract.AUTHORITY, opsToApply)
+                    committedContactIds.addAll(idsInChunk)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    failedBatchCount += idsInChunk.size
+                    Logger.e("ContactsProviderSource", "Error applying enrichment batch", e)
                 }
-                operations.add(op)
-                totalOperations++
             }
 
             for (enrichment in actionable) {
                 currentCoroutineContext().ensureActive()
-                val rawId = rawByContactId[enrichment.contactId]?.firstOrNull()?.rawId ?: continue
+                val rawId = rawByContactId[enrichment.contactId]?.firstOrNull()?.rawId
+                if (rawId == null) {
+                    skippedNonEditableCount++
+                    continue
+                }
+
+                val contactOps = ArrayList<ContentProviderOperation>()
 
                 if (rawId !in hasOrg && (!enrichment.organization.isNullOrBlank() || !enrichment.categoryTitle.isNullOrBlank())) {
-                    enqueueOperation(
+                    contactOps.add(
                         ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                             .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                             .withValue(
@@ -1863,7 +1950,7 @@ class ContactsProviderSource(
                 if (email != null) {
                     val emails = existingEmailsByRaw.getOrPut(rawId) { HashSet() }
                     if (emails.add(email.lowercase())) {
-                        enqueueOperation(
+                        contactOps.add(
                             ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                                 .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                                 .withValue(
@@ -1884,7 +1971,7 @@ class ContactsProviderSource(
                     val url = rawUrl.trim().takeIf { it.isNotEmpty() } ?: continue
                     val urls = existingWebsitesByRaw.getOrPut(rawId) { HashSet() }
                     if (urls.add(url.lowercase())) {
-                        enqueueOperation(
+                        contactOps.add(
                             ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                                 .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                                 .withValue(
@@ -1903,7 +1990,7 @@ class ContactsProviderSource(
 
                 val address = enrichment.addressToAdd?.trim()?.takeIf { it.isNotEmpty() }
                 if (address != null && rawId !in hasPostal) {
-                    enqueueOperation(
+                    contactOps.add(
                         ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                             .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                             .withValue(
@@ -1923,7 +2010,7 @@ class ContactsProviderSource(
 
                 val note = enrichment.noteToAdd?.trim()?.takeIf { it.isNotEmpty() }
                 if (note != null && rawId !in hasNote) {
-                    enqueueOperation(
+                    contactOps.add(
                         ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
                             .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                             .withValue(
@@ -1935,25 +2022,42 @@ class ContactsProviderSource(
                     )
                     hasNote.add(rawId)
                 }
-            }
 
-            if (totalOperations == 0) return@withContext false
+                if (contactOps.isEmpty()) {
+                    alreadySatisfiedIds.add(enrichment.contactId)
+                    continue
+                }
+
+                if (operations.isNotEmpty() && operations.size + contactOps.size > MAX_PROVIDER_BATCH) {
+                    flushEnrichmentBatch()
+                }
+                operations.addAll(contactOps)
+                pendingChunkContactIds.add(enrichment.contactId)
+            }
 
             if (operations.isNotEmpty()) {
-                contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
+                flushEnrichmentBatch()
             }
-            true
+
+            val incompleteCount = skippedNonEditableCount + failedBatchCount
+            val errorMsg = if (incompleteCount > 0) {
+                "Could not enrich $incompleteCount of ${actionable.size} contacts"
+            } else null
+
+            BusinessProfileEnrichmentOutcome(
+                appliedContactIds = committedContactIds,
+                alreadySatisfiedContactIds = alreadySatisfiedIds,
+                errorMessage = errorMsg
+            )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: RemoteException) {
-            Logger.e("ContactsProviderSource", "Remote error enriching business profiles", e)
-            throw e
-        } catch (e: OperationApplicationException) {
-            Logger.e("ContactsProviderSource", "Operation error enriching business profiles", e)
-            throw e
-        } catch (e: SecurityException) {
-            Logger.e("ContactsProviderSource", "Permission error enriching business profiles", e)
-            throw e
+        } catch (e: Exception) {
+            Logger.e("ContactsProviderSource", "Error enriching business profiles", e)
+            BusinessProfileEnrichmentOutcome(
+                appliedContactIds = committedContactIds,
+                alreadySatisfiedContactIds = alreadySatisfiedIds,
+                errorMessage = e.message ?: "Failed to enrich business profiles"
+            )
         }
     }
 
@@ -1963,13 +2067,41 @@ class ContactsProviderSource(
      */
     suspend fun assignBusinessCategoryLabels(
         assignments: List<BusinessCategoryLabelAssignment>
-    ): Int = withContext(Dispatchers.IO) {
-        if (assignments.isEmpty()) return@withContext 0
-        if (!hasReadWritePermissions("assignBusinessCategoryLabels")) return@withContext -1
+    ): Int {
+        if (assignments.isEmpty()) return 0
+        val outcome = assignBusinessCategoryLabelsDetailed(assignments)
+        return when {
+            outcome.failed && outcome.confirmedAssignmentKeys.isEmpty() -> -1
+            outcome.newlyAssignedContactCount > 0 -> outcome.newlyAssignedContactCount
+            else -> 0
+        }
+    }
+
+    suspend fun assignBusinessCategoryLabelsDetailed(
+        assignments: List<BusinessCategoryLabelAssignment>
+    ): BusinessCategoryAssignmentOutcome = withContext(Dispatchers.IO) {
+        if (assignments.isEmpty()) {
+            return@withContext BusinessCategoryAssignmentOutcome(newlyAssignedKeys = emptySet())
+        }
+        if (!hasReadWritePermissions("assignBusinessCategoryLabels")) {
+            return@withContext BusinessCategoryAssignmentOutcome(
+                newlyAssignedKeys = emptySet(),
+                failed = true
+            )
+        }
+
+        val newlyAssignedKeys = LinkedHashSet<String>()
+        val alreadyAssignedKeys = LinkedHashSet<String>()
+        val newlyAssignedContactIds = LinkedHashSet<Long>()
 
         try {
             val rawByContactId = resolveEditableRawContacts(assignments.map { it.contactId })
-            if (rawByContactId.isEmpty()) return@withContext 0
+            if (rawByContactId.isEmpty()) {
+                return@withContext BusinessCategoryAssignmentOutcome(
+                    newlyAssignedKeys = emptySet(),
+                    failed = true
+                )
+            }
 
             data class GroupAccountKey(
                 val accountType: String?,
@@ -2059,8 +2191,33 @@ class ContactsProviderSource(
                 }
             }
 
+            data class PendingMembership(
+                val contactId: Long,
+                val assignmentKey: String
+            )
+
             val operations = ArrayList<ContentProviderOperation>()
-            val assignedContacts = HashSet<Long>()
+            val pendingBatchItems = ArrayList<PendingMembership>()
+            var hadBatchFailure = false
+
+            fun flushLabelBatch() {
+                if (operations.isEmpty()) return
+                val opsToApply = ArrayList(operations)
+                val itemsInBatch = pendingBatchItems.toList()
+                operations.clear()
+                pendingBatchItems.clear()
+                try {
+                    contentResolver.applyBatch(ContactsContract.AUTHORITY, opsToApply)
+                    for (item in itemsInBatch) {
+                        newlyAssignedKeys.add(item.assignmentKey)
+                        newlyAssignedContactIds.add(item.contactId)
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    hadBatchFailure = true
+                    Logger.e("ContactsProviderSource", "Error applying group membership batch", e)
+                }
+            }
 
             for (assignment in assignments) {
                 currentCoroutineContext().ensureActive()
@@ -2071,10 +2228,10 @@ class ContactsProviderSource(
                     title = assignment.categoryLabel
                 ) ?: continue
 
+                val key = "${assignment.contactId}|${assignment.categoryLabel}"
                 if (existingMemberships.add(rawContact.rawId to groupId)) {
                     if (operations.size >= MAX_PROVIDER_BATCH) {
-                        contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
-                        operations.clear()
+                        flushLabelBatch()
                     }
                     operations.add(
                         ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
@@ -2086,20 +2243,33 @@ class ContactsProviderSource(
                             .withValue(ContactsContract.CommonDataKinds.GroupMembership.GROUP_ROW_ID, groupId)
                             .build()
                     )
-                    assignedContacts.add(assignment.contactId)
+                    pendingBatchItems.add(PendingMembership(assignment.contactId, key))
+                } else {
+                    alreadyAssignedKeys.add(key)
                 }
             }
 
             if (operations.isNotEmpty()) {
-                contentResolver.applyBatch(ContactsContract.AUTHORITY, operations)
+                flushLabelBatch()
             }
 
-            assignedContacts.size
+            val anyConfirmed = newlyAssignedKeys.isNotEmpty() || alreadyAssignedKeys.isNotEmpty()
+            BusinessCategoryAssignmentOutcome(
+                newlyAssignedKeys = newlyAssignedKeys,
+                alreadyAssignedKeys = alreadyAssignedKeys,
+                newlyAssignedContactCount = newlyAssignedContactIds.size,
+                failed = hadBatchFailure || !anyConfirmed
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Logger.e("ContactsProviderSource", "Error assigning business category labels", e)
-            -1
+            BusinessCategoryAssignmentOutcome(
+                newlyAssignedKeys = newlyAssignedKeys,
+                alreadyAssignedKeys = alreadyAssignedKeys,
+                newlyAssignedContactCount = newlyAssignedContactIds.size,
+                failed = true
+            )
         }
     }
 

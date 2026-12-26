@@ -9,11 +9,14 @@ import com.ogabassey.contactscleaner.data.detector.JunkDetector
 import com.ogabassey.contactscleaner.data.detector.SensitiveDataDetector
 import com.ogabassey.contactscleaner.data.source.IosContactsSource
 import com.ogabassey.contactscleaner.data.util.ScanResultProvider
+import com.ogabassey.contactscleaner.domain.model.BusinessCategoryAssignmentOutcome
 import com.ogabassey.contactscleaner.domain.model.BusinessCategoryLabelAssignment
+import com.ogabassey.contactscleaner.domain.model.BusinessProfileEnrichmentOutcome
 import com.ogabassey.contactscleaner.domain.model.CleanupDetails
 import com.ogabassey.contactscleaner.domain.model.CleanupStatus
 import com.ogabassey.contactscleaner.domain.model.Contact
 import com.ogabassey.contactscleaner.domain.model.ContactBusinessEnrichment
+import com.ogabassey.contactscleaner.domain.model.ContactSaveOutcome
 import com.ogabassey.contactscleaner.domain.model.ContactType
 import com.ogabassey.contactscleaner.domain.model.ScanResult
 import com.ogabassey.contactscleaner.domain.model.ScanStatus
@@ -313,8 +316,22 @@ class IosContactRepository(
 
     override suspend fun saveContacts(contacts: List<Contact>): Boolean {
         if (contacts.isEmpty()) return true
-        val success = contactsSource.restoreContacts(contacts)
-        return if (success) rebuildLocalCacheFromProvider() else false
+        return saveContactsDetailed(contacts).allSaved
+    }
+
+    override suspend fun saveContactsDetailed(contacts: List<Contact>): ContactSaveOutcome {
+        if (contacts.isEmpty()) return ContactSaveOutcome(savedCount = 0, requestedCount = 0)
+        val savedCount = contactsSource.insertContactsDetailed(contacts)
+        if (savedCount > 0) {
+            val rebuilt = rebuildLocalCacheFromProvider()
+            if (!rebuilt) {
+                Logger.w(logTag, "Inserted $savedCount iOS contacts, but local cache rebuild returned false")
+            }
+        }
+        return ContactSaveOutcome(
+            savedCount = savedCount,
+            requestedCount = contacts.size
+        )
     }
 
     override suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean {
@@ -416,56 +433,154 @@ class IosContactRepository(
         enrichments: List<ContactBusinessEnrichment>
     ): Boolean {
         if (enrichments.isEmpty()) return true
+        val outcome = enrichContactsWithBusinessProfilesDetailed(enrichments)
+        if (outcome.errorMessage != null) {
+            throw IllegalStateException(outcome.errorMessage)
+        }
+        return outcome.appliedContactIds.isNotEmpty()
+    }
+
+    override suspend fun enrichContactsWithBusinessProfilesDetailed(
+        enrichments: List<ContactBusinessEnrichment>
+    ): BusinessProfileEnrichmentOutcome {
+        if (enrichments.isEmpty()) {
+            return BusinessProfileEnrichmentOutcome(appliedContactIds = emptySet())
+        }
         val entities = getEntitiesByIdsChunked(enrichments.map { it.contactId })
-        if (entities.isEmpty()) return false
+        if (entities.isEmpty()) {
+            return BusinessProfileEnrichmentOutcome(
+                appliedContactIds = emptySet(),
+                errorMessage = "Selected contacts could not be found in local cache"
+            )
+        }
 
         val byId = enrichments.associateBy { it.contactId }
         val enrichmentsByUid = LinkedHashMap<String, ContactBusinessEnrichment>()
-        val beforeContacts = ArrayList<Contact>()
+        val contactIdByUid = LinkedHashMap<String, Long>()
+        val beforeContactsByUid = LinkedHashMap<String, Contact>()
         for (entity in entities) {
             val uid = entity.platformUid ?: continue
             val enrichment = byId[entity.id] ?: continue
             enrichmentsByUid[uid] = enrichment
-            beforeContacts.add(entity.toDomainContact())
+            contactIdByUid[uid] = entity.id
+            beforeContactsByUid[uid] = entity.toDomainContact()
         }
-        if (enrichmentsByUid.isEmpty()) return false
-
-        val enriched = contactsSource.enrichContactsWithBusinessProfiles(enrichmentsByUid)
-        if (enriched) {
-            recordBackupSafely(
-                contacts = beforeContacts,
-                actionType = "BUSINESS_ENRICH",
-                description = "Enriched ${enrichmentsByUid.size} contacts with WhatsApp Business profiles"
+        if (enrichmentsByUid.isEmpty()) {
+            return BusinessProfileEnrichmentOutcome(
+                appliedContactIds = emptySet(),
+                errorMessage = "Selected contacts have no writable device identifier"
             )
-            return rebuildLocalCacheFromProvider()
         }
-        return false
+
+        val sourceOutcome = contactsSource.enrichContactsWithBusinessProfilesDetailed(enrichmentsByUid)
+        val appliedIds = sourceOutcome.appliedUids.mapNotNullTo(LinkedHashSet()) { contactIdByUid[it] }
+        val alreadySatisfiedIds = sourceOutcome.alreadySatisfiedUids.mapNotNullTo(LinkedHashSet()) { contactIdByUid[it] }
+        val missingEntityCount = enrichments.map { it.contactId }.distinct().size - enrichmentsByUid.size
+        val combinedError = when {
+            sourceOutcome.errorMessage != null -> sourceOutcome.errorMessage
+            missingEntityCount > 0 -> "Could not enrich $missingEntityCount selected contacts"
+            else -> null
+        }
+
+        if (appliedIds.isNotEmpty()) {
+            val modifiedBefore = sourceOutcome.appliedUids.mapNotNull { beforeContactsByUid[it] }
+            recordBackupSafely(
+                contacts = modifiedBefore,
+                actionType = "BUSINESS_ENRICH",
+                description = "Enriched ${appliedIds.size} contacts with WhatsApp Business profiles"
+            )
+            rebuildLocalCacheFromProvider()
+        }
+
+        return BusinessProfileEnrichmentOutcome(
+            appliedContactIds = appliedIds,
+            alreadySatisfiedContactIds = alreadySatisfiedIds,
+            errorMessage = combinedError
+        )
     }
 
     override suspend fun assignBusinessCategoryLabels(
         assignments: List<BusinessCategoryLabelAssignment>
     ): Int {
         if (assignments.isEmpty()) return 0
-        val entities = getEntitiesByIdsChunked(assignments.map { it.contactId }.distinct())
-        if (entities.isEmpty()) return 0
-
-        val uidByContactId = entities.mapNotNull { e -> e.platformUid?.let { e.id to it } }.toMap()
-        val labelsByUid = LinkedHashMap<String, MutableSet<String>>()
-        for (assignment in assignments) {
-            val uid = uidByContactId[assignment.contactId] ?: continue
-            labelsByUid.getOrPut(uid) { LinkedHashSet() }.add(assignment.categoryLabel)
+        val outcome = assignBusinessCategoryLabelsDetailed(assignments)
+        return when {
+            outcome.failed && outcome.confirmedAssignmentKeys.isEmpty() -> -1
+            outcome.newlyAssignedContactCount > 0 -> outcome.newlyAssignedContactCount
+            else -> 0
         }
-        if (labelsByUid.isEmpty()) return 0
+    }
 
-        val assigned = contactsSource.assignBusinessCategoryLabels(labelsByUid)
-        if (assigned > 0) {
-            recordBackupSafely(
-                contacts = entities.map { it.toDomainContact() },
-                actionType = "BUSINESS_LABELS",
-                description = "Assigned $assigned business contacts to category labels"
+    override suspend fun assignBusinessCategoryLabelsDetailed(
+        assignments: List<BusinessCategoryLabelAssignment>
+    ): BusinessCategoryAssignmentOutcome {
+        if (assignments.isEmpty()) {
+            return BusinessCategoryAssignmentOutcome(newlyAssignedKeys = emptySet())
+        }
+        val entities = getEntitiesByIdsChunked(assignments.map { it.contactId }.distinct())
+        if (entities.isEmpty()) {
+            return BusinessCategoryAssignmentOutcome(
+                newlyAssignedKeys = emptySet(),
+                failed = true
             )
         }
-        return assigned
+
+        val entityById = entities.associateBy { it.id }
+        val labelsByUid = LinkedHashMap<String, MutableSet<String>>()
+        val contactIdsByUid = LinkedHashMap<String, MutableList<Long>>()
+        for (assignment in assignments) {
+            val uid = entityById[assignment.contactId]?.platformUid ?: continue
+            labelsByUid.getOrPut(uid) { LinkedHashSet() }.add(assignment.categoryLabel)
+            val idsForUid = contactIdsByUid.getOrPut(uid) { ArrayList() }
+            if (assignment.contactId !in idsForUid) {
+                idsForUid.add(assignment.contactId)
+            }
+        }
+        if (labelsByUid.isEmpty()) {
+            return BusinessCategoryAssignmentOutcome(
+                newlyAssignedKeys = emptySet(),
+                failed = true
+            )
+        }
+
+        val sourceOutcome = contactsSource.assignBusinessCategoryLabelsDetailed(labelsByUid)
+        val newlyAssignedKeys = LinkedHashSet<String>()
+        val newlyAssignedContactIds = LinkedHashSet<Long>()
+        for ((uid, labels) in sourceOutcome.newlyAssignedUidsToLabels) {
+            val contactIds = contactIdsByUid[uid].orEmpty()
+            for (contactId in contactIds) {
+                newlyAssignedContactIds.add(contactId)
+                for (label in labels) {
+                    newlyAssignedKeys.add("$contactId|$label")
+                }
+            }
+        }
+
+        val alreadyAssignedKeys = LinkedHashSet<String>()
+        for ((uid, labels) in sourceOutcome.alreadyAssignedUidsToLabels) {
+            val contactIds = contactIdsByUid[uid].orEmpty()
+            for (contactId in contactIds) {
+                for (label in labels) {
+                    alreadyAssignedKeys.add("$contactId|$label")
+                }
+            }
+        }
+
+        if (newlyAssignedContactIds.isNotEmpty()) {
+            val backupContacts = newlyAssignedContactIds.mapNotNull { entityById[it]?.toDomainContact() }
+            recordBackupSafely(
+                contacts = backupContacts,
+                actionType = "BUSINESS_LABELS",
+                description = "Assigned ${newlyAssignedContactIds.size} business contacts to category labels"
+            )
+        }
+
+        return BusinessCategoryAssignmentOutcome(
+            newlyAssignedKeys = newlyAssignedKeys,
+            alreadyAssignedKeys = alreadyAssignedKeys,
+            newlyAssignedContactCount = newlyAssignedContactIds.size,
+            failed = sourceOutcome.failed
+        )
     }
 
     override suspend fun pruneSecondaryNumbers(
@@ -803,11 +918,10 @@ class IosContactRepository(
     }
 
     override suspend fun restoreContacts(contacts: List<Contact>): Boolean {
-        val success = contactsSource.restoreContacts(contacts)
-        if (success) {
-            return rebuildLocalCacheFromProvider()
-        }
-        return false
+        if (contacts.isEmpty()) return true
+        val savedCount = contactsSource.insertContactsDetailed(contacts)
+        val rebuilt = if (savedCount > 0) rebuildLocalCacheFromProvider() else false
+        return savedCount == contacts.size && rebuilt
     }
 
     private suspend fun performProviderMerge(contactIds: List<Long>, customName: String? = null): Boolean = UndoUseCase.mutationLock.withLock {

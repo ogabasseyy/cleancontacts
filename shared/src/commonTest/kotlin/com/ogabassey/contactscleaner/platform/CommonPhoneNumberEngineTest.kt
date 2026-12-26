@@ -492,5 +492,27 @@ class CommonPhoneNumberEngineTest {
             listOf("+12025550146", "*672025550199"),
             "+12025550146, *672025550199".decodeRawContactList()
         )
+        // Legacy comma-delimited 7-digit and 8-digit local numbers must remain separate numbers,
+        // while explicit '#' or double-comma ',,' conference PINs still attach to the base number.
+        assertEquals(
+            listOf("21234567", "29876543"),
+            "21234567,29876543".decodeRawContactList()
+        )
+        assertEquals(
+            listOf("81234567", "91234567"),
+            "81234567, 91234567".decodeRawContactList()
+        )
+        assertEquals(
+            listOf("555-0146", "555-0199"),
+            "555-0146,555-0199".decodeRawContactList()
+        )
+        assertEquals(
+            listOf("+1 (202) 555-0146,8887777#"),
+            "+1 (202) 555-0146,8887777#".decodeRawContactList()
+        )
+        assertEquals(
+            listOf("+1 (202) 555-0146,,8887777"),
+            "+1 (202) 555-0146,,8887777".decodeRawContactList()
+        )
     }
 }

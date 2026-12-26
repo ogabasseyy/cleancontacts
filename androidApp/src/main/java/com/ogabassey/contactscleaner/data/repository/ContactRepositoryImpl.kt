@@ -10,11 +10,14 @@ import com.ogabassey.contactscleaner.data.detector.JunkDetector
 import com.ogabassey.contactscleaner.data.detector.SensitiveDataDetector
 import com.ogabassey.contactscleaner.data.source.ContactsProviderSource
 import com.ogabassey.contactscleaner.data.util.ScanResultProvider
+import com.ogabassey.contactscleaner.domain.model.BusinessCategoryAssignmentOutcome
 import com.ogabassey.contactscleaner.domain.model.BusinessCategoryLabelAssignment
+import com.ogabassey.contactscleaner.domain.model.BusinessProfileEnrichmentOutcome
 import com.ogabassey.contactscleaner.domain.model.CleanupDetails
 import com.ogabassey.contactscleaner.domain.model.CleanupStatus
 import com.ogabassey.contactscleaner.domain.model.Contact
 import com.ogabassey.contactscleaner.domain.model.ContactBusinessEnrichment
+import com.ogabassey.contactscleaner.domain.model.ContactSaveOutcome
 import com.ogabassey.contactscleaner.domain.model.ContactType
 import com.ogabassey.contactscleaner.domain.model.ScanResult
 import com.ogabassey.contactscleaner.domain.model.ScanStatus
@@ -255,15 +258,22 @@ class ContactRepositoryImpl constructor(
 
     override suspend fun saveContacts(contacts: List<Contact>): Boolean {
         if (contacts.isEmpty()) return true
-        val success = if (contacts.size > 25) {
-            contactsProviderSource.insertContactsBatch(contacts)
-        } else {
-            contactsProviderSource.restoreContacts(contacts)
+        return saveContactsDetailed(contacts).allSaved
+    }
+
+    override suspend fun saveContactsDetailed(contacts: List<Contact>): ContactSaveOutcome {
+        if (contacts.isEmpty()) return ContactSaveOutcome(savedCount = 0, requestedCount = 0)
+        val savedCount = contactsProviderSource.insertContactsBatchDetailed(contacts)
+        if (savedCount > 0) {
+            val rebuilt = rebuildLocalCacheFromProvider()
+            if (!rebuilt) {
+                Logger.w(logTag, "Inserted $savedCount Android contacts, but local cache rebuild returned false")
+            }
         }
-        if (success) {
-            return rebuildLocalCacheFromProvider()
-        }
-        return success
+        return ContactSaveOutcome(
+            savedCount = savedCount,
+            requestedCount = contacts.size
+        )
     }
 
     override suspend fun updateContactDisplayNames(updates: Map<Long, String>): Boolean {
@@ -336,37 +346,68 @@ class ContactRepositoryImpl constructor(
         enrichments: List<ContactBusinessEnrichment>
     ): Boolean {
         if (enrichments.isEmpty()) return true
+        val outcome = enrichContactsWithBusinessProfilesDetailed(enrichments)
+        if (outcome.errorMessage != null) {
+            throw IllegalStateException(outcome.errorMessage)
+        }
+        return outcome.appliedContactIds.isNotEmpty()
+    }
+
+    override suspend fun enrichContactsWithBusinessProfilesDetailed(
+        enrichments: List<ContactBusinessEnrichment>
+    ): BusinessProfileEnrichmentOutcome {
+        if (enrichments.isEmpty()) {
+            return BusinessProfileEnrichmentOutcome(appliedContactIds = emptySet())
+        }
         val beforeSnapshot = getContactsSnapshotByIds(enrichments.map { it.contactId })
-        val enriched = contactsProviderSource.enrichContactsWithBusinessProfiles(enrichments)
-        if (enriched) {
-            if (beforeSnapshot.isNotEmpty()) {
+        val outcome = contactsProviderSource.enrichContactsWithBusinessProfilesDetailed(enrichments)
+        if (outcome.appliedContactIds.isNotEmpty()) {
+            val modifiedBefore = beforeSnapshot.filter { it.id in outcome.appliedContactIds }
+            if (modifiedBefore.isNotEmpty()) {
                 recordBackupSafely(
-                    contacts = beforeSnapshot,
+                    contacts = modifiedBefore,
                     actionType = "BUSINESS_ENRICH",
-                    description = "Enriched ${beforeSnapshot.size} contacts with WhatsApp Business profiles"
+                    description = "Enriched ${modifiedBefore.size} contacts with WhatsApp Business profiles"
                 )
             }
-            return rebuildLocalCacheFromProvider()
+            rebuildLocalCacheFromProvider()
         }
-        return false
+        return outcome
     }
 
     override suspend fun assignBusinessCategoryLabels(
         assignments: List<BusinessCategoryLabelAssignment>
     ): Int {
         if (assignments.isEmpty()) return 0
-        val assignedCount = contactsProviderSource.assignBusinessCategoryLabels(assignments)
-        if (assignedCount > 0) {
-            val snapshot = getContactsSnapshotByIds(assignments.map { it.contactId }.distinct())
+        val outcome = assignBusinessCategoryLabelsDetailed(assignments)
+        return when {
+            outcome.failed && outcome.confirmedAssignmentKeys.isEmpty() -> -1
+            outcome.newlyAssignedContactCount > 0 -> outcome.newlyAssignedContactCount
+            else -> 0
+        }
+    }
+
+    override suspend fun assignBusinessCategoryLabelsDetailed(
+        assignments: List<BusinessCategoryLabelAssignment>
+    ): BusinessCategoryAssignmentOutcome {
+        if (assignments.isEmpty()) {
+            return BusinessCategoryAssignmentOutcome(newlyAssignedKeys = emptySet())
+        }
+        val outcome = contactsProviderSource.assignBusinessCategoryLabelsDetailed(assignments)
+        if (outcome.newlyAssignedKeys.isNotEmpty()) {
+            val assignedIds = outcome.newlyAssignedKeys
+                .mapNotNull { it.substringBefore('|').toLongOrNull() }
+                .distinct()
+            val snapshot = getContactsSnapshotByIds(assignedIds)
             if (snapshot.isNotEmpty()) {
                 recordBackupSafely(
                     contacts = snapshot,
                     actionType = "BUSINESS_LABELS",
-                    description = "Assigned $assignedCount business contacts to category labels"
+                    description = "Assigned ${outcome.newlyAssignedContactCount} business contacts to category labels"
                 )
             }
         }
-        return assignedCount
+        return outcome
     }
 
     override suspend fun pruneSecondaryNumbers(

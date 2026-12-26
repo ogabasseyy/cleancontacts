@@ -29,8 +29,10 @@ import com.ogabassey.contactscleaner.domain.repository.UsageRepository
 import com.ogabassey.contactscleaner.platform.PhoneNumberHandler
 import com.ogabassey.contactscleaner.platform.RegionProvider
 import com.ogabassey.contactscleaner.platform.TextAnalyzer
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -48,9 +50,17 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WhatsAppContactsViewModelPartialOutcomeTest {
+    private val activeViewModels = mutableListOf<WhatsAppContactsViewModel>()
+
+    private fun track(vm: WhatsAppContactsViewModel): WhatsAppContactsViewModel {
+        activeViewModels.add(vm)
+        return vm
+    }
 
     @AfterTest
     fun tearDown() {
+        activeViewModels.forEach { it.viewModelScope.cancel() }
+        activeViewModels.clear()
         Dispatchers.resetMain()
     }
 
@@ -86,7 +96,7 @@ class WhatsAppContactsViewModelPartialOutcomeTest {
             }
         }
 
-        val viewModel = WhatsAppContactsViewModel(
+        val viewModel = track(WhatsAppContactsViewModel(
             contactRepository = repo,
             samples = {
                 WhatsAppContactsState.Loaded(
@@ -100,7 +110,7 @@ class WhatsAppContactsViewModelPartialOutcomeTest {
                     )
                 )
             }
-        )
+        ))
         advanceUntilIdle()
 
         viewModel.applyBusinessCategoryLabels(setOf("WhatsApp • Food & Beverage"))
@@ -138,7 +148,7 @@ class WhatsAppContactsViewModelPartialOutcomeTest {
             }
         }
 
-        val viewModel = WhatsAppContactsViewModel(
+        val viewModel = track(WhatsAppContactsViewModel(
             contactRepository = repo,
             samples = {
                 WhatsAppContactsState.Loaded(
@@ -152,7 +162,7 @@ class WhatsAppContactsViewModelPartialOutcomeTest {
                     )
                 )
             }
-        )
+        ))
         advanceUntilIdle()
 
         viewModel.applyBusinessProfileEnrichments(setOf(101L, 102L))
@@ -189,7 +199,7 @@ class WhatsAppContactsViewModelPartialOutcomeTest {
             }
         }
 
-        val viewModel = WhatsAppContactsViewModel(
+        val viewModel = track(WhatsAppContactsViewModel(
             contactRepository = repo,
             samples = {
                 val pending = listOf(contactA, contactB).filterNot { c ->
@@ -214,7 +224,7 @@ class WhatsAppContactsViewModelPartialOutcomeTest {
                     )
                 )
             }
-        )
+        ))
         advanceUntilIdle()
 
         viewModel.saveWhatsAppNamesToDeviceContacts()

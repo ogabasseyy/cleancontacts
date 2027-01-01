@@ -2,7 +2,7 @@ import org.gradle.api.artifacts.VersionCatalogsExtension
 
 buildscript {
     val jdom2Version = "2.0.6.1"
-    val commonsLang3Version = "3.20.0"
+    val commonsLang3Version = "3.22.0"
     val httpClientVersion = "4.5.14"
     val libsCatalog = project.extensions.getByType(VersionCatalogsExtension::class.java).named("libs")
     val jose4jVersion = libsCatalog.findVersion("jose4j").get().requiredVersion
